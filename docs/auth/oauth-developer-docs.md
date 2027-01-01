@@ -389,6 +389,7 @@ every name. Token responses report `scope` as the bitmask.
 | AIServicesWrite    | 32768        | Generate, train & scan                          |
 | BuzzRead           | 65536        | View buzz balance & history                     |
 | CollectionsRead    | 131072       | View collections                                |
+| CreatorCollectionFollowersRead | 274877906944 | See who follows your collections |
 | CollectionsWrite   | 262144       | Manage collections                              |
 | SocialWrite        | 524288       | Follow, react, comment & review                 |
 | SocialTip          | 1048576      | Tip other users                                 |
