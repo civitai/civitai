@@ -18,6 +18,7 @@ import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { throwConflictError } from '~/server/utils/errorHandling';
 import {
   findManualCredits,
+  handGrantScanStart,
   type ManualCreditMatch,
 } from '~/server/services/nowpayments-manual-credit';
 
@@ -153,7 +154,7 @@ export async function assessDepositCredit(
       paymentId,
       payinHash,
       expectedBuzz: base,
-      since: payment.created_at,
+      since: handGrantScanStart(payment.created_at),
     });
   } catch (e) {
     return refuse(`Could not check this user's credits since the payment: ${(e as Error).message}`);
