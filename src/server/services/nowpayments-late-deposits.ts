@@ -157,7 +157,7 @@ const unreadableRow = z.object({
 });
 
 const PAGE_SIZE = 500;
-/** One page sorted by last change can take most of the caller's default two minutes. */
+/** The caller's default leaves too little room: a page sorted by last change is slow to produce. */
 const PAGE_TIMEOUT_MS = 4 * 60 * 1000;
 
 /**
@@ -201,7 +201,7 @@ export async function listLateDeposits(since: Date, listUntil: number) {
         { timeout: PAGE_TIMEOUT_MS, onUnreadable: keepUnreadable }
       );
       if (!page) throw new Error(`NP API returned error on page ${pages} (sortBy=updated_at)`);
-      // Years of payments lie before `since`, so an empty page is a fault, never the end.
+      // Older payments always lie before `since`, so an empty page is a fault, never the end.
       if (!page.data.length) throw new Error(`NP API page ${pages} is empty`);
       // The schema lets through a null date, as 1970, and an id that is no number.
       const data = page.data.filter((payment) => {

@@ -851,7 +851,8 @@ export const reconcileDeposits = async ({
     (p) => OPEN_DEPOSIT_STATUSES.includes(p.payment_status) && Number(p.actually_paid) > 0
   );
   // A moderator naming payment ids has chosen them; a sweep leaves another member's address alone
-  // once the late-deposit record exists, because only then does the digest list what it refused.
+  // once the late-deposit record exists, because only then does the digest list what it refused. An
+  // unreadable record counts as existing.
   const refuseOtherMembers =
     !paymentIds?.length &&
     (await readLateDepositRecord().then(
@@ -1590,7 +1591,7 @@ const processLateFinish = async (
 /** The late job runs hourly; past this, its open list may be missing new payments. */
 const LATE_STALE_HOURS = 3;
 
-/** The digest is daily, and a dated row with no id is listed for only an hour or two. */
+/** Just over a day: the digest is daily, and by then later runs may no longer list the row. */
 const UNIDENTIFIED_REPORT_HOURS = 25;
 
 const lateProblem = ({ readTo, unread, unidentifiedAt }: LateProgress) => {
