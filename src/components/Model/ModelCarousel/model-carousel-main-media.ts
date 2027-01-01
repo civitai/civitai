@@ -4,7 +4,7 @@ import {
   resolveEdgeImageUrl,
 } from '~/client-utils/edge-url';
 import { shouldAnimateByDefault } from '~/components/EdgeMedia/EdgeMedia.util';
-import { isImageGuardNsfw } from '~/components/ImageGuard/image-guard-level';
+import { isBlurredLevel, isImageGuardNsfw } from '~/components/ImageGuard/image-guard-level';
 import { retractedMediaUrl } from '~/components/RetractedMedia/retracted-media';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 
@@ -99,23 +99,34 @@ export type ModelCarouselPreload =
 
 /**
  * The request a shell page may preload for the carousel's first slide: `modelCarouselImageRequest`,
- * but only when it is the same for every value of what the server cannot know about the viewer —
- * their blur settings (an NSFW rating leaves the guard's answer to them: the slide may be a blurred
- * hash with no `<img>` at all: `nsfw`) and their `autoplayGifs` setting (it changes an animated
- * image's URL: `animated`). Otherwise no request: a preload of a request the page then does not
- * make is a download nobody sees. `not_img`: the slide renders no CDN `<img>`.
+ * but only when the page is sure to make it. An NSFW rating leaves `ImageGuard2`'s answer to the
+ * viewer's blur settings (the slide may be a blurred hash with no `<img>` at all), so it is sent
+ * only when `blurLevels` — the viewer's, as the page's `BrowsingLevelProvider` computes them
+ * (`signedInViewerBlurLevels`) — leave it unblurred; blurred, or `blurLevels` unknown: `nsfw`.
+ * The guard's other input, `showUnprocessed`, only ever unblurs an unrated (`0`) image, which
+ * `isBlurredLevel` counts as blurred for every `blurLevels`: withheld, never a wasted download.
+ * Their `autoplayGifs` setting is not known either (it changes an animated image's URL:
+ * `animated`). Otherwise no request: a preload of a request the page then does not make is a
+ * download nobody sees. `not_img`: the slide renders no CDN `<img>`.
  */
 export function modelCarouselPreloadRequest({
   image,
   hiDpi,
   retractedMediaViewer,
+  blurLevels,
 }: {
   image: ModelCarouselImage | undefined;
   hiDpi: boolean | undefined;
   retractedMediaViewer: { isModerator?: boolean } | null | undefined;
+  /** The viewer's `ImageGuard2` `blurLevels`; `undefined` when they are not known. */
+  blurLevels: number | undefined;
 }): ModelCarouselPreload {
   if (!image) return { outcome: 'no_image' };
-  if (isImageGuardNsfw(image.nsfwLevel)) return { outcome: 'nsfw' };
+  const blurred =
+    blurLevels === undefined
+      ? isImageGuardNsfw(image.nsfwLevel)
+      : isBlurredLevel(image.nsfwLevel, blurLevels);
+  if (blurred) return { outcome: 'nsfw' };
   const animated = modelCarouselImageRequest({
     image,
     hiDpi,

@@ -16,7 +16,10 @@ import type {
   bootstrapSession,
   resolveSettingsBootstrapSeeds,
 } from '~/server/services/settings-bootstrap.service';
-import { getRegion } from '~/server/utils/region-blocking';
+import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
+import { getRequestDomainColor } from '~/server/utils/server-domain';
+import { signedInViewerBlurLevels } from '~/components/BrowsingLevel/blur-levels';
+import type { UserContentSettings } from '~/server/schema/user.schema';
 
 /**
  * What every static shell's page-data endpoint (`/api/page-data/*`) shares: its cache rule and the
@@ -85,6 +88,33 @@ export function shellPageDataBody({
     adsGated,
     trpcState,
   };
+}
+
+/**
+ * The `ImageGuard2` blur levels the page this body boots renders with, from what the body hands the
+ * client: the session, the `settings` seed, the region, and the domain of `req`'s host (the page's
+ * own: `AppProvider`'s `allowMatureContent`). `undefined` — not known, so a caller withholds
+ * anything that depends on it — for no signed-in viewer, or no settings (a failed read leaves
+ * `user.getSettings` unseeded, and the client's answer can change when its own fetch lands).
+ */
+export function shellViewerBlurLevels({
+  req,
+  session,
+  settings,
+}: {
+  req: NextApiRequest;
+  session: ReturnType<typeof bootstrapSession>;
+  settings: UserContentSettings | undefined;
+}): number | undefined {
+  const user = session?.user;
+  if (!user || !settings) return undefined;
+  const region = getRegion(req);
+  return signedInViewerBlurLevels({
+    user,
+    settings,
+    allowMatureContent: getRequestDomainColor(req) !== 'green',
+    isRestricted: !!region && isRegionRestricted(region) && !user.isModerator,
+  });
 }
 
 const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';

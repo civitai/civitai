@@ -195,6 +195,7 @@ export function modelDetailMainImageFor({
   canViewNsfw,
   hiDpi,
   modRetractedMedia,
+  blurLevels,
 }: {
   mainImage: ModelDetailMainImage;
   viewer: Session['user'] | null | undefined;
@@ -203,6 +204,11 @@ export function modelDetailMainImageFor({
   hiDpi: boolean | undefined;
   /** `features.modRetractedMedia`. */
   modRetractedMedia: boolean | undefined;
+  /**
+   * The viewer's `ImageGuard2` blur levels (`signedInViewerBlurLevels`), or `undefined` when not
+   * known: an NSFW first slide is then `nsfw`.
+   */
+  blurLevels: number | undefined;
 }): ModelDetailMainImageResult {
   const { model, version, images, filters, browsingLevel } = mainImage;
   if (mainImage.readFailed || mainImage.hiddenPreferences == null) {
@@ -264,6 +270,7 @@ export function modelDetailMainImageFor({
     image: first,
     hiDpi,
     retractedMediaViewer: modRetractedMedia ? viewer : null,
+    blurLevels,
   });
 }
 

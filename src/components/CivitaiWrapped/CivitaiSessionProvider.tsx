@@ -8,6 +8,7 @@ import { isRegionRestricted } from '~/server/utils/region-blocking';
 import { browsingModeDefaults } from '~/shared/constants/browsingLevel.constants';
 import { md5 } from '~/shared/utils/md5';
 import { sessionBrowsingPreference } from '~/components/CivitaiWrapped/session-browsing-preference';
+import { sessionBlurNsfw } from '~/components/BrowsingLevel/blur-levels';
 import { trpc } from '~/utils/trpc';
 import {
   DEFAULT_EVENT_POINT_POPS,
@@ -111,7 +112,7 @@ export function CivitaiSessionProvider({
         disableHidden: settingsDisableHidden ?? disableHidden ?? false,
         allowAds: settingsAllowAds ?? !isMember ? true : false,
         autoplayGifs: settingsAutoplayGifs ?? user.autoplayGifs ?? true,
-        blurNsfw: settingsBlurNsfw ?? user.blurNsfw,
+        blurNsfw: sessionBlurNsfw({ user, settingsBlurNsfw, allowMatureContent }),
         // The account's own choice once its settings are read. Before that (a degraded bootstrap)
         // this device's cookie, so an "off" viewer gets no flash of hats.
         showEventCosmetics: settings
