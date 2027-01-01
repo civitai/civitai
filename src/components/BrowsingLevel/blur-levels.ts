@@ -19,6 +19,11 @@ export function viewerUserBrowsingLevel({
   return showNsfw ? browsingLevel : publicBrowsingLevelsFlag;
 }
 
+/** `AppProvider`'s `allowMatureContent`: every domain but green. */
+export function domainAllowsMatureContent(domain: string | null | undefined) {
+  return domain !== 'green';
+}
+
 /**
  * `BrowsingLevelProvider`'s `blurLevels`, the set `ImageGuard2` blurs (`isBlurredLevel`): every
  * mature level under "blur mature content", else the mature levels the viewer does not browse.

@@ -477,6 +477,8 @@ describe('page-data main image preload', () => {
     expect(headers[SHELL_MAIN_IMAGE_HEADER.toLowerCase()]).toBeUndefined();
   });
 
+  // The preload rule for NSFW first slides, from civitai#13152: sent only when the viewer's own
+  // settings leave the slide unblurred (green domain, restricted region and unread settings withhold).
   describe('an NSFW first image, by the viewer’s blur settings', () => {
     const R = 4;
     const X = 8;

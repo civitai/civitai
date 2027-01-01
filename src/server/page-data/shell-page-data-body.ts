@@ -16,9 +16,12 @@ import type {
   bootstrapSession,
   resolveSettingsBootstrapSeeds,
 } from '~/server/services/settings-bootstrap.service';
-import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
+import { getRegion, isViewerRegionRestricted } from '~/server/utils/region-blocking';
 import { getRequestDomainColor } from '~/server/utils/server-domain';
-import { signedInViewerBlurLevels } from '~/components/BrowsingLevel/blur-levels';
+import {
+  domainAllowsMatureContent,
+  signedInViewerBlurLevels,
+} from '~/components/BrowsingLevel/blur-levels';
 import type { UserContentSettings } from '~/server/schema/user.schema';
 
 /**
@@ -108,12 +111,11 @@ export function shellViewerBlurLevels({
 }): number | undefined {
   const user = session?.user;
   if (!user || !settings) return undefined;
-  const region = getRegion(req);
   return signedInViewerBlurLevels({
     user,
     settings,
-    allowMatureContent: getRequestDomainColor(req) !== 'green',
-    isRestricted: !!region && isRegionRestricted(region) && !user.isModerator,
+    allowMatureContent: domainAllowsMatureContent(getRequestDomainColor(req)),
+    isRestricted: isViewerRegionRestricted(getRegion(req), user),
   });
 }
 
