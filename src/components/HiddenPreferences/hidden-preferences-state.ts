@@ -54,6 +54,14 @@ export function deriveModeratedHiddenImages(
 }
 
 /**
+ * Whether the viewer's `disableHidden` setting changes `buildHiddenPreferencesState`'s answer for
+ * `data`: only when they hide a tag (it sets aside their hidden tags and the images hidden by them).
+ */
+export function disableHiddenChangesState(data: Pick<HiddenPreferenceTypes, 'hiddenTags'>) {
+  return data.hiddenTags.some((x) => x.hidden);
+}
+
+/**
  * The context value `HiddenPreferencesProvider` gives its subtree for the (expanded) `getHidden`
  * answer `data`, the viewer's `disableHidden` browsing setting and the browsing-settings addons'
  * `excludedTagIds`.

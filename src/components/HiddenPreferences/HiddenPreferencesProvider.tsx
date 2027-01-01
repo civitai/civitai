@@ -9,8 +9,6 @@ import {
   type HiddenPreferencesState,
 } from '~/components/HiddenPreferences/hidden-preferences-state';
 
-// Built in `./hidden-preferences-state` (pure, importable by server code); re-exported so the
-// existing importers are unchanged.
 export {
   deriveHiddenUsers,
   deriveModeratedHiddenImages,

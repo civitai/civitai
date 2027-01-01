@@ -31,46 +31,19 @@ import {
 import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
 
 /**
- * `GET /api/page-data/models/[id]/[[...slug]]` — everything a server render of
- * `/models/[id]/[[...slug]]` computes for ITS viewer, in one response, for the page's static
- * (viewer-independent) shell to read instead of being rendered per viewer: the settings bootstrap
- * and the session, the feature flags and their per-user overlay, chat settings, region,
- * `adsGated`, and the page's `trpcState` — plus, in the `SHELL_MAIN_IMAGE_HEADER` response header
- * (and `SHELL_MAIN_IMAGE_SRCSET_HEADER`), the request of the page's main image for this viewer, its
- * carousel's first slide, for the shell to preload. The body has the members of the image page's
- * (`/api/page-data/images/[imageId]`), under the same names, so the shared shell boot
- * (`~/components/Shell`) adopts it unchanged.
+ * `GET /api/page-data/models/[id]/[[...slug]]` — what a server render of `/models/[id]/[[...slug]]`
+ * computes for ITS viewer, for the page's static shell to adopt (the image page's body members,
+ * from the page's own resolver with `pageData`), plus the main image for the shell to preload in
+ * `SHELL_MAIN_IMAGE_HEADER`. Any answer but a 200 sends the shell to a full render that decides
+ * for itself; a slug redirect is a 409 so that the full render issues it.
  *
- * Its server data is the page's own resolver (`resolveModelDetailPageData`) with `pageData` set:
- * the same 404, access and slug decisions, and the `ssrSignedInSkipPrefetch` `skip` arm's
- * prefetches (`model.getById`, the hidden preferences) plus the carousel's images for the version
- * the page shows, which the main image is decided from (`modelDetailMainImageFor`); the client
- * fetches the rest after mount, as it does on that arm today.
+ * 🔴 The body is the viewer's own, so every answer — errors included — is `private, no-store`, set
+ * first and again just before the headers go out, so a header a procedure wrote on the way cannot
+ * survive. Deliberately NOT `PublicEndpoint`, which stamps `public, s-maxage=300`.
  *
- * The bootstrap seeds are read in parallel with the page data, and discarded on a 404 or 409.
- * Headers (main image, route cookie, `private, no-store`) are flushed as soon as the page data is
- * resolved, whether or not the seeds have answered (`flushShellPageDataHeaders`, as the image
- * page's endpoint does), so the shell can start the image before the body is done. A seeds failure
- * known by then is still a 500; after the flush the status is a fixed 200, and a later failure ends
- * the response with no body, which the shell does not adopt (`failShellPageData`). Whether the main
- * image was named, and why not, is counted (`civitai_app_shell_main_image_total`).
- *
- * Any answer but a 200 sends the shell page to a full render (`?civ-shell=0`, `shellFallbackUrl`),
- * which then decides for itself: 404 where the page is a 404, 409 where the page redirects to its
- * canonical slug URL (the full render issues the redirect), 500 on any failure.
- *
- * 🔴 The body is the viewer's own, so every answer — errors included — is `private, no-store`,
- * set first and again just before the headers go out (the flush, or a non-200's `send`), so a
- * header a procedure wrote on the way cannot survive. Deliberately NOT `PublicEndpoint`, which stamps `public, s-maxage=300`.
- *
- * The session lookup gets the REAL response and runs first: it may roll the session cookie, which
- * a viewer of a shell page has no other request to do.
- *
- * Gated by the `shell-models` flag: 404 for anyone it is off for, decided after the session
- * lookup alone (the flag is per user) — no bootstrap seed and no page data is read for them. It
- * keeps the route's `civ-shell-models` cookie in step with that flag
- * (`~/server/shell/shell-response`). Region blocking is the proxy's (`/api/page-data` is in its
- * matcher).
+ * The session lookup runs first, on the REAL response: it may roll the session cookie, which a
+ * viewer of a shell page has no other request to do. Gated by the per-user `shell-models` flag (404,
+ * nothing else read), which also keeps the route's `civ-shell-models` cookie in step.
  */
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -158,7 +131,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     // Refreshes the route cookie for a signed-in viewer, from this private response.
     syncShellRouteCookie(req, res, 'models', !!session?.user, { refresh: true });
+    // Headers out now, whether or not the seeds have answered, so the shell can start the image
+    // before the body is done. From here the status is a fixed 200; a later failure ends it with no
+    // body, which the shell does not adopt (`failShellPageData`).
     flushShellPageDataHeaders(res, mainImage.outcome === 'sent' ? mainImage.request : undefined);
+    // Why there is no header, when there is none: `read_failed` versus the deliberate reasons.
     recordShellMainImage(MODEL_PAGE_ROUTE, mainImage.outcome);
 
     const bootstrap = jsonRoundTrip(await bootstrapSeeds);

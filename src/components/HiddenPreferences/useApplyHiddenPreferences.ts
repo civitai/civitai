@@ -11,8 +11,6 @@ import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsPro
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { emitFeedNoImagesDrop } from '~/utils/faro/feedDrop';
 
-// The filter lives in `./filter-preferences` (pure, importable by server code); re-exported so its
-// existing importers are unchanged.
 export type { BaseDataTypeMap } from '~/components/HiddenPreferences/filter-preferences';
 export { filterPreferences, withoutViewerHidden };
 

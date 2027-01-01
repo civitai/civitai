@@ -459,6 +459,16 @@ describe('page-data main image preload', () => {
     expect(headerOf(headers, SHELL_MAIN_IMAGE_HEADER)).toBe(secondSlideSrc(LOCATION));
   });
 
+  it('a first image with a tag the viewer lists but does not hide: the first slide', async () => {
+    // No hidden tag, so `disableHidden` cannot change the first slide (one pass decides it).
+    withMainImage({
+      images: [carouselImage(4101, { tagIds: [55] }), CAROUSEL_IMAGES[1]],
+      hiddenPreferences: { hiddenTags: [{ id: 55, name: 'spiders', hidden: false }] },
+    });
+    const { headers } = await call();
+    expect(headerOf(headers, SHELL_MAIN_IMAGE_HEADER)).toBe(firstSlideSrc(LOCATION));
+  });
+
   it('control for "none": the same fixture with nothing changed names the first slide', async () => {
     withMainImage({});
     const { headers } = await call();

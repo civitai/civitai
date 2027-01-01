@@ -3,7 +3,10 @@ import { isPaidAccessActive } from '@civitai/buzz';
 import { getBaseModelMediaType } from '@civitai/shared/basemodel';
 import { decideGatedState } from '~/components/Gated/gated-state';
 import { filterPreferences } from '~/components/HiddenPreferences/filter-preferences';
-import { buildHiddenPreferencesState } from '~/components/HiddenPreferences/hidden-preferences-state';
+import {
+  buildHiddenPreferencesState,
+  disableHiddenChangesState,
+} from '~/components/HiddenPreferences/hidden-preferences-state';
 import {
   modelCarouselPreloadRequest,
   type ImageRequest,
@@ -181,23 +184,10 @@ export type ModelDetailMainImageResult =
   | { outcome: Exclude<ModelDetailMainImageOutcome, 'sent'> };
 
 /**
- * The request (`src` and `srcset`) the model page's main `<img>` — its carousel's first slide —
- * makes for THIS viewer, for the shell to preload (`sent`); otherwise the reason there is none: the
- * page's first render makes no such request, or which one it makes depends on what the server does
- * not know about the viewer, or the data it is decided from could not be read back. Step for step what the page decides, with the page's own functions:
- *
- *  - the page shows the model (`modelPageAccess`; a POI model is left out, as the viewer's POI
- *    setting could make it a NotFound), behind a gate that shows the page (`modelPageGate`,
- *    `decideGatedState`), with a carousel (not a taken-down model's; not an audio version's, whose
- *    showcase can open on its songs);
- *  - the carousel's first slide is the first of the version's images the viewer's hidden
- *    preferences keep (`filterPreferences`) — the same one whether or not the viewer has turned
- *    their hidden tags off (`disableHidden`, a browsing setting);
- *  - that slide's `<img>` (`modelCarouselPreloadRequest`: none for an NSFW rating, which the
- *    viewer's blur settings decide).
- *
- * The same on every layout: the carousel asks for the same width on a phone, a tablet and a
- * desktop, and the browser picks from the same `srcset` for the preload as for the `<img>`.
+ * The request (`src` and `srcset`) the model page's first carousel slide makes for THIS viewer, for
+ * the shell to preload (`sent`), or the reason there is none. Decided with the page's own functions;
+ * where the answer depends on what the server does not know about the viewer, there is none — so a
+ * POI model is left out, as the viewer's POI setting could make it a NotFound.
  */
 export function modelDetailMainImageFor({
   mainImage,
@@ -247,6 +237,8 @@ export function modelDetailMainImageFor({
   if (isModelWithheld(model)) return { outcome: 'withheld' };
   if (getBaseModelMediaType(version.baseModel) === 'audio') return { outcome: 'audio' };
 
+  // The first slide the viewer's hidden preferences keep, which must not depend on their
+  // `disableHidden` browsing setting (not known here). It can only when they hide a tag.
   const firstShown = (disableHidden: boolean) =>
     filterPreferences({
       type: 'images',
@@ -264,7 +256,9 @@ export function modelDetailMainImageFor({
       minorDisabled: filters.disableMinor,
     }).items[0] as ModelCarouselPage[number] | undefined;
   const first = firstShown(false);
-  if (first && firstShown(true)?.id !== first.id) return { outcome: 'hidden_setting' };
+  if (first && disableHiddenChangesState(hidden) && firstShown(true)?.id !== first.id) {
+    return { outcome: 'hidden_setting' };
+  }
 
   return modelCarouselPreloadRequest({
     image: first,
