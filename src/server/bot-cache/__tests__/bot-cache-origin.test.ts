@@ -60,6 +60,8 @@ import type { BotCacheEntry } from '~/server/bot-cache/bot-cache-origin';
 import {
   BOT_CACHE_ORIGIN_METRIC,
   botCacheKey,
+  resetSelfDeclaredStoreBudgetForTests,
+  SELF_DECLARED_STORE_BURST,
   captureBotCacheRender,
   storeBotCacheRender,
 } from '~/server/bot-cache/bot-cache-origin';
@@ -157,6 +159,7 @@ beforeEach(() => {
   h.buildId = 'build-a';
   h.predicateThrows = false;
   resetBotCacheFlagGateForTests();
+  resetSelfDeclaredStoreBudgetForTests();
   store.clear();
   brotliCompress.mockClear();
   redisMock.redis.packed.set.mockReset();
@@ -517,6 +520,7 @@ describe('the render after a failed lookup is not stored', () => {
 });
 
 describe('the origin-cache counter carries the crawler source', () => {
+  // Pins the label set (event × phase × source, each from a fixed list) so the series stay bounded.
   it('lookups: verified and self_declared hits and misses are counted apart', async () => {
     const before = {
       vHit: await originCount({ event: 'hit', phase: 'lookup', source: 'verified' }),
@@ -547,6 +551,45 @@ describe('the origin-cache counter carries the crawler source', () => {
         before + 1
       )
     );
+  });
+});
+
+describe('a per-process cap on self-declared stores', () => {
+  const NOW = Date.UTC(2026, 11, 31, 12, 0, 0);
+  const storeAs = (path: string, source: 'verified' | 'self_declared') =>
+    storeBotCacheRender(
+      keyFor('civitai.com', path),
+      IMAGE_ROUTE as never,
+      STORED_HEADERS,
+      Buffer.from(HTML),
+      source
+    );
+
+  it('a burst over the cap skips and counts the excess; verified stores are unaffected', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      resetSelfDeclaredStoreBudgetForTests();
+      const limited = () =>
+        originCount({ event: 'skip_rate_limited', phase: 'store', source: 'self_declared' });
+      const before = await limited();
+      expect(SELF_DECLARED_STORE_BURST).toBe(10);
+      for (let i = 0; i < 12; i++) await storeAs(`/images/${100 + i}`, 'self_declared');
+      expect(redisMock.redis.packed.set).toHaveBeenCalledTimes(10);
+      expect(await limited()).toBe(before + 2);
+
+      // Verified stores in the same instant still go through.
+      await storeAs('/images/200', 'verified');
+      await storeAs('/images/201', 'verified');
+      expect(redisMock.redis.packed.set).toHaveBeenCalledTimes(12);
+
+      // The bucket refills at 3/s: one second later, three more self-declared stores.
+      clock.mockReturnValue(NOW + 1000);
+      for (let i = 0; i < 4; i++) await storeAs(`/images/${300 + i}`, 'self_declared');
+      expect(redisMock.redis.packed.set).toHaveBeenCalledTimes(15);
+      expect(await limited()).toBe(before + 3);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

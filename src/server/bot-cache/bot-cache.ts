@@ -14,7 +14,12 @@ import {
   BOT_CACHE_REQ_KEY,
 } from '~/shared/constants/bot-cache.constants';
 import type { BotCacheRouteName, BotCacheRoutePattern } from '~/server/bot-cache/bot-cache-routes';
-import { BOT_CACHE_QUERY_PARAMS, BOT_CACHE_ROUTES } from '~/server/bot-cache/bot-cache-routes';
+import {
+  BOT_CACHE_QUERY_PARAMS,
+  BOT_CACHE_ROUTES,
+  SELF_DECLARED_FREE_TEXT_PARAMS,
+  SELF_DECLARED_QUERY_VALUE,
+} from '~/server/bot-cache/bot-cache-routes';
 
 /**
  * Bot HTML cache: whether a crawler's full page render may be stored by the origin cache
@@ -24,19 +29,13 @@ import { BOT_CACHE_QUERY_PARAMS, BOT_CACHE_ROUTES } from '~/server/bot-cache/bot
  * it serves, may decide it.
  *
  * A crawler is either one the edge verified (`CF_VERIFIED_BOT_HEADER`) or one that names itself
- * in its User-Agent (`isAutomatedUserAgent`). The second is a spoofable, attribution-grade string
- * test, which is acceptable here because nothing private is served: the render is the
- * viewer-independent anonymous public page, so a forged crawler UA gains nothing it could not get
- * by fetching the page signed out. Every other condition holds for both, and the render does not
- * depend on which one asked.
- *
- * Only the query params the page's render reads (`BOT_CACHE_QUERY_PARAMS`), each at most once: a
- * request carrying any other param would otherwise store a cache entry of its own per value.
+ * in its User-Agent (`isAutomatedUserAgent`): a self-declared crawler is a spoofable UA test, safe
+ * only while the render stays viewer-independent.
  *
  * The response carries no edge-cache directive: the edge cannot scope a cache to crawlers, and a
  * shared copy of this render served to people would skip their consent banner.
  *
- * Green (civitai.com) only: on a mature-capable host a verified bot's render carries content an
+ * Green (civitai.com) only: on a mature-capable host a crawler's render carries content an
  * anonymous viewer does not get, so it cannot be shared.
  */
 
@@ -61,6 +60,7 @@ export type BotCacheRefusal =
   | 'authorization'
   | 'query-token'
   | 'query-param'
+  | 'query-value'
   | 'cookie'
   | 'region'
   | 'no-bot-header'
@@ -107,6 +107,17 @@ function carriesUncachedParam(req: BotCacheRequest, pattern: BotCacheRoutePatter
   for (const name of new URLSearchParams(queryString).keys()) {
     if (!allowed.includes(name) || seen.has(name)) return true;
     seen.add(name);
+  }
+  return false;
+}
+
+/** A query value a self-declared crawler may not key the cache on (`SELF_DECLARED_QUERY_VALUE`). */
+function carriesUnboundedValue(req: BotCacheRequest) {
+  const queryString = (req.url ?? '').split('?')[1];
+  if (!queryString) return false;
+  for (const [name, value] of new URLSearchParams(queryString)) {
+    if (SELF_DECLARED_FREE_TEXT_PARAMS.includes(name)) return true;
+    if (!SELF_DECLARED_QUERY_VALUE.test(value)) return true;
   }
   return false;
 }
@@ -163,6 +174,7 @@ export function botCacheRefusal(
 
   const source = crawlerSource(req);
   if (source !== 'verified' && source !== 'self_declared') return source;
+  if (source === 'self_declared' && carriesUnboundedValue(req)) return 'query-value';
 
   if (degraded) return 'degraded';
   if (!flagGate()) return 'kill-switch';

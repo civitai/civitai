@@ -258,7 +258,6 @@ describe('botCacheRefusal: a self-declared crawler (User-Agent only, no edge hea
 describe('botCacheRefusal: query params (BOT_CACHE_QUERY_PARAMS)', () => {
   it.each<[string, string, string]>([
     ['the model version', '/models/4201/a?modelVersionId=9', MODEL_ROUTE],
-    ['an empty model version (keyed as given)', '/models/4201/a?modelVersionId=', MODEL_ROUTE],
     ['a comment deep link', '/models/4201/a?highlight=5&commentParentType=model', MODEL_ROUTE],
     ['image feed filters', '/images/1?postId=2&modelId=3&sort=Newest', '/images/[imageId]'],
     ['a storyline chapter', '/images/1?storylineChapter=4', '/images/[imageId]'],
@@ -304,8 +303,53 @@ describe('botCacheRefusal: query params (BOT_CACHE_QUERY_PARAMS)', () => {
     expect(refusal(selfDeclared({ url }), pathname)).toBe('query-param');
   });
 
+  it('an empty allowed value: a verified crawler qualifies (keyed as given), a self-declared one does not', () => {
+    expect(refusal(eligible({ url: '/models/4201/a?modelVersionId=' }))).toBeNull();
+    expect(refusal(selfDeclared({ url: '/models/4201/a?modelVersionId=' }))).toBe('query-value');
+  });
+
   it('a token param keeps its own reason', () => {
     expect(refusal(eligible({ url: '/models/4201/a?x=1&token=abc' }))).toBe('query-token');
+  });
+});
+
+describe('botCacheRefusal: query values of a self-declared crawler (SELF_DECLARED_QUERY_VALUE)', () => {
+  it.each<[string, string, string]>([
+    ['a 12-digit id', '/models/4201/a?modelVersionId=123456789012', MODEL_ROUTE],
+    ['an enum word', '/images/1?sort=Newest&period=AllTime', '/images/[imageId]'],
+    ['a boolean word', '/images/1?followed=true', '/images/[imageId]'],
+    ['a word with digits', '/images/1?types=image', '/images/[imageId]'],
+  ])('allows %s', (_, url, pathname) => {
+    expect(refusal(selfDeclared({ url }), pathname)).toBeNull();
+  });
+
+  it.each<[string, string, string]>([
+    ['a 13-digit id', '/models/4201/a?modelVersionId=1234567890123', MODEL_ROUTE],
+    ['a negative id', '/models/4201/a?modelVersionId=-1', MODEL_ROUTE],
+    ['a value with a space', '/images/1?sort=Most%20Reactions', '/images/[imageId]'],
+    ['a word over 24 chars', `/images/1?sort=${'a'.repeat(25)}`, '/images/[imageId]'],
+    ['a word starting with a digit', '/images/1?sort=1abc', '/images/[imageId]'],
+    ['punctuation', '/images/1?tags=1,2', '/images/[imageId]'],
+    ['an empty value', '/images/1?postId=', '/images/[imageId]'],
+    ['a free-text param, even as a word', '/images/1?query=cats', '/images/[imageId]'],
+    ['a free-text username', '/images/1?username=bob', '/images/[imageId]'],
+    ['a free-text return url', '/posts/9/a?returnUrl=x', '/posts/[postId]/[[...postSlug]]'],
+    ['a free-text model tag', '/user/bob/models?tag=anime', '/user/[username]/models'],
+    [
+      'one bad value beside good ones',
+      '/images/1?postId=2&sort=Most%20Reactions',
+      '/images/[imageId]',
+    ],
+  ])('refuses %s with query-value, but allows it for a verified crawler', (_, url, pathname) => {
+    expect(refusal(selfDeclared({ url: url.split('?')[0] }), pathname), 'precondition').toBeNull();
+    expect(refusal(selfDeclared({ url }), pathname)).toBe('query-value');
+    expect(refusal(eligible({ url }), pathname)).toBeNull();
+  });
+
+  it('a self-declared crawler with a valid edge header is verified: no value rule', () => {
+    const url = '/images/1?query=cats';
+    expect(refusal(eligible({ url }, { 'user-agent': GPTBOT_UA }), '/images/[imageId]')).toBeNull();
+    expect(refusal(selfDeclared({ url }), '/images/[imageId]')).toBe('query-value');
   });
 });
 

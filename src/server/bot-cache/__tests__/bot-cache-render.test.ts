@@ -140,6 +140,7 @@ vi.mock('~/server/page-data/image-detail', async (importOriginal) => ({
 
 import * as ImagePage from '~/pages/images/[imageId]';
 import { resetBotCacheFlagGateForTests } from '~/server/bot-cache/bot-cache';
+import { resetSelfDeclaredStoreBudgetForTests } from '~/server/bot-cache/bot-cache-origin';
 import { botCacheMiddleware } from '~/server/middleware/bot-cache.middleware';
 import { runMiddlewares } from '~/server/middleware/index';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
@@ -406,6 +407,7 @@ describe('origin cache: a stored render is served to the next crawler', () => {
   const stored = new Map<string, unknown>();
 
   beforeEach(() => {
+    resetSelfDeclaredStoreBudgetForTests();
     stored.clear();
     redisMock.redis.packed.set.mockReset();
     redisMock.redis.packed.set.mockImplementation(async (key: string, value: unknown) => {

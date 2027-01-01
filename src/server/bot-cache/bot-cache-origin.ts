@@ -24,10 +24,10 @@ import { isMobileUserAgent, isPhoneUserAgent } from '~/shared/utils/mobile-user-
 
 /**
  * Bot HTML origin cache: a cacheable crawler render (`~/server/bot-cache/bot-cache`) is kept in
- * redis for `BOT_CACHE_ORIGIN_TTL_S` (server env, 300 s by default), so a repeat request for the same URL is answered by the proxy
- * (`~/server/middleware/bot-cache.middleware`) instead of being rendered again. Only a response
- * `botCacheResponseRefusal` allows is stored, and only a request `botCacheRefusal` allows is
- * served.
+ * redis for `BOT_CACHE_ORIGIN_TTL_S` (server env), so a repeat request for the same URL is answered
+ * by the proxy (`~/server/middleware/bot-cache.middleware`) instead of being rendered again. Only
+ * a response `botCacheResponseRefusal` allows is stored, and only a request `botCacheRefusal`
+ * allows is served.
  */
 
 /** Compressed. A larger page is rendered every time rather than crowd the cache. */
@@ -37,6 +37,43 @@ export const BOT_CACHE_ORIGIN_LOOKUP_TIMEOUT_MS = 25;
 // brotli ratio of these pages, a body this large would be over the stored cap anyway.
 const MAX_CAPTURED_BYTES = 4 * 1024 * 1024;
 const BROTLI_QUALITY = 6;
+
+/*
+ * Stores from a SELF-DECLARED crawler (a spoofable UA) are capped per process by a token bucket;
+ * lookups, hits and a verified crawler's stores are not. This bounds what one caller can write:
+ * at most pods × RATE × TTL entries of at most `BOT_CACHE_ORIGIN_MAX_STORED_BYTES` each live at
+ * once, e.g. 3/s × 3600 s × 256 KB ≈ 2.7 GB per pod in the worst case (real entries are far
+ * smaller). A store over the cap is skipped (the render is still sent) and counted as
+ * `skip_rate_limited`.
+ */
+export const SELF_DECLARED_STORE_RATE_PER_S = 3;
+export const SELF_DECLARED_STORE_BURST = 10;
+
+function createTokenBucket(ratePerS: number, burst: number) {
+  let tokens = burst;
+  let last = Date.now();
+  return () => {
+    const now = Date.now();
+    tokens = Math.min(burst, tokens + (Math.max(0, now - last) / 1000) * ratePerS);
+    last = now;
+    if (tokens < 1) return false;
+    tokens -= 1;
+    return true;
+  };
+}
+
+let takeSelfDeclaredStore = createTokenBucket(
+  SELF_DECLARED_STORE_RATE_PER_S,
+  SELF_DECLARED_STORE_BURST
+);
+
+/** Tests only: a full bucket again. */
+export const resetSelfDeclaredStoreBudgetForTests = () => {
+  takeSelfDeclaredStore = createTokenBucket(
+    SELF_DECLARED_STORE_RATE_PER_S,
+    SELF_DECLARED_STORE_BURST
+  );
+};
 
 /** The render's headers a hit sends again. Never `Set-Cookie`. */
 const REPLAYED_HEADERS = [
@@ -95,13 +132,13 @@ export function botCacheKey(
 
 export const BOT_CACHE_ORIGIN_METRIC = PROM_PREFIX + 'bot_html_origin_cache_total';
 
-type OriginCacheEvent = 'hit' | 'miss' | 'store' | 'skip_too_large' | 'error';
+type OriginCacheEvent = 'hit' | 'miss' | 'store' | 'skip_too_large' | 'skip_rate_limited' | 'error';
 type OriginCachePhase = 'lookup' | 'store';
 
 // On the shared registry: lookups are counted from the proxy's module graph, stores from the
 // page's, and `/api/metrics` scrapes this one for both. `source` (`botCacheSource`) is on every
 // event of both phases: the lookup reads it from the proxy's request, the store from the render's,
-// which carries the same headers. Two values, so the series stay bounded.
+// which carries the same headers.
 function originCacheCounter(): Counter<'event' | 'phase' | 'source'> {
   return registerInstrumentationMetric(
     BOT_CACHE_ORIGIN_METRIC,
@@ -110,8 +147,8 @@ function originCacheCounter(): Counter<'event' | 'phase' | 'source'> {
         name: BOT_CACHE_ORIGIN_METRIC,
         help:
           'Bot HTML origin cache: lookups (hit, miss, error) for requests allowed a cacheable ' +
-          'crawler render, and stores (store, skip_too_large, error) of such renders, by ' +
-          'crawler source (verified, self_declared)',
+          'crawler render, and stores (store, skip_too_large, skip_rate_limited, error) of such ' +
+          'renders, by crawler source (verified, self_declared)',
         labelNames: ['event', 'phase', 'source'] as const,
         registers: [instrumentationRegistry],
       })
@@ -167,6 +204,10 @@ export async function storeBotCacheRender(
   html: Buffer,
   source: BotCacheSource
 ) {
+  if (source === 'self_declared' && !takeSelfDeclaredStore()) {
+    recordBotCacheOrigin('skip_rate_limited', 'store', source);
+    return;
+  }
   try {
     const body = await brotliCompress(html, {
       params: {

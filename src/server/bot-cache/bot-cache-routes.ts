@@ -41,6 +41,27 @@ export type BotCacheRouteName = (typeof BOT_CACHE_ROUTES)[BotCacheRoutePattern];
  * imports nothing. Where each list comes from is noted beside it.
  */
 
+/*
+ * The values a SELF-DECLARED crawler's query may carry (`botCacheRefusal`: `query-value`). Its UA
+ * is spoofable, so without this one caller could mint an entry per free-text value. Each value
+ * must be a short id (1-12 digits) or one enum-like word (a letter, then up to 23 letters or
+ * digits: `Newest`, `AllTime`, `true`), and none of the free-text params below may appear at all.
+ * A verified crawler is held to `BOT_CACHE_QUERY_PARAMS` alone. What is left (ids and words) is
+ * still unbounded in number; the per-process store cap in `bot-cache-origin` bounds it.
+ */
+export const SELF_DECLARED_QUERY_VALUE = /^(?:[0-9]{1,12}|[A-Za-z][A-Za-z0-9]{0,23})$/;
+
+/** Allowlisted params whose values are free text: never cached for a self-declared crawler. */
+export const SELF_DECLARED_FREE_TEXT_PARAMS: readonly string[] = [
+  'query',
+  'username',
+  'user',
+  'tag',
+  'tagname',
+  'returnUrl',
+  'jumpTo',
+];
+
 /** Comment deep links: `CommentSectionContext` (`~/components/CommentsV3`). */
 const COMMENT_PARAMS = ['highlight', 'commentParentType', 'commentParentId'] as const;
 

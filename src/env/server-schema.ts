@@ -536,8 +536,8 @@ export const serverSchema = z
     // The value the edge puts in `x-civ-cf-verified-bot` on a verified crawler's request. Unset or
     // empty: no request is treated as one (`~/server/bot-cache/bot-cache`).
     CF_VERIFIED_BOT_HEADER_SECRET: z.string().optional(),
-    // Seconds the bot HTML origin cache keeps a stored render: a whole number, clamped to
-    // [60, 3600]. Unset, empty or invalid gives 300, never a failed boot (bot-cache-origin-ttl.ts).
+    // Seconds the bot HTML origin cache keeps a stored render; range and fallback in
+    // bot-cache-origin-ttl.ts.
     BOT_CACHE_ORIGIN_TTL_S: z.preprocess(parseBotCacheOriginTtl, z.number().int()),
     JOB_TOKEN: z.string(),
     WEBHOOK_URL: z.url().optional(),
