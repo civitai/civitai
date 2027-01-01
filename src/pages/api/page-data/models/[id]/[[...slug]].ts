@@ -21,6 +21,7 @@ import {
   resolveSettingsBootstrapSeeds,
   settingsBootstrapRequest,
 } from '~/server/services/settings-bootstrap.service';
+import { recordShellMainImage } from '~/server/prom/shell-main-image.metrics';
 import { syncShellRouteCookie } from '~/server/shell/shell-response';
 import {
   dehydrateSsgState,
@@ -46,11 +47,13 @@ import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
  * the page shows, which the main image is decided from (`modelDetailMainImageFor`); the client
  * fetches the rest after mount, as it does on that arm today.
  *
+ * The bootstrap seeds are read in parallel with the page data, and discarded on a 404 or 409.
  * Headers (main image, route cookie, `private, no-store`) are flushed as soon as the page data is
- * resolved, before the bootstrap seeds are read (`flushShellPageDataHeaders`, as the image page's
- * endpoint does), so the shell can start the image before the body is done. After the flush the
- * status is a fixed 200: a later failure ends the response with no body, which the shell does not
- * adopt (`failShellPageData`).
+ * resolved, whether or not the seeds have answered (`flushShellPageDataHeaders`, as the image
+ * page's endpoint does), so the shell can start the image before the body is done. A seeds failure
+ * known by then is still a 500; after the flush the status is a fixed 200, and a later failure ends
+ * the response with no body, which the shell does not adopt (`failShellPageData`). Whether the main
+ * image was named, and why not, is counted (`civitai_app_shell_main_image_total`).
  *
  * Any answer but a 200 sends the shell page to a full render (`?civ-shell=0`, `shellFallbackUrl`),
  * which then decides for itself: 404 where the page is a 404, 409 where the page redirects to its
@@ -116,13 +119,27 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       req,
       res,
     } as unknown as Pick<GetServerSidePropsContext, 'params' | 'query' | 'req' | 'res'>;
-    const result = await resolveModelDetailPageData({
+    const pageData = resolveModelDetailPageData({
       ctx,
       ssg,
       session,
       features: flags,
       pageData: true,
     });
+    // The seeds, in parallel with the page data (as the image page's endpoint reads them), from the
+    // exact request a server render's bootstrap reads, so the host-derived ones are the page's.
+    // Discarded on a 404 or 409.
+    let bootstrapFailed = false;
+    const bootstrapSeeds = resolveSettingsBootstrapSeeds(
+      settingsBootstrapRequest(req),
+      session,
+      sessionContext
+    );
+    bootstrapSeeds.catch(() => {
+      bootstrapFailed = true;
+    });
+
+    const result = await pageData;
     if ('notFound' in result) return send(404, { error: 'Not found' });
     if ('redirect' in result) return send(409, { error: 'Not the canonical URL' });
 
@@ -135,16 +152,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             hiDpi: flags.hiDpiPreviews,
             modRetractedMedia: flags.modRetractedMedia,
           })
-        : undefined;
+        : ({ outcome: 'read_failed' } as const);
+    // A failure already known is still a 500: nothing is flushed yet.
+    if (bootstrapFailed) await bootstrapSeeds;
+
     // Refreshes the route cookie for a signed-in viewer, from this private response.
     syncShellRouteCookie(req, res, 'models', !!session?.user, { refresh: true });
-    flushShellPageDataHeaders(res, mainImage);
+    flushShellPageDataHeaders(res, mainImage.outcome === 'sent' ? mainImage.request : undefined);
+    recordShellMainImage(MODEL_PAGE_ROUTE, mainImage.outcome);
 
-    // The seeds, only for a page that renders (a 404 or 409 above reads none), from the exact
-    // request a server render's bootstrap reads, so the host-derived ones are the page's.
-    const bootstrap = jsonRoundTrip(
-      await resolveSettingsBootstrapSeeds(settingsBootstrapRequest(req), session, sessionContext)
-    );
+    const bootstrap = jsonRoundTrip(await bootstrapSeeds);
 
     endShellPageData(
       res,

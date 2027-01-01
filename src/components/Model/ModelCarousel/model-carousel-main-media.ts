@@ -100,12 +100,20 @@ export function modelCarouselImageRequest({
 }
 
 /**
+ * Why a shell preloads the carousel's first slide, or does not: `sent` with its request, else the
+ * reason there is none. A fixed set, so it can label a metric.
+ */
+export type ModelCarouselPreload =
+  | { outcome: 'sent'; request: ImageRequest }
+  | { outcome: 'no_image' | 'nsfw' | 'animated' | 'not_img' };
+
+/**
  * The request a shell page may preload for the carousel's first slide: `modelCarouselImageRequest`,
  * but only when it is the same for every value of what the server cannot know about the viewer —
  * their blur settings (an NSFW rating leaves the guard's answer to them: the slide may be a blurred
- * hash with no `<img>` at all) and their `autoplayGifs` setting (it changes an animated image's
- * URL). Otherwise `undefined`: a preload of a request the page then does not make is a download
- * nobody sees.
+ * hash with no `<img>` at all: `nsfw`) and their `autoplayGifs` setting (it changes an animated
+ * image's URL: `animated`). Otherwise no request: a preload of a request the page then does not
+ * make is a download nobody sees. `not_img`: the slide renders no CDN `<img>`.
  */
 export function modelCarouselPreloadRequest({
   image,
@@ -115,9 +123,9 @@ export function modelCarouselPreloadRequest({
   image: ModelCarouselImage | undefined;
   hiDpi: boolean | undefined;
   retractedMediaViewer: { isModerator?: boolean } | null | undefined;
-}): ImageRequest | undefined {
-  if (!image) return undefined;
-  if (isImageGuardNsfw(image.nsfwLevel)) return undefined;
+}): ModelCarouselPreload {
+  if (!image) return { outcome: 'no_image' };
+  if (isImageGuardNsfw(image.nsfwLevel)) return { outcome: 'nsfw' };
   const animated = modelCarouselImageRequest({
     image,
     hiDpi,
@@ -130,7 +138,9 @@ export function modelCarouselPreloadRequest({
     autoplayGifs: false,
     retractedMediaViewer,
   });
-  if (!animated || !still) return undefined;
-  if (animated.url !== still.url || animated.srcSet !== still.srcSet) return undefined;
-  return animated;
+  if (!animated || !still) return { outcome: 'not_img' };
+  if (animated.url !== still.url || animated.srcSet !== still.srcSet) {
+    return { outcome: 'animated' };
+  }
+  return { outcome: 'sent', request: animated };
 }

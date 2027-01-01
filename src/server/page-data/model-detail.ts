@@ -6,7 +6,9 @@ import { filterPreferences } from '~/components/HiddenPreferences/filter-prefere
 import { buildHiddenPreferencesState } from '~/components/HiddenPreferences/hidden-preferences-state';
 import {
   modelCarouselPreloadRequest,
+  type ImageRequest,
   type ModelCarouselImage,
+  type ModelCarouselPreload,
 } from '~/components/Model/ModelCarousel/model-carousel-main-media';
 import {
   modelPageAccess,
@@ -103,8 +105,9 @@ function modelPageSelectedVersion(
 }
 
 /*
- * Read back from the helpers' cache, where the prefetches above put them. Fail-soft: anything but
- * an answer there is `null`, i.e. no main image named.
+ * Read back from the helpers' cache, where the prefetches above put them, under the query key the
+ * prefetch stored them under. Fail-soft: anything but an answer there is `null` — no main image
+ * named, and `readFailed` on the page data, which the endpoint counts as `read_failed`.
  */
 function readCarouselImages(ssg: Ssg, input: unknown): ModelCarouselPage | null {
   try {
@@ -150,13 +153,38 @@ export type ModelDetailMainImage = {
   filters: CarouselFilters | null;
   images: ModelCarouselPage | null;
   hiddenPreferences: Parameters<typeof expandHiddenPreferences>[0];
+  /**
+   * A prefetch ran but nothing was found under its key on reading it back (a failed query, or a
+   * read-back key that is not the stored one). Told apart from the conservative "none" outcomes.
+   */
+  readFailed: boolean;
 };
 
 /**
+ * Why the page data names the main image or does not: `sent`, or the reason there is none. A fixed
+ * set, the `outcome` label of `civitai_app_shell_main_image_total`.
+ */
+export type ModelDetailMainImageOutcome =
+  | 'sent'
+  | 'read_failed'
+  | 'no_carousel'
+  | 'not_shown'
+  | 'poi'
+  | 'gated'
+  | 'withheld'
+  | 'audio'
+  | 'hidden_setting'
+  | ModelCarouselPreload['outcome'];
+
+export type ModelDetailMainImageResult =
+  | { outcome: 'sent'; request: ImageRequest }
+  | { outcome: Exclude<ModelDetailMainImageOutcome, 'sent'> };
+
+/**
  * The request (`src` and `srcset`) the model page's main `<img>` — its carousel's first slide —
- * makes for THIS viewer, for the shell to preload; `undefined` when the page's first render makes
- * no such request, or when which one it makes depends on what the server does not know about the
- * viewer. Step for step what the page decides, with the page's own functions:
+ * makes for THIS viewer, for the shell to preload (`sent`); otherwise the reason there is none: the
+ * page's first render makes no such request, or which one it makes depends on what the server does
+ * not know about the viewer, or the data it is decided from could not be read back. Step for step what the page decides, with the page's own functions:
  *
  *  - the page shows the model (`modelPageAccess`; a POI model is left out, as the viewer's POI
  *    setting could make it a NotFound), behind a gate that shows the page (`modelPageGate`,
@@ -185,10 +213,14 @@ export function modelDetailMainImageFor({
   hiDpi: boolean | undefined;
   /** `features.modRetractedMedia`. */
   modRetractedMedia: boolean | undefined;
-}) {
+}): ModelDetailMainImageResult {
   const { model, version, images, filters, browsingLevel } = mainImage;
-  if (!model || !version || !images || !filters || browsingLevel === null) return undefined;
-  if (mainImage.hiddenPreferences == null) return undefined;
+  if (mainImage.readFailed || mainImage.hiddenPreferences == null) {
+    return { outcome: 'read_failed' };
+  }
+  if (!model || !version || !images || !filters || browsingLevel === null) {
+    return { outcome: 'no_carousel' };
+  }
 
   const isModerator = !!viewer?.isModerator;
   const isCreator = !!viewer && model.user.id === viewer.id;
@@ -200,8 +232,8 @@ export function modelDetailMainImageFor({
     isModerator,
     blockedUserIds: hidden.blockedUsers.map((u) => u.id),
   });
-  if (access !== 'shown') return undefined;
-  if (model.poi && !isCreator) return undefined;
+  if (access !== 'shown') return { outcome: 'not_shown' };
+  if (model.poi && !isCreator) return { outcome: 'poi' };
   const { state } = decideGatedState({
     ...modelPageGate(model, { isOwner }),
     canViewNsfw,
@@ -211,9 +243,9 @@ export function modelDetailMainImageFor({
     // Crawlers never get the shell; for one, `false` can only withhold a preload.
     verifiedBot: false,
   });
-  if (state !== 'page') return undefined;
-  if (isModelWithheld(model)) return undefined;
-  if (getBaseModelMediaType(version.baseModel) === 'audio') return undefined;
+  if (state !== 'page') return { outcome: 'gated' };
+  if (isModelWithheld(model)) return { outcome: 'withheld' };
+  if (getBaseModelMediaType(version.baseModel) === 'audio') return { outcome: 'audio' };
 
   const firstShown = (disableHidden: boolean) =>
     filterPreferences({
@@ -232,7 +264,7 @@ export function modelDetailMainImageFor({
       minorDisabled: filters.disableMinor,
     }).items[0] as ModelCarouselPage[number] | undefined;
   const first = firstShown(false);
-  if (!first || firstShown(true)?.id !== first.id) return undefined;
+  if (first && firstShown(true)?.id !== first.id) return { outcome: 'hidden_setting' };
 
   return modelCarouselPreloadRequest({
     image: first,
@@ -490,6 +522,8 @@ export async function resolveModelDetailPageData({
           prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
           version ? prefetchCarouselImages(version.id) : null,
         ]);
+        const images = carousel ? readCarouselImages(ssg, carousel.input) : null;
+        const hiddenPreferences = readHiddenPreferences(ssg);
         return {
           ...pageResult(true),
           mainImage: {
@@ -497,8 +531,9 @@ export async function resolveModelDetailPageData({
             version,
             browsingLevel: carousel?.filters.browsingLevel ?? null,
             filters: carousel?.filters ?? null,
-            images: carousel ? readCarouselImages(ssg, carousel.input) : null,
-            hiddenPreferences: readHiddenPreferences(ssg),
+            images,
+            hiddenPreferences,
+            readFailed: (!!carousel && images === null) || hiddenPreferences === null,
           } satisfies ModelDetailMainImage,
         };
       }

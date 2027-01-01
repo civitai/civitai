@@ -20,6 +20,9 @@ import {
   secondSlideSrc,
 } from '~/components/Model/ModelCarousel/__tests__/model-carousel-main-image.fixtures';
 import { env } from '~/env/client';
+import { instrumentationRegistry } from '@civitai/telemetry/client';
+import type client from 'prom-client';
+import { SHELL_MAIN_IMAGE_METRIC } from '~/server/prom/shell-main-image.metrics';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
 /**
@@ -201,15 +204,16 @@ describe('shell-models on', () => {
   it.each<[string, unknown, number]>([
     ['a 404 page', { notFound: true }, 404],
     ['a slug redirect', { redirect: { destination: '/models/4201/x', permanent: true } }, 409],
-  ])('%s is a %i, private, with no page data and no seed read', async (_, result, status) => {
+  ])('%s is a %i, private, with no page data and no seed', async (_, result, status) => {
     h.resolver.mockImplementation(async () => result);
     const { res, body, headers } = await call();
     expect(res.statusCode).toBe(status);
     expect(body).not.toHaveProperty('trpcState');
     expect(body).not.toHaveProperty('session');
+    // The seeds are read in parallel with the page data, and discarded here.
+    expect(body).not.toHaveProperty('following');
+    expect(body).not.toHaveProperty('settings');
     expect(headers['cache-control']).toBe('private, no-store');
-    // The bootstrap seeds are read only for a page that renders.
-    expect(h.seeds).not.toHaveBeenCalled();
   });
 
   it('a failure is a 500, private', async () => {
@@ -223,16 +227,34 @@ describe('shell-models on', () => {
     expect(body).not.toHaveProperty('trpcState');
   });
 
-  it('a failed bootstrap ends the flushed 200 with no body, which the shell does not adopt', async () => {
+  it('a failed bootstrap is a 500, not a body without it', async () => {
     h.seeds.mockImplementation(async () => {
       throw new Error('seeds failed');
     });
     const { res, body } = await call();
-    // The seeds are read after the headers went out (see "flushes its headers before the body").
-    expect(res.flushed?.statusCode).toBe(200);
-    expect(res.events).toEqual(['flush', 'end']);
-    expect(res.wire).toBeUndefined();
-    expect(body).toBeUndefined();
+    // Known before the flush (see "flushes its headers before the body" for a later failure).
+    expect(res.statusCode).toBe(500);
+    expect(res.flushed).toBeUndefined();
+    expect(body).not.toHaveProperty('session');
+    expect(body).not.toHaveProperty('trpcState');
+  });
+
+  it('reads the seeds in parallel with the page data, not after it', async () => {
+    let resolverDone = false;
+    let seedsStartedBeforeResolverDone: boolean | undefined;
+    const answer = h.seeds.getMockImplementation()!;
+    h.seeds.mockImplementationOnce(async (...args: unknown[]) => {
+      seedsStartedBeforeResolverDone = !resolverDone;
+      return answer(...args);
+    });
+    h.resolver.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      resolverDone = true;
+      return PAGE;
+    });
+    const { res } = await call();
+    expect(res.statusCode).toBe(200);
+    expect(seedsStartedBeforeResolverDone).toBe(true);
   });
 
   it('a non-GET is a 405 before anything is read', async () => {
@@ -286,6 +308,7 @@ const mainImage = (
     filters: FILTERS,
     images: overrides.images ?? CAROUSEL_IMAGES,
     hiddenPreferences: { ...NOTHING_HIDDEN, ...overrides.hiddenPreferences },
+    readFailed: false,
   };
 };
 const withMainImage = (overrides?: Parameters<typeof mainImage>[0]) =>
@@ -537,5 +560,79 @@ describe('page-data flushes its headers before the body', () => {
     expect(res.flushed?.statusCode).toBe(200);
     expect(res.events).toEqual(['flush', 'end']);
     expect(res.wire).toBeUndefined();
+  });
+});
+
+/**
+ * Every 200 counts whether the main image was named and, if not, why — so a read-back that broke
+ * (`read_failed`) is told apart from the conservative "none" outcomes.
+ */
+describe('page-data main image outcome metric', () => {
+  type Row = { value: number; labels: Record<string, string> };
+  const counter = () =>
+    instrumentationRegistry.getSingleMetric(SHELL_MAIN_IMAGE_METRIC) as
+      | client.Counter<string>
+      | undefined;
+  const outcomes = async () => ((await counter()?.get())?.values ?? []) as Row[];
+  beforeEach(() => counter()?.reset());
+
+  it.each<[string, () => void, string]>([
+    ['the first slide named', () => withMainImage(), 'sent'],
+    [
+      'an R-rated first image on .red',
+      () => {
+        h.flags = { shellModels: true, canViewNsfw: true };
+        const level = sfwBrowsingLevelsFlag | 4;
+        h.resolver.mockImplementation(async () => ({
+          ...PAGE,
+          mainImage: {
+            ...mainImage({ images: [carouselImage(4101, { nsfwLevel: 4 })] }),
+            browsingLevel: level,
+            filters: { ...FILTERS, browsingLevel: level },
+          },
+        }));
+      },
+      'nsfw',
+    ],
+    [
+      'a read-back that found nothing',
+      () =>
+        h.resolver.mockImplementation(async () => ({
+          ...PAGE,
+          mainImage: { ...mainImage(), images: null, readFailed: true },
+        })),
+      'read_failed',
+    ],
+    [
+      'unreadable hidden preferences',
+      () =>
+        h.resolver.mockImplementation(async () => ({
+          ...PAGE,
+          mainImage: { ...mainImage(), hiddenPreferences: null, readFailed: true },
+        })),
+      'read_failed',
+    ],
+    [
+      'a first image only some hidden-tag settings hide',
+      () =>
+        withMainImage({
+          images: [carouselImage(4101, { tagIds: [55] }), CAROUSEL_IMAGES[1]],
+          hiddenPreferences: { hiddenTags: [{ id: 55, name: 'spiders', hidden: true }] },
+        }),
+      'hidden_setting',
+    ],
+    ['an R-rated model on .com', () => withMainImage({ model: { nsfwLevel: 4 } }), 'gated'],
+  ])('%s counts once as %s', async (_, arrange, outcome) => {
+    arrange();
+    await call();
+    expect(await outcomes()).toEqual([
+      { value: 1, labels: { route: '/models/[id]/[[...slug]]', outcome } },
+    ]);
+  });
+
+  it('a 404 is not counted', async () => {
+    h.resolver.mockImplementation(async () => ({ notFound: true }));
+    await call();
+    expect(await outcomes()).toEqual([]);
   });
 });

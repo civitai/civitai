@@ -78,19 +78,34 @@ type GetById = 'model' | 'not-found';
 const CACHED_CAROUSEL = F.IMAGES.slice(0, 3);
 const CACHED_HIDDEN = { hiddenImages: [], hiddenTags: [], hiddenUsers: [], blockedUsers: [] };
 
+/** What a prefetch of each procedure leaves in the recording `ssg`'s cache. */
+const PREFETCHED: Record<string, unknown> = {
+  'image.getInfinite': { pages: [{ items: CACHED_CAROUSEL }] },
+  'hiddenPreferences.getHidden': CACHED_HIDDEN,
+};
+
 /**
- * An `ssg` helper that records every `<router>.<procedure>.<method>(input)` call. Its `queryClient`
- * answers a read-back of the carousel (`CACHED_CAROUSEL`) and the hidden preferences
- * (`CACHED_HIDDEN`) by their query keys, as if the prefetches had filled them.
+ * An `ssg` helper that records every `<router>.<procedure>.<method>(input)` call. Like the real
+ * helpers, a prefetch stores its answer (`PREFETCHED`) in the cache under its FULL query key —
+ * procedure and input — and `queryClient.getQueryData` answers only that exact key, so a read-back
+ * under any other key finds nothing. `storedKeyDrift` makes every prefetch store under a key that
+ * differs from the one `queryOptions`/`infiniteQueryOptions` build, to prove that.
  */
-function recordingSsg(calls: Call[], getById: GetById, model: unknown = F.MODEL) {
+function recordingSsg(
+  calls: Call[],
+  getById: GetById,
+  model: unknown = F.MODEL,
+  { storedKeyDrift = false }: { storedKeyDrift?: boolean } = {}
+) {
   const keyOf = (proc: string, input?: unknown) => [proc, input ?? null];
+  const cache = new Map<string, unknown>();
+  const store = (proc: string, input: unknown) => {
+    if (!(proc in PREFETCHED)) return;
+    const key = keyOf(proc, storedKeyDrift ? { drift: true, input: input ?? null } : input);
+    cache.set(JSON.stringify(key), PREFETCHED[proc]);
+  };
   const queryClient = {
-    getQueryData: ([proc]: [string, unknown]) => {
-      if (proc === 'image.getInfinite') return { pages: [{ items: CACHED_CAROUSEL }] };
-      if (proc === 'hiddenPreferences.getHidden') return CACHED_HIDDEN;
-      return undefined;
-    },
+    getQueryData: (key: unknown) => cache.get(JSON.stringify(key)),
   };
   return new Proxy(
     {},
@@ -112,9 +127,11 @@ function recordingSsg(calls: Call[], getById: GetById, model: unknown = F.MODEL)
                   },
                   prefetch: async (input: unknown) => {
                     calls.push({ proc: `${router}.${proc}`, method: 'prefetch', input });
+                    store(`${router}.${proc}`, input);
                   },
                   prefetchInfinite: async (input: unknown) => {
                     calls.push({ proc: `${router}.${proc}`, method: 'prefetchInfinite', input });
+                    store(`${router}.${proc}`, input);
                   },
                   queryOptions: (input?: unknown) => ({
                     queryKey: keyOf(`${router}.${proc}`, input),
@@ -145,6 +162,7 @@ async function run({
   hero = false,
   bareInPlace = false,
   model,
+  storedKeyDrift = false,
 }: {
   flag: boolean;
   viewer?: Viewer;
@@ -165,6 +183,8 @@ async function run({
   bareInPlace?: boolean;
   /** What `model.getById` returns (default `F.MODEL`). */
   model?: unknown;
+  /** See `recordingSsg`. */
+  storedKeyDrift?: boolean;
 }) {
   const calls: Call[] = [];
   const req: Record<string, unknown> = { url, headers, ...reqMarks };
@@ -173,7 +193,7 @@ async function run({
         resolveModelDetailPageData({ ...args, pageData: true })
     : getServerSideProps) as unknown as (args: unknown) => Promise<unknown>;
   const result = await resolver({
-    ssg: recordingSsg(calls, getById, model),
+    ssg: recordingSsg(calls, getById, model, { storedKeyDrift }),
     ctx: {
       params: { id, slug: slug ?? undefined },
       query: { id, ...(slug ? { slug } : {}), ...query },
@@ -655,7 +675,20 @@ describe('model page resolver — pageData (static shell page data)', () => {
       },
       images: CACHED_CAROUSEL,
       hiddenPreferences: CACHED_HIDDEN,
+      readFailed: false,
     });
+  });
+
+  it('a read-back under a key other than the one the prefetch stored: nothing, and readFailed', async () => {
+    // The cache holds the answers, under keys the resolver does not build: the read-back must not
+    // find them (and the endpoint then counts `read_failed` rather than sending a header).
+    const { result } = await run({ flag: false, pageData: true, storedKeyDrift: true });
+    const { mainImage } = result as {
+      mainImage: { images: unknown; hiddenPreferences: unknown; readFailed: boolean };
+    };
+    expect(mainImage.images).toBeNull();
+    expect(mainImage.hiddenPreferences).toBeNull();
+    expect(mainImage.readFailed).toBe(true);
   });
 
   it('a taken-down model: no carousel to prefetch, and nothing to decide from', async () => {
@@ -665,7 +698,10 @@ describe('model page resolver — pageData (static shell page data)', () => {
       model: { ...F.MODEL, mode: 'TakenDown' },
     });
     expect(procs).toEqual(['fetch model.getById', 'prefetch hiddenPreferences.getHidden']);
-    expect((result as { mainImage: { images: unknown } }).mainImage.images).toBeNull();
+    const { mainImage } = result as { mainImage: { images: unknown; readFailed: boolean } };
+    expect(mainImage.images).toBeNull();
+    // No carousel was prefetched, so none failed to read back.
+    expect(mainImage.readFailed).toBe(false);
   });
 
   it('the same 404 as the page', async () => {
