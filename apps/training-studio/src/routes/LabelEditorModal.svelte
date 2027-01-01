@@ -5,7 +5,15 @@
   import * as Dialog from '@civitai/ui/components/ui/dialog/index.js';
   import { portalProps } from '$lib/host';
   import type { LabelType } from '$lib/data/trainingModels';
-  import { canAutoLabelImage, captionTriggerHit, repeatsOf, withTags, type Img } from './trainingFlow';
+  import {
+    canAutoLabelImage,
+    captionTriggerHit,
+    imgRatingLabel,
+    isImgMature,
+    repeatsOf,
+    withTags,
+    type Img,
+  } from './trainingFlow';
   import RatingBadge from '$lib/components/RatingBadge.svelte';
   import TagEditor from './TagEditor.svelte';
   import RepeatsStepper from './RepeatsStepper.svelte';
@@ -23,6 +31,7 @@
     position,
     onStep,
     repeatsEnabled = false,
+    ratingV2 = false,
   }: {
     open: boolean;
     editing: Img | undefined;
@@ -36,6 +45,8 @@
     onStep: (delta: -1 | 1) => void;
     /** The selected models can train per-image repeats: show the Repeats row. */
     repeatsEnabled?: boolean;
+    /** The grid shows the v2 verdict scale; the preview badge must match it. */
+    ratingV2?: boolean;
   } = $props();
 
   let newTag = $state('');
@@ -90,7 +101,17 @@
 {#snippet mediaPreview(img: Img, cls: string)}
   <div class="relative">
     {@render media(img, cls)}
-    <RatingBadge level={img.nsfwLevel} class="absolute left-1.5 top-1.5" />
+    {#if ratingV2}
+      {@const rating = imgRatingLabel(img, true)}
+      <span
+        class="absolute left-1.5 top-1.5 rounded px-1.5 py-0.5 font-mono text-xs font-semibold {isImgMature(img)
+          ? 'bg-buzz text-black'
+          : 'bg-black/60 text-on-accent'}"
+        title={img.v2Mature === undefined ? rating : `Rated ${rating}`}>{rating}</span
+      >
+    {:else}
+      <RatingBadge level={img.nsfwLevel} class="absolute left-1.5 top-1.5" />
+    {/if}
   </div>
 {/snippet}
 
