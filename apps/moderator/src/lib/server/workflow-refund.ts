@@ -34,6 +34,15 @@ import type { ChargeLeg } from './user-workflows.service';
 // already part-credited (`settleOrchestratorCredits`). Which credit is this call's is read back from
 // its own `refundAttemptId`.
 
+/** A workflow in any other state can still be charged or credited by the orchestrator (a failed step
+ *  credited after this refund would return the same Buzz twice), so it is not refunded here. The main
+ *  app's App Blocks refund keeps the same rule. */
+const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'expired', 'canceled']);
+export const isTerminalWorkflowStatus = (status: string | null) =>
+  !!status && TERMINAL_STATUSES.has(status.toLowerCase());
+export const UNFINISHED_REFUND_ERROR =
+  'This request is still running on the orchestrator, which may yet credit part of it back; refund it once it has finished.';
+
 const LEDGER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CENTRAL_ACCOUNT_ID = 0;
 const REFUND_TRANSACTION_TYPE = 7;
@@ -204,6 +213,8 @@ export type RefundResult =
       raced?: boolean;
       /** This decision started refunding with another choice: finish it with that one. */
       choiceChanged?: boolean;
+      /** The workflow has not finished: refundable later, not unrefundable. */
+      unfinished?: boolean;
     };
 
 export type { RefundRequest };
@@ -219,6 +230,8 @@ export async function refundWorkflow(
     moderatorId: number;
     ownerId: number;
     workflowId: string;
+    /** The workflow's status, read with `legs`. */
+    workflowStatus: string | null;
     reason: string;
     legs: ChargeLeg[];
     request?: RefundRequest;
@@ -250,6 +263,14 @@ async function runRefund(
   input: Parameters<typeof refundWorkflow>[0],
   deps: RefundDeps
 ): Promise<RefundResult> {
+  if (!isTerminalWorkflowStatus(input.workflowStatus))
+    return {
+      ok: false,
+      status: 409,
+      unfinished: true,
+      error: UNFINISHED_REFUND_ERROR,
+      refunded: {},
+    };
   let p: Plan | null;
   try {
     p = await plan(input.workflowId, input.legs, deps);
