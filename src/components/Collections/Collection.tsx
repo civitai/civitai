@@ -65,6 +65,7 @@ import { useRememberCollectionFilters } from '~/components/Collections/useRememb
 import { CollectionInvitePrompt } from '~/components/Collections/CollectionCollaborators/CollectionInvitePrompt';
 import { usePendingInviteFor } from '~/components/Collections/CollectionCollaborators/collectionInvite.util';
 import { CollectionCollaboratorsSummary } from '~/components/Collections/CollectionCollaboratorsSummary';
+import { CollectionFollowers } from '~/components/Collections/CollectionFollowers';
 import { CollectionCategorySelect } from '~/components/Collections/components/CollectionCategorySelect';
 import { CollectionContextMenu } from '~/components/Collections/components/CollectionContextMenu';
 import { CollectionSelectMode } from '~/components/Collections/components/CollectionSelectMode';
@@ -120,6 +121,7 @@ import {
   Availability,
   CollectionItemStatus,
   CollectionMode,
+  CollectionReadConfiguration,
   CollectionType,
   MetricTimeframe,
 } from '~/shared/utils/prisma/enums';
@@ -839,7 +841,7 @@ export function Collection({
                       )}
                     </Stack>
                     {collection && (
-                      <Group gap={4} wrap="nowrap">
+                      <Group gap="xs" wrap="wrap">
                         <CollectionCollaboratorsSummary
                           collectionId={collection.id}
                           owner={collection.user}
@@ -847,13 +849,11 @@ export function Collection({
                           supportsCollaborators={collection.mode === null}
                           canManage={permissions?.manage}
                         />
-                        {/* TODO.collections: We need some metrics to actually display these badges */}
-                        {/* <IconBadge className={classes.iconBadge} icon={<IconLayoutGrid size={14} />}>
-                      <Text size="xs">{abbreviateNumber(data._count.items)}</Text>
-                    </IconBadge>
-                    <IconBadge className={classes.iconBadge} icon={<IconUser size={14} />}>
-                      <Text size="xs">{abbreviateNumber(data._count.contributors)}</Text>
-                    </IconBadge> */}
+                        {permissions?.isOwner &&
+                          collection.mode === null &&
+                          collection.read !== CollectionReadConfiguration.Private && (
+                            <CollectionFollowers key={collection.id} collectionId={collection.id} />
+                          )}
                       </Group>
                     )}
                     {collection && (

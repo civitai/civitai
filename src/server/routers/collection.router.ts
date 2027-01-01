@@ -1,3 +1,5 @@
+import * as z from 'zod';
+import { PG_INT4_MAX } from '~/server/common/constants';
 import {
   addSimpleImagePostHandler,
   bulkSaveItemsHandler,
@@ -24,6 +26,8 @@ import {
 } from '~/server/controllers/collection.controller';
 import { dbRead } from '~/server/db/client';
 import { getPublicCollectionsByImage } from '~/server/services/image-public-collections.service';
+import { getCollectionFollowerReader } from '~/server/services/collection-followers.service';
+import { assertSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
 import { getPublicCollectionsByImageSchema } from '~/server/schema/collection.schema';
 import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 import type { GetByIdInput } from '~/server/schema/base.schema';
@@ -125,6 +129,29 @@ export const collectionRouter = router({
     .input(getByIdSchema)
     .use(isFlagProtected('collections'))
     .query(getCollectionByIdHandler),
+  getFollowerCount: protectedProcedure
+    .meta({ requiredScope: TokenScope.CollectionsRead })
+    .use(isFlagProtected('collections'))
+    .input(z.object({ id: z.int().positive().max(PG_INT4_MAX) }))
+    .query(async ({ input, ctx }) => {
+      assertSessionOrFullUserKey(ctx);
+      const followers = await getCollectionFollowerReader(input.id, ctx.user.id);
+      return followers.count();
+    }),
+  getFollowers: protectedProcedure
+    .meta({ requiredScope: TokenScope.CollectionsRead })
+    .use(isFlagProtected('collections'))
+    .input(
+      z.object({
+        id: z.int().positive().max(PG_INT4_MAX),
+        cursor: z.int().positive().max(PG_INT4_MAX).optional(),
+      })
+    )
+    .query(async ({ input, ctx }) => {
+      assertSessionOrFullUserKey(ctx);
+      const followers = await getCollectionFollowerReader(input.id, ctx.user.id);
+      return followers.list(input.cursor);
+    }),
   // Authorized in `upsertCollection` rather than here: a Manager may edit name, description and
   // cover, but the service strips `read`/`write`/`mode` for anyone who isn't the owner. An
   // ownership middleware in front of it would refuse the whole edit instead.

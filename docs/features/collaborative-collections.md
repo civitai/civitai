@@ -49,8 +49,10 @@ submitters unless `metadata.disableFollowOnSubmission` is set. On a `write: Publ
 plain follower's row is `[VIEW, ADD]`, because `addContributorToCollection` defaults to the
 collection's `followPermissions`.
 
-So **"has a row" never means "is a collaborator."** Any query that treats it that way is a
-follower-list disclosure — the product exposes only an aggregate follower count, never the members.
+So **"has a row" never means "is a collaborator."** Applying that shortcut to the collaborator
+roster would expose follower names. Owners of ordinary, non-private collections can open a separate
+follower list. The count can include people whose names the list hides because of privacy settings
+or blocks.
 
 The collaborator test is: does the row hold `ADD` or `MANAGE` **beyond** what the collection grants
 everyone for free? `freeGrantBaseline(collection)` derives that free set from the collection's own
