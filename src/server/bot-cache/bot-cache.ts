@@ -48,8 +48,8 @@ export const CF_VERIFIED_BOT_HEADER = 'x-civ-cf-verified-bot';
 
 /**
  * Which kind of crawler a request `botCacheRefusal` allowed is: `verified` by the edge header, or
- * `self_declared` by its User-Agent alone. It labels the metric and selects the store budget; it never
- * changes the render.
+ * `self_declared` by its User-Agent alone. It labels the metric and selects the store budget; it
+ * never changes the render.
  */
 export type BotCacheSource = 'verified' | 'self_declared';
 
@@ -182,9 +182,8 @@ export function botCacheRefusal(
 }
 
 /**
- * Which crawler a request `botCacheRefusal` ALLOWED is: labels the metric and selects the store
- * budget; never changes the render. On any other request
- * the answer means nothing: it reads `self_declared` whenever the edge header does not verify.
+ * Meaningful only for a request `botCacheRefusal` allowed: on any other request it reads
+ * `self_declared` whenever the edge header does not verify.
  */
 export function botCacheSource(req: BotCacheRequest): BotCacheSource {
   return crawlerSource(req) === 'verified' ? 'verified' : 'self_declared';

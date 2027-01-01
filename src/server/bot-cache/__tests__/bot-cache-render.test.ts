@@ -481,6 +481,11 @@ describe('origin cache: a stored render is served to the next crawler', () => {
     const response = await proxy('/images/1', BROWSER_NO_COOKIE);
     expect(response.headers.get('x-civ-bot-cache')).toBeNull();
     await renderAndSend('/images/6', BROWSER_NO_COOKIE);
+    // A store is asynchronous (the shared budget, then compression, then the write), so "not
+    // stored" is only known once a store started after it has landed. The control takes the same
+    // self-declared path a wrongly marked browser render would.
+    await renderAndSend('/images/7', SELF_DECLARED_CRAWLER);
+    await vi.waitFor(() => expect(storedPaths()).toContain('/images/7?'));
     expect(storedPaths()).not.toContain('/images/6?');
   });
 
