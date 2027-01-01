@@ -5,9 +5,9 @@ export const LORA_FAMILY_MODEL_TYPES = ['LORA', 'LoCon', 'DoRA'];
 export type Hold = { versionIds: number[]; fileIds: number[] };
 export type Expected = { fileId: number; sha256: string };
 
-const positiveIds = (value: unknown, name: string) => {
+const positiveIds = (value: unknown, source: string, name: string) => {
   if (!Array.isArray(value) || value.some((id) => !Number.isInteger(id) || id <= 0))
-    throw new Error(`hold file: ${name} must be an array of positive ids`);
+    throw new Error(`${source}: ${name} must be an array of positive ids`);
   return value as number[];
 };
 
@@ -15,8 +15,8 @@ const positiveIds = (value: unknown, name: string) => {
 export function parseHold(text: string): Hold {
   const json = JSON.parse(text) as Record<string, unknown>;
   return {
-    versionIds: positiveIds(json?.versionIds, 'versionIds'),
-    fileIds: positiveIds(json?.fileIds, 'fileIds'),
+    versionIds: positiveIds(json?.versionIds, 'hold file', 'versionIds'),
+    fileIds: positiveIds(json?.fileIds, 'hold file', 'fileIds'),
   };
 }
 
@@ -62,10 +62,21 @@ export type RunFile = {
   modelStatus: string;
 };
 
-/** Why a file of the input is not rescanned, or undefined when it is. */
-export function ineligibleReason(file: RunFile) {
-  if (file.type !== 'Model') return 'not a Model file';
-  if (!LORA_FAMILY_MODEL_TYPES.includes(file.modelType)) return 'not a LoRA-family model';
+/** The --any-type file: a JSON array of the file ids accepted whatever their file or model type. */
+export const parseAnyType = (text: string) =>
+  new Set(positiveIds(JSON.parse(text), 'any-type file', 'the list'));
+
+/**
+ * Why a file of the input is not rescanned, or undefined when it is. An id in `anyType` skips the
+ * type limits only. Training Data stays refused: it has its own scan, which this one cannot replace.
+ */
+export function ineligibleReason(file: RunFile, anyType: ReadonlySet<number> = new Set()) {
+  if (anyType.has(file.id)) {
+    if (file.type === 'Training Data') return 'training data';
+  } else {
+    if (file.type !== 'Model') return 'not a Model file';
+    if (!LORA_FAMILY_MODEL_TYPES.includes(file.modelType)) return 'not a LoRA-family model';
+  }
   if (file.exists === false) return 'marked missing';
   return undefined;
 }

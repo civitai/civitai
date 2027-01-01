@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   countResults,
   ineligibleReason,
+  parseAnyType,
   parseExpected,
   parseHold,
   stopReason,
@@ -71,6 +72,43 @@ describe('which files are rescanned', () => {
   it('takes a LoRA, LoCon or DoRA model file', () => {
     for (const modelType of ['LORA', 'LoCon', 'DoRA'])
       expect(ineligibleReason({ ...lora, modelType })).toBeUndefined();
+  });
+
+  describe('with an any-type list', () => {
+    const anyType = parseAnyType('[1]');
+
+    it.each([
+      ['a checkpoint model file', { modelType: 'Checkpoint' }],
+      ['an archive', { type: 'Archive' }],
+      ['a config', { type: 'Config' }],
+    ])('takes %s only when its id is listed', (_, change) => {
+      expect(ineligibleReason({ ...lora, ...change })).toBeDefined();
+      expect(ineligibleReason({ ...lora, ...change, id: 2 }, anyType)).toBeDefined();
+      expect(ineligibleReason({ ...lora, ...change }, anyType)).toBeUndefined();
+    });
+
+    it('still leaves out a listed file that is training data or marked missing', () => {
+      expect(ineligibleReason({ ...lora, type: 'Training Data' }, anyType)).toBe('training data');
+      expect(ineligibleReason({ ...lora, exists: false }, anyType)).toBe('marked missing');
+    });
+
+    it('still drops a listed file that is held', () => {
+      const rows = [{ fileId: 1 }, { fileId: 3 }];
+      expect(withoutHeldFiles(rows, { versionIds: [], fileIds: [1] }).kept).toEqual([
+        { fileId: 3 },
+      ]);
+    });
+
+    it('still stops the run when a listed file is on an unpublished version', () => {
+      const file = { ...lora, type: 'Archive', modelVersionId: 5, modelId: 6 };
+      expect(ineligibleReason(file, anyType)).toBeUndefined();
+      expect(unpublishedIn([{ ...file, versionStatus: 'Draft' }])).toEqual(['version 5 is Draft']);
+    });
+
+    it('refuses a list that is not an array of ids', () => {
+      for (const text of ['{"fileIds":[1]}', '[null]', '["1"]', '[0]', '"all"'])
+        expect(() => parseAnyType(text)).toThrow('any-type file');
+    });
   });
 });
 
