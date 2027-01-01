@@ -47,7 +47,8 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
-const NOW = new Date('2027-01-10T12:00:00Z');
+// Far out: the cover swap checks `visibleAt` against the database's real clock, not this one.
+const NOW = new Date('2099-01-10T12:00:00Z');
 const HOUR = 60 * 60 * 1000;
 
 let db: PGlite;
@@ -263,7 +264,7 @@ describe('runDailyChallengeCoverTick', () => {
       expect.objectContaining({
         query: expect.objectContaining({
           tags: ['daily-challenge-cover'],
-          fromDate: '2027-01-10T00:00:00.000Z',
+          fromDate: '2099-01-10T00:00:00.000Z',
         }),
       })
     );
