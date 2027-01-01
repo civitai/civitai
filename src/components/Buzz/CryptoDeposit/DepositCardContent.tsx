@@ -45,6 +45,7 @@ import { useCurrentUserSettings, useMutateUserSettings } from '~/components/User
 import { getChainDisplayName, getNetworkDisplayName } from '~/server/common/chain-config';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
+import { UsdcFundingOptions } from './UsdcFundingOptions';
 import { DepositNetworkWarning } from '~/components/Buzz/CryptoDeposit/DepositNetworkWarning';
 import { BulkBonusNotice } from '~/components/Buzz/CryptoDeposit/BulkBonusNotice';
 
@@ -381,6 +382,14 @@ export function DepositCardContent({
                 {/* Minimum deposit — below address */}
                 <MinDepositInfo state={currencyState} />
                 <MinDepositWarning />
+                {!isEmpty && !loading && !error && (
+                  <UsdcFundingOptions
+                    chain={chain}
+                    currencies={currencyState.currencies}
+                    ticker={currencyState.selectedTicker}
+                    network={currencyState.selectedNetwork}
+                  />
+                )}
                 {chain === 'btc' && (
                   <Group gap="xs" wrap="nowrap" align="flex-start">
                     <IconAlertTriangle
