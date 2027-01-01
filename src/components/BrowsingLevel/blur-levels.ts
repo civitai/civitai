@@ -6,9 +6,9 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
 
-/**
- * Browsing-level rules shared by `BrowsingLevelProvider` and server modules; keep them React-free.
- * `BrowsingLevelProvider`'s `userBrowsingLevel`: the saved level, or public while NSFW is off. */
+// Browsing-level rules shared by `BrowsingLevelProvider` and server modules; keep them React-free.
+
+/** `BrowsingLevelProvider`'s `userBrowsingLevel`: the saved level, or public while NSFW is off. */
 export function viewerUserBrowsingLevel({
   showNsfw,
   browsingLevel,

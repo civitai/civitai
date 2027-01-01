@@ -100,8 +100,9 @@ export type ModelCarouselPreload =
 /**
  * The request a shell page may preload for the carousel's first slide, or the reason there is none.
  * An NSFW rating is sent only when the viewer's `blurLevels` (`signedInViewerBlurLevels`) leave it
- * unblurred; unknown `blurLevels` is `nsfw`. The viewer's `autoplayGifs` is unknown, so an image
- * whose URL depends on it is `animated`: a preload the page does not then make is a wasted download.
+ * unblurred; unknown `blurLevels` makes an NSFW-rated image `nsfw`. The viewer's `autoplayGifs` is
+ * unknown, so an image whose URL depends on it is `animated`: a preload the page does not then make
+ * is a wasted download. `not_img`: the slide renders no CDN `<img>`.
  */
 export function modelCarouselPreloadRequest({
   image,
