@@ -62,7 +62,7 @@ export async function decideDepositCredit(input: {
   paymentCreatedAt: Date | null | undefined;
   row: { status: string; createdAt: Date } | null;
   lateStatus: string | undefined;
-  /** Hold, as for a late finish, when the hand-grant scan is unsure. */
+  /** Hold when the hand-grant scan is incomplete, or a staff grant may be for this deposit. */
   holdWhenUnsure?: boolean;
   /** A moderator crediting by hand has already been through assessDepositCredit. */
   byModerator: boolean;

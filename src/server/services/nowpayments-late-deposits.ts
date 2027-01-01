@@ -27,7 +27,8 @@ const ids = z.array(z.number().int().positive()).transform((values) => new Set(v
 const date = z.iso.datetime().transform((value) => new Date(value));
 
 /**
- * Written by hand. Late deposits are credited only when NowPayments changed them after `since`.
+ * Written by hand. The late job credits only deposits NowPayments changed after `since`; the other
+ * paths do not check it.
  * `excluded` ids are left for a person and listed in the digest; `dismissed` ones are not listed.
  * The late job does nothing without this record. Once a run has completed, moving `since` earlier
  * lists no older payments, as the job reads back only to an hour before LATE_PROGRESS_KEY's
