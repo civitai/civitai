@@ -8,7 +8,11 @@ import type { ShowcaseItemSchema } from '~/server/schema/user-profile.schema';
 import { trpc } from '~/utils/trpc';
 import { GenericImageCard } from '~/components/Cards/GenericImageCard';
 import { TurfSummaryProvider } from '~/components/HatTurf/TurfSummaryProvider';
-import { ShowcaseGrid, useShowcaseViewAll } from '~/components/Profile/Sections/ShowcaseGrid';
+import {
+  ShowcaseGrid,
+  ShowcaseImageTile,
+  useShowcaseViewAll,
+} from '~/components/Profile/Sections/ShowcaseGrid';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import classes from '~/components/Profile/ProfileSection.module.css';
@@ -106,12 +110,16 @@ export const ShowcaseSection = ({
                 })}
               >
                 {coverImages.map((image) => (
-                  <GenericImageCard
-                    image={image}
-                    entityId={image.entityId}
-                    entityType={image.entityType}
-                    key={`${image.entityType}-${image.entityId}`}
-                  />
+                  <ShowcaseImageTile image={image} key={`${image.entityType}-${image.entityId}`}>
+                    {(aspectRatio) => (
+                      <GenericImageCard
+                        image={image}
+                        entityId={image.entityId}
+                        entityType={image.entityType}
+                        aspectRatio={aspectRatio}
+                      />
+                    )}
+                  </ShowcaseImageTile>
                 ))}
               </ShowcaseGrid>
               {viewAll.toggle}

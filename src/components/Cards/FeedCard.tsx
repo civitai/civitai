@@ -55,8 +55,12 @@ export const FeedCard = forwardRef<HTMLElement, Props>(
     },
     ref
   ) => {
-    const { stringRatio } = aspectRatioValues[aspectRatio];
-    const wrapperStyle = { aspectRatio: stringRatio };
+    // 'fill' takes its parent's height, for a tile whose height the layout sets. The hat-only wrapper
+    // gets it too, or the card's 100% would resolve against an auto height.
+    const fill = aspectRatio === 'fill';
+    const wrapperStyle = fill
+      ? { height: '100%' }
+      : { aspectRatio: aspectRatioValues[aspectRatio].stringRatio };
     const impressionRef = useTrackImpression<HTMLElement>(impressions);
     const mergedRef = useMergedRef(impressionRef, ref);
 
@@ -65,9 +69,9 @@ export const FeedCard = forwardRef<HTMLElement, Props>(
         cosmetic={frameDecoration?.data}
         eventDecoration={eventDecoration}
         eventDecorationOn={eventDecorationOn}
-        cosmeticStyle={frameDecoration?.data ? wrapperStyle : undefined}
+        cosmeticStyle={frameDecoration?.data || fill ? wrapperStyle : undefined}
         ref={mergedRef}
-        style={!frameDecoration?.data ? { aspectRatio: stringRatio } : undefined}
+        style={!frameDecoration?.data ? wrapperStyle : undefined}
         onClick={onClick}
         href={href}
         className={className}
@@ -83,7 +87,7 @@ FeedCard.displayName = 'FeedCard';
 type Props = CardProps & {
   children: React.ReactNode;
   href?: string;
-  aspectRatio?: AspectRatio;
+  aspectRatio?: AspectRatio | 'fill';
   onClick?: React.MouseEventHandler;
   useCSSAspectRatio?: boolean;
   frameDecoration?: ContentDecorationCosmetic | null;
