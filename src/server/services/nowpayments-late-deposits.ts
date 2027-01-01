@@ -29,7 +29,8 @@ const date = z.iso.datetime().transform((value) => new Date(value));
 /**
  * Written by hand. Late deposits are credited only when NowPayments changed them after `since`.
  * `excluded` ids are left for a person and listed in the digest; `dismissed` ones are not listed.
- * The late job does nothing without this record.
+ * The late job does nothing without this record. Once a run has completed, moving `since` earlier
+ * finds nothing more: the job reads back only to LATE_PROGRESS_KEY's `readTo`.
  */
 export const LATE_DEPOSITS_KEY = 'nowpayments:late-deposits';
 const lateDepositsRecord = z.object({
@@ -79,6 +80,8 @@ export const LATE_PROGRESS_KEY = 'nowpayments:late-deposits-progress';
 const lateProgressRecord = z.object({
   readTo: date.nullable(),
   unread: z.object({ from: date, to: date }).nullable(),
+  /** When a paid row with no usable payment id was last listed: it cannot go on `open`. */
+  unidentifiedAt: date.nullish(),
   open: z.array(
     z.object({
       paymentId: z.number().int().positive(),
@@ -93,7 +96,7 @@ export type LateProgress = z.infer<typeof lateProgressRecord>;
 export async function readLateProgress(): Promise<LateProgress> {
   const stored = await dbKV.get<unknown>(LATE_PROGRESS_KEY);
   return stored == null
-    ? { readTo: null, unread: null, open: [] }
+    ? { readTo: null, unread: null, unidentifiedAt: null, open: [] }
     : lateProgressRecord.parse(stored);
 }
 
@@ -139,11 +142,17 @@ export async function readMemberAsked() {
   }));
 }
 
-/** A row the payment schema refused, as far as it can be read: enough to put it on the open list. */
+/**
+ * A row that cannot be used, as far as it can be read: the id puts it on the open list. Without one,
+ * the other fields are what a person has to find the payment by.
+ */
 const unreadableRow = z.object({
-  payment_id: z.coerce.number().int().positive(),
+  payment_id: z.coerce.number().int().positive().nullable().catch(null),
   payment_status: z.string().catch('unknown'),
   updated_at: z.coerce.date().nullish().catch(null),
+  order_id: z.string().nullish().catch(null),
+  pay_address: z.string().nullish().catch(null),
+  payin_hash: z.string().nullish().catch(null),
 });
 
 const PAGE_SIZE = 500;
@@ -162,17 +171,14 @@ export async function listLateDeposits(since: Date, listUntil: number) {
   const settledBefore = dayjs.utc(startedAt).subtract(1, 'minute').toDate();
   const payments = new Map<number, NOWPayments.CreatePaymentResponse>();
   const unreadable = new Map<number, string>();
-  let unidentified = 0;
+  const unidentified: z.infer<typeof unreadableRow>[] = [];
   const keepUnreadable = (row: unknown) => {
-    const { data: parsed } = unreadableRow.safeParse(row);
-    if (!parsed) {
-      unidentified++;
-      return;
-    }
+    const parsed = unreadableRow.parse(row ?? {});
     const { payment_id, payment_status, updated_at } = parsed;
     const closedUnpaid = payment_status !== 'unknown' && !isDepositComplete(payment_status);
-    if (!closedUnpaid && !(updated_at?.getTime() && updated_at < since))
-      unreadable.set(payment_id, payment_status);
+    if (closedUnpaid || (updated_at?.getTime() && updated_at < since)) return;
+    if (payment_id) unreadable.set(payment_id, payment_status);
+    else unidentified.push(parsed);
   };
   let readBackTo = startedAt;
   let pages = 0;

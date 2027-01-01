@@ -79,6 +79,7 @@ const LATE_REASON_LABEL = {
   other_address_owner: 'the order names a different member than the address owner',
   failed: 'the last attempt to check or credit it failed; it is tried again every run',
   unreadable: 'NowPayments returned a record we cannot read',
+  before_start: 'NowPayments last changed it before the start time, or gives no date',
   deferred: 'not reached before the last run ended; it is tried again every run',
 };
 export type LateDepositReason = keyof typeof LATE_REASON_LABEL;

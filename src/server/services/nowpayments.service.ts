@@ -1120,6 +1120,8 @@ export const creditLateDeposits = async ({
     try {
       const verdict = await assessLateDeposit(payment, rules);
       if (verdict !== 'credit') return verdict;
+      // Only an entry from the open list gets here: what was just listed is filtered below.
+      if (payment.updated_at < startNow) return 'before_start';
       const { transactionId, held } = await processDeposit(
         paymentId,
         payment.payment_status,
@@ -1194,6 +1196,7 @@ export const creditLateDeposits = async ({
   await saveLateProgress({
     readTo: listing.complete ? listing.startedAt : progress.readTo,
     unread,
+    unidentifiedAt: listing.unidentified.length ? listing.startedAt : progress.unidentifiedAt,
     open: [...open.values()],
   });
 
@@ -1208,7 +1211,8 @@ export const creditLateDeposits = async ({
     unread,
     pages: listing.pages,
     unreadable: countOpen('unreadable'),
-    unidentified: listing.unidentified,
+    unidentified: listing.unidentified.length,
+    unidentifiedRows: listing.unidentified.slice(0, 20),
     listError: listing.error,
   };
 };
@@ -1586,15 +1590,24 @@ const processLateFinish = async (
 /** The late job runs hourly; past this, its open list may be missing new payments. */
 const LATE_STALE_HOURS = 3;
 
-const lateProblem = ({ readTo, unread }: LateProgress) => {
+/** The digest is daily, and a row with no id is listed for only an hour or two. */
+const UNIDENTIFIED_REPORT_HOURS = 25;
+
+const lateProblem = ({ readTo, unread, unidentifiedAt }: LateProgress) => {
   const notRead = unread
     ? ` Payments changed between ${unread.from.toISOString()} and ${unread.to.toISOString()} have not all been read.`
     : '';
   if (!readTo) return `The search for late deposits has not completed a run yet.${notRead}`;
-  const stale = dayjs.utc().diff(readTo, 'hour') >= LATE_STALE_HOURS;
-  return stale || unread
-    ? `The search for late deposits last completed a run at ${readTo.toISOString()}.${notRead}`
-    : null;
+  const problems: string[] = [];
+  if (unread || dayjs.utc().diff(readTo, 'hour') >= LATE_STALE_HOURS)
+    problems.push(
+      `The search for late deposits last completed a run at ${readTo.toISOString()}.${notRead}`
+    );
+  if (unidentifiedAt && dayjs.utc().diff(unidentifiedAt, 'hour') < UNIDENTIFIED_REPORT_HOURS)
+    problems.push(
+      `NowPayments listed a paid deposit with no usable payment id at ${unidentifiedAt.toISOString()}. It is not in this list; the job's log has its address and order.`
+    );
+  return problems.length ? problems.join(' ') : null;
 };
 
 /** What the late job could not settle and what members asked for, without what is settled by now. */

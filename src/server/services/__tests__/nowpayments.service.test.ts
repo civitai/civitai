@@ -2001,6 +2001,61 @@ describe('late deposits, paid long after their address was created', () => {
     expect(grantedKeys()).toEqual(['np-deposit-802']);
   });
 
+  it('credits nothing from the open list that changed before the start time, or has no date', async () => {
+    rules({ sinceHours: 2 });
+    listed = [
+      latePayment(801, { updated_at: ago(3 * HOUR) }),
+      latePayment(802, { updated_at: new Date(0) }),
+      latePayment(803),
+    ];
+    store(LATE_PROGRESS_KEY, {
+      readTo: ago(HOUR),
+      unread: null,
+      open: [801, 802, 803].map((paymentId) => ({
+        paymentId,
+        status: 'finished',
+        reason: 'failed',
+        checkedAt: ago(HOUR),
+      })),
+    });
+
+    await run();
+    expect(grantedKeys()).toEqual(['np-deposit-803']);
+    expect(openReasons()).toEqual({ 801: 'before_start', 802: 'before_start' });
+  });
+
+  it('reports a paid row with no usable id for a day, and no other', async () => {
+    const unnamed = (overrides: Partial<NOWPayments.CreatePaymentResponse> = {}) => ({
+      ...latePayment(1, overrides),
+      payment_id: '',
+    });
+    const serve = (...rows: NOWPayments.CreatePaymentResponse[]) =>
+      mockNowpaymentsCaller.getListPayments.mockResolvedValue({ data: [...rows, history] });
+    const problem = async () => (await watchOpenDeposits()).late.problem;
+
+    serve(
+      unnamed({ payment_status: 'expired' }),
+      unnamed({ updated_at: ago((SINCE_HOURS + 1) * HOUR) })
+    );
+    expect(await run()).toMatchObject({ unidentified: 0 });
+    expect(await problem()).toBeNull();
+
+    serve(unnamed({ order_id: 'user:77' }));
+    expect(await run()).toMatchObject({
+      unidentified: 1,
+      unidentifiedRows: [{ order_id: 'user:77', pay_address: '0xTestAddr' }],
+    });
+    expect(await problem()).toContain('no usable payment id');
+
+    // Gone from the next listing, still in the daily digest.
+    serve(latePayment(802));
+    await run();
+    expect(await problem()).toContain('no usable payment id');
+
+    store(LATE_PROGRESS_KEY, { ...progress(), unidentifiedAt: ago(26 * HOUR) });
+    expect(await problem()).toBeNull();
+  });
+
   it('reads past rows with no date or no usable id, and keeps what it can name', async () => {
     const undated = latePayment(803, { updated_at: new Date(0) });
     const unnamed = { ...latePayment(1), payment_id: '' };
