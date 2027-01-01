@@ -1199,6 +1199,7 @@ export const removeBlockedImages = createJob(
         actor: { system: 'image-ingestion' },
         onlyWhere,
         moderatorDelete: true,
+        retention: true,
         queueKept: false,
       });
       deleted.push(...rows.map((x) => x.id));

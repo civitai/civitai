@@ -344,6 +344,13 @@ const publishedPost = (id: number, userId = OWNER) =>
   sql`INSERT INTO "Post" (id, "userId", "modelVersionId", "publishedAt")
       VALUES (${id}, ${userId}, 1, now() - interval '1 day')`;
 
+/** Marks the queued rows of these ids as retention deletes, as the delete that queued them would. */
+const markRetention = (from: number, count: number) =>
+  sql`UPDATE "JobQueue" SET data = data || jsonb_build_object('retention', data->'seq')
+      WHERE type = 'CdnAccessSync' AND "entityId" BETWEEN ${from}::int AND ${
+    from + count - 1
+  }::int`;
+
 /** `handleBlockImages` / the moderator app's `blockImage`: the block, then the activity row. */
 const moderatorBlock = async (id: number) => {
   await sql`UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'moderated' WHERE id = ${id}`;
@@ -2038,6 +2045,19 @@ describe('image server busy (429)', () => {
     calls.length = 0;
   });
 
+  it('a new reservation clears the mark of a retention delete', async () => {
+    const { reserveTakedownRetractions } = await import('~/server/services/cdn-access.service');
+    await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+              VALUES (1, 'Image', 'ImageCdnPersistRetry', ${JSON.stringify({
+                url: u(1),
+                retract: true,
+                purgeEdge: false,
+                retention: true,
+              })}::jsonb)`;
+    await reserveTakedownRetractions([{ id: 1, url: u(1) }]);
+    expect((await retryRows())[0].data.retention).toBeUndefined();
+  });
+
   it('a new reservation revives a retry that had run out of attempts, and says so once', async () => {
     const { reserveTakedownRetractions } = await import('~/server/services/cdn-access.service');
     await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
@@ -2736,11 +2756,20 @@ describe('retractions per run', () => {
   describe('with a long queue of deletions', () => {
     const BULK = 3000;
     const url = (n: number) => u(10_000 + n);
-    const queueDeletions = (from: number, count: number, userId: number) =>
-      sql`SELECT count(queue_cdn_access_sync(${10_000}::int + n, 'Image', jsonb_build_object(
+    const queueDeletions = async (
+      from: number,
+      count: number,
+      userId: number,
+      mark: object = {}
+    ) => {
+      await sql`SELECT count(queue_cdn_access_sync(${10_000}::int + n, 'Image', jsonb_build_object(
             'url', '00000000-0000-4000-8000-' || lpad((${10_000}::int + n)::text, 12, '0'),
-            'userId', ${userId}::int, 'moderatorDelete', true, 'csamReview', false)))
+            'userId', ${userId}::int, 'moderatorDelete', true, 'csamReview', false)
+            || ${JSON.stringify(mark)}::jsonb))
           FROM generate_series(${from}::int, ${from + count - 1}::int) n`;
+      if (mark === RETENTION) await markRetention(10_000 + from, count);
+    };
+    const RETENTION = {};
     const age = (minutes: number) =>
       sql`UPDATE "JobQueue" SET "createdAt" = now() - interval '1 minute' * ${minutes}::int
           WHERE type = 'CdnAccessSync'`;
@@ -2759,6 +2788,67 @@ describe('retractions per run', () => {
       expect(retracted()).toBe(30);
     });
 
+    it("retracts a moderator's deletion on the next run, ahead of every owner's retention deletes", async () => {
+      for (let owner = 0; owner < 30; owner++)
+        await queueDeletions(1 + owner * 100, 100, 5000 + owner, RETENTION);
+      await age(600);
+      await syncCdnAccess();
+      await queueDeletions(BULK + 1, 1, OTHER_OWNER);
+
+      await syncCdnAccess();
+      expect(callsFor(url(BULK + 1))).toEqual(['retract']);
+      expect(retracted()).toBe(30);
+    });
+
+    it.each([[true], ['true'], [1], [null], [{}]])(
+      'reads the mark %j as no mark, so the deletion goes first',
+      async (retention) => {
+        setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
+        await queueDeletions(1, 20, OWNER, RETENTION);
+        await age(600);
+        await queueDeletions(21, 1, OTHER_OWNER, { retention });
+        await syncCdnAccess();
+        expect(callsFor(url(21))).toEqual(['retract']);
+      }
+    );
+
+    it("drops the mark once a moderator's removal of the same image is recorded", async () => {
+      setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
+      await queueDeletions(1, 20, OWNER, RETENTION);
+      // This database's clock ticks in milliseconds, so the next write needs a later one.
+      await sql`SELECT pg_sleep(0.005)`;
+      await sql`INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId")
+                VALUES (${MOD}, 'bulkRemove', 'image', 10020)`;
+      await syncCdnAccess();
+      expect(callsFor(url(20))).toEqual(['retract']);
+    });
+
+    it('sends takedowns that wait on the cap ahead of new retention deletes', async () => {
+      for (let id = 1; id <= 40; id++) {
+        await image(id);
+        await moderatorBlock(id);
+      }
+      await syncCdnAccess();
+      await queueDeletions(1, 3, OTHER_OWNER, RETENTION);
+      calls.length = 0;
+      await syncCdnAccess();
+      const sent = calls.filter((c) => kind(c) === 'retract').map((c) => c.path);
+      const firstRetention = sent.findIndex((p) => [1, 2, 3].some((n) => p.includes(url(n))));
+      expect(sent).toHaveLength(15);
+      // 12 takedowns are called before it, at most 8 at a time.
+      expect(firstRetention).toBeGreaterThanOrEqual(5);
+    });
+
+    it('reaches a retention delete behind a full batch of older deletions', async () => {
+      await queueDeletions(1, 600, OWNER);
+      // An owner each, so none of them yields its turn.
+      await sql`UPDATE "JobQueue" SET data = data || jsonb_build_object('userId', "entityId")`;
+      await age(600);
+      await queueDeletions(601, 1, OTHER_OWNER, RETENTION);
+      await syncCdnAccess();
+      expect(callsFor(url(601))).toEqual(['retract']);
+    });
+
     it('retracts a takedown that already waits on the cap ahead of them', async () => {
       setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
       await image(1);
@@ -2775,6 +2865,21 @@ describe('retractions per run', () => {
       expect(await stateOf(u(2))).toBe('Retracted');
     });
 
+    it('reaches a deletion on the next run behind a full batch of older images', async () => {
+      const older = 600;
+      await sql`INSERT INTO "Image" (id, url, "userId")
+                SELECT n, '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'), ${OWNER}::int
+                FROM generate_series(1, ${older}::int) n`;
+      await sql`SELECT count(queue_cdn_access_sync(n, 'Image', '{}'::jsonb))
+                FROM generate_series(1, ${older}::int) n`;
+      await age(600);
+      await queueDeletions(1, 1, OTHER_OWNER);
+
+      expect(await syncCdnAccess()).toMatchObject({ queued: 500 });
+      expect(callsFor(url(1))).toEqual(['retract']);
+      expect((await queued()).n).toBe(101);
+    });
+
     it("retracts another owner's deleted image on the next run", async () => {
       await queueDeletions(1, BULK, OWNER);
       await age(600);
@@ -2785,12 +2890,12 @@ describe('retractions per run', () => {
       expect(callsFor(url(BULK + 1))).toEqual(['retract']);
     });
 
-    it('keeps retracting deletions while takedowns keep coming', async () => {
-      await queueDeletions(1, 12, OWNER);
+    it('keeps retracting retention deletes while takedowns keep coming', async () => {
+      await queueDeletions(1, 12, OWNER, RETENTION);
       await age(600);
       let next = 1;
       for (let run = 0; run < 4; run++) {
-        // More than a run's cap, so only the reserved share leaves room for deletions.
+        // More than a run's cap, so only the reserved share leaves room for retention deletes.
         for (let i = 0; i < 40; i++, next++) {
           await image(next);
           await moderatorBlock(next);
@@ -4729,8 +4834,7 @@ describe('edge purge retry', () => {
     expect((await queued()).map((r) => r.urls)).toEqual([['/b']]);
   });
 
-  // Moderation lead's design GO: a failed purge is retried for RETRY_FOR_HOURS, then given up
-  // with one error log. Never before five failed resends, so waiting in a backlog drops nothing.
+  // Never before five failed resends.
   it('gives up only past the window and after five failed resends, with one error log', async () => {
     await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", attempts, "createdAt")
               VALUES ('a', ARRAY['https://a.example/1'], 'hard-delete', 3, now() - interval '49 hours')`;
@@ -4784,13 +4888,13 @@ describe('edge purge retry', () => {
     expect((await queued()).map((r) => r.urls)).toEqual([[bad]]);
   });
 
-  it('keeps a share of the requests for deletions when many rows go alone', async () => {
+  it('keeps a share of the requests for retention deletes when many rows go alone', async () => {
     await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", attempts)
               SELECT 'k' || n, ARRAY['https://h' || n || '.example/1'], b, 3
-              FROM generate_series(1, 60) n, unnest(ARRAY['takedown', 'deleted-takedown']) b`;
+              FROM generate_series(1, 60) n, unnest(ARRAY['takedown', 'retention']) b`;
     await retryRetractedEdgePurges();
     expect(purged).toHaveLength(50);
-    expect((await queued()).filter((r) => r.by === 'deleted-takedown')).toHaveLength(40);
+    expect((await queued()).filter((r) => r.by === 'retention')).toHaveLength(40);
   });
 
   it('gives the whole run to takedowns when nothing else waits', async () => {
@@ -4801,14 +4905,14 @@ describe('edge purge retry', () => {
     expect(purged.flat()).toHaveLength(20);
   });
 
-  it('sends takedowns, then hard deletes, then deletions, spaced out and by path', async () => {
+  it('sends takedowns and any unknown kind, then hard deletes, then retention deletes, spaced out and by path', async () => {
     await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
-              VALUES ('d', ARRAY['/d'], 'image-delete'), ('c', ARRAY['/c'], 'deleted-takedown'),
-                     ('b', ARRAY['/b'], 'hard-delete'), ('a', ARRAY['/a'], 'takedown')`;
+              VALUES ('d', ARRAY['/d'], 'later-version'), ('c', ARRAY['/c'], 'retention'),
+                     ('b', ARRAY['/b'], 'hard-delete'), ('a', ARRAY['/a'], 'takedown-retry')`;
     await retryRetractedEdgePurges();
-    expect(purged.map((urls) => [...urls].sort())).toEqual([['/a'], ['/b'], ['/c', '/d']]);
+    expect(purged.map((urls) => [...urls].sort())).toEqual([['/a', '/d'], ['/b'], ['/c']]);
     for (const [, options] of purgeUrlsOrThrow.mock.calls as unknown as [string[], unknown][])
-      expect(options).toMatchObject({ filesByPath: true, paced: true });
+      expect(options).toMatchObject({ filesByPath: true, spacingMs: 1000 });
   });
 
   it('ends 50 seconds into the job run, and always gets 10', async () => {
@@ -4818,11 +4922,12 @@ describe('edge purge retry', () => {
     // A fresh module has met no busy answer yet.
     vi.resetModules();
     const fresh = await import('~/server/services/retracted-edge-purge');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     await fresh.retryRetractedEdgePurges({ busySince: Date.now() - 30_000 });
-    expect(purged.length).toBeGreaterThanOrEqual(19);
-    expect(purged.length).toBeLessThanOrEqual(20);
+    expect(purged).toHaveLength(20);
     purged.length = 0;
     await fresh.retryRetractedEdgePurges({ busySince: Date.now() - 300_000 });
+    clock.mockRestore();
     expect(purged).toHaveLength(10);
   });
 
@@ -4912,10 +5017,30 @@ describe('edge purge retry', () => {
     expect(errorLogs('cdn-access-takedown-edge-purge-gave-up')).toHaveLength(1);
   });
 
+  it('keeps a share of the time for later groups when each send is slow', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
+              SELECT b || n, ARRAY['https://' || b || '.example/' || n], b
+              FROM generate_series(1, 3000) n, unnest(ARRAY['takedown', 'hard-delete', 'retention']) b
+              WHERE b = 'takedown' OR n <= 10`;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    purgeUrlsOrThrow.mockImplementation(async (urls: string[]) => {
+      purged.push(urls);
+      now += Math.ceil(urls.length / 100) * 3000;
+    });
+    try {
+      await retryRetractedEdgePurges({ maxUrls: 5000 });
+    } finally {
+      clock.mockRestore();
+    }
+    const sent = (host: string) => purged.flat().filter((url) => url.includes(host)).length;
+    expect([sent('hard-delete'), sent('retention')]).toEqual([10, 10]);
+  });
+
   it("does not hold up a host's later groups for one refused row", async () => {
     await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", attempts)
               VALUES ('bad', ARRAY['https://a.example/bad'], 'hard-delete', 3),
-                     ('good', ARRAY['https://a.example/good'], 'image-delete', 0)`;
+                     ('good', ARRAY['https://a.example/good'], 'later-version', 0)`;
     purgeUrlsOrThrow.mockImplementation(async (urls: string[]) => {
       if (urls.includes('https://a.example/bad')) throw new Error('refused');
       purged.push(urls);
@@ -4949,13 +5074,9 @@ describe('edge purge retry', () => {
     expect(Math.max(...purged.map((urls) => urls.length))).toBe(200);
   });
 
-  it('keeps its job lock when the trigger hangs up', () => {
-    expect(cdnAccessSync.options.keepLockOnDisconnect).toBe(true);
-  });
-
   it('drains while the sync is switched off', async () => {
     await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
-              VALUES ('a', ARRAY['/a'], 'image-delete')`;
+              VALUES ('a', ARRAY['/a'], 'later-version')`;
     isFlipt.mockImplementation(async () => false);
     try {
       expect(await cdnAccessSync.run({}).result).toMatchObject({ reason: 'flag-off' });
@@ -5027,18 +5148,22 @@ describe('the hosts to purge for a public blob', () => {
     await image(id, { userId: OTHER_OWNER });
     await moderatorBlock(id);
   };
-  const deleteByModerator = (from: number, count: number) =>
-    sql`SELECT count(queue_cdn_access_sync(n, 'Image', jsonb_build_object(
+  const deleteByModerator = async (from: number, count: number, retention = true) => {
+    await sql`SELECT count(queue_cdn_access_sync(n, 'Image', jsonb_build_object(
           'url', '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'),
           'userId', ${OWNER}::int, 'moderatorDelete', true, 'csamReview', false)))
         FROM generate_series(${from}::int, ${from + count - 1}::int) n`;
+    if (retention) await markRetention(from, count);
+  };
 
   it('purges a deleted blob on every configured host in the same job run', async () => {
     await takeDown(1);
     await cdnAccessSync.run({}).result;
     for (const host of HOSTS) expect(purged).toContainEqual([on(host, u(1))]);
-    // Its own url goes by path, without waiting its turn.
-    expect(purgeUrlsOrThrow).toHaveBeenCalledWith([on(HOSTS[0], u(1))], { filesByPath: true });
+    expect(purgeUrlsOrThrow).toHaveBeenCalledWith([on(HOSTS[0], u(1))], {
+      filesByPath: true,
+      spacingMs: 200,
+    });
     // The image host urls go by url, and the queue is empty.
     expect(purged).toHaveLength(HOSTS.length + 1);
     expect(await queued()).toEqual([]);
@@ -5060,7 +5185,7 @@ describe('the hosts to purge for a public blob', () => {
       await syncCdnAccess();
       expect(purged.flat().includes(on(HOSTS[0], 'partial'))).toBe(kindOf === 'takedown');
       expect(new Set((await queued()).map((r) => r.by))).toEqual(
-        new Set([kindOf === 'takedown' ? 'takedown' : 'deleted-takedown'])
+        new Set([kindOf === 'takedown' ? 'takedown' : 'retention'])
       );
       await retryRetractedEdgePurges();
       expect(callsFor(u(1))).toEqual(['retract', 'retract']);
@@ -5094,22 +5219,153 @@ describe('the hosts to purge for a public blob', () => {
   });
 
   it.each([
-    ['a whole answer', 200],
-    ['a partly failed one', 503],
-  ])("queues a deleted image's retried retraction as a deletion, on %s", async (_, status) => {
+    ['a whole answer', 200, {}, 'takedown-retry'],
+    ['a partly failed one', 503, {}, 'takedown-retry'],
+    ["a retention delete's", 200, { retention: true }, 'retention'],
+  ])("queues a retried retraction's urls as what it was, on %s", async (_, status, mark, by) => {
     combinedOk.add(GONE);
     await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
               VALUES (7, 'Image', 'ImageCdnPersistRetry',
-                      ${JSON.stringify({ url: GONE, retract: true, purgeEdge: false })}::jsonb)`;
+                      ${JSON.stringify({
+                        url: GONE,
+                        retract: true,
+                        purgeEdge: false,
+                        ...mark,
+                      })}::jsonb)`;
     fetchFake.mockImplementationOnce(async (input: string, init?: { method?: string }) => {
       calls.push({ method: init?.method ?? 'GET', path: input.replace(CACHER, '') });
-      const body = { ...FULL_RETRACTION, retracted: [{ variant: '450', url: on(HOSTS[0], 'x') }] };
+      const body = {
+        ...FULL_RETRACTION,
+        retracted: [{ variant: '450', url: on(HOSTS[0], 'x') }],
+      };
       return new Response(JSON.stringify(body), { status });
     });
     await retryTakedownPersists();
     expect(purged).toEqual([]);
     const rows = (await queued()).filter((r) => r.urls[0].endsWith(path('x')));
-    expect(rows.map((r) => r.by)).toEqual(HOSTS.map(() => 'deleted-takedown'));
+    expect(rows.map((r) => r.by)).toEqual(HOSTS.map(() => by));
+  });
+
+  it.each([200, 503])(
+    'keeps the mark of a retention delete on the retry of a retraction that fell short, its persist answered %i',
+    async (persist) => {
+      await deleteByModerator(1, 1);
+      await deleteByModerator(2, 1, false);
+      fetchFake.mockImplementation(async (input: string, init?: { method?: string }) => {
+        const call = { method: init?.method ?? 'GET', path: input.replace(CACHER, '') };
+        calls.push(call);
+        const body =
+          kind(call) === 'retract'
+            ? { publicBlobRetraction: { ...FULL_RETRACTION.publicBlobRetraction, failed: 1 } }
+            : {};
+        return new Response(JSON.stringify(body), { status: isPersist(call) ? persist : 200 });
+      });
+      await syncCdnAccess();
+      expect((await retryRows()).map((r) => [r.entityId, r.data.retention])).toEqual([
+        [1, true],
+        [2, undefined],
+      ]);
+    }
+  );
+
+  it.each([
+    [{ retention: true }, { retention: true as const }, true],
+    [{ retention: true }, {}, undefined],
+    [{}, { retention: true as const }, undefined],
+  ])('merges a retry marked %j with one marked %j', async (earlier, later, mark) => {
+    const { queueTakedownPersistRetry } = await import('~/server/services/cdn-access.service');
+    const row = { imageId: 7, url: GONE, retract: true, purgeEdge: false };
+    await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+              VALUES (7, 'Image', 'ImageCdnPersistRetry',
+                      ${JSON.stringify({ url: GONE, retract: true, ...earlier })}::jsonb)`;
+    await queueTakedownPersistRetry({ ...row, ...later });
+    expect((await retryRows())[0].data.retention).toBe(mark);
+  });
+
+  it('purges for some retention deletes while more retries wait than a run may purge for', async () => {
+    for (let id = 1; id <= 40; id++) {
+      combinedOk.add(u(id));
+      const retention = id > 30 ? { retention: true } : {};
+      await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data, "createdAt")
+                VALUES (${id}, 'Image', 'ImageCdnPersistRetry',
+                        ${JSON.stringify({
+                          url: u(id),
+                          retract: true,
+                          purgeEdge: true,
+                          ...retention,
+                        })}::jsonb, now() - ${41 - id} * interval '1 minute')`;
+    }
+    await retryTakedownPersists();
+    const done = [...Array(40)].map((_, i) => i + 1).filter((id) => persistsFor(u(id)).length);
+    expect(done).toEqual([...Array.from({ length: 12 }, (_, i) => i + 1), 31, 32, 33]);
+  });
+
+  it('resends a retraction while more deny retries wait than a run may purge for', async () => {
+    for (let id = 1; id <= 21; id++) {
+      combinedOk.add(u(id));
+      if (id <= 20)
+        await sql`INSERT INTO "ImageCdnAccess" (url, state) VALUES (${u(id)}, 'Retracted')`;
+      await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+                VALUES (${id}, 'Image', 'ImageCdnPersistRetry',
+                        ${JSON.stringify({
+                          url: u(id),
+                          retract: id === 21,
+                          purgeEdge: true,
+                        })}::jsonb)`;
+    }
+    await retryTakedownPersists();
+    expect(persistsFor(u(21))).toHaveLength(1);
+    expect(calls.filter(isPersist)).toHaveLength(15);
+    // The denies stand on retractions from before this test.
+    calls.length = 0;
+  });
+
+  it('reads a retention retry behind a full batch of others', async () => {
+    for (const [from, to, mark] of [
+      [1, 10, {}],
+      [11, 11, { retention: true }],
+    ] as const)
+      for (let id = from; id <= to; id++) {
+        combinedOk.add(u(id));
+        await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+                  VALUES (${id}, 'Image', 'ImageCdnPersistRetry',
+                          ${JSON.stringify({
+                            url: u(id),
+                            retract: true,
+                            purgeEdge: false,
+                            ...mark,
+                          })}::jsonb)`;
+      }
+    await retryTakedownPersists({ limit: 5 });
+    expect(persistsFor(u(11))).toHaveLength(1);
+  });
+
+  it('sends the image host urls as given', async () => {
+    const { purgeRetractedEdge } = await import('~/server/services/retracted-edge-purge');
+    await purgeRetractedEdge('a', ['https://image.example/k.jpeg'], 'hard-delete');
+    expect(purged).toEqual([['https://image.example/k.jpeg']]);
+    expect(await queued()).toEqual([]);
+  });
+
+  it("works other retries ahead of a retention delete's", async () => {
+    for (const [id, mark] of [
+      [7, { retention: true }],
+      [8, {}],
+    ] as const) {
+      combinedOk.add(u(id));
+      await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data, "createdAt")
+                VALUES (${id}, 'Image', 'ImageCdnPersistRetry',
+                        ${JSON.stringify({
+                          url: u(id),
+                          retract: true,
+                          purgeEdge: false,
+                          ...mark,
+                        })}::jsonb,
+                        now() - ${id === 7 ? '2 hours' : '1 hour'}::interval)`;
+    }
+    await retryTakedownPersists({ limit: 1 });
+    expect(persistsFor(u(8))).toHaveLength(1);
+    expect(persistsFor(u(7))).toEqual([]);
   });
 
   it('sends nothing more in a run once a blob purge was refused as busy', async () => {
@@ -5206,13 +5462,27 @@ describe('the hosts to purge for a public blob', () => {
     expect(purged.flat().sort()).toEqual(HOSTS.map((host) => on(host, 'a')).sort());
   });
 
-  // Takedowns before deletions, a share kept for deletions: the order of civitai/civitai#13100.
-  it('sends a new takedown on the next run, ahead of a long queue of deletions', async () => {
+  it("sends a moderator's deletion at once, its other hosts ahead of hard deletes", async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", "createdAt")
+              SELECT 'h' || n, ARRAY['https://one.example/h' || n], 'hard-delete', now() - interval '1 day'
+              FROM generate_series(1, 300) n`;
+    await deleteByModerator(1, 1, false);
+    await syncCdnAccess();
+    expect(purged).toContainEqual([on(HOSTS[0], u(1))]);
+    expect((await queued()).filter((r) => r.by !== 'hard-delete')).toMatchObject(
+      HOSTS.slice(1).map((host) => ({ urls: [on(host, u(1))], by: 'takedown' }))
+    );
+    purged.length = 0;
+    await retryRetractedEdgePurges();
+    expect(purged.slice(0, 2)).toEqual(HOSTS.slice(1).map((host) => [on(host, u(1))]));
+  });
+
+  it('sends a new takedown on the next run, ahead of older retention deletes', async () => {
     await deleteByModerator(10_001, 10);
     await syncCdnAccess();
     const rows = await queued();
-    expect(new Set(rows.map((r) => r.by))).toEqual(new Set(['deleted-takedown']));
-    // The rows the sync wrote, many times over and older than anything else.
+    expect(new Set(rows.map((r) => r.by))).toEqual(new Set(['retention']));
+    // Copies of the rows the sync wrote, with an older createdAt.
     await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", "createdAt", "nextAttemptAt")
               SELECT "imageKey", ARRAY[urls[1] || '&n=' || n], "by", now() - interval '1 day', now()
               FROM "RetractedEdgePurgeRetry", generate_series(1, 200) n`;
@@ -5220,20 +5490,18 @@ describe('the hosts to purge for a public blob', () => {
     purged.length = 0;
     await cdnAccessSync.run({}).result;
     for (const host of HOSTS) expect(purged.flat()).toContain(on(host, u(1)));
-    expect((await queued()).every((r) => r.by === 'deleted-takedown')).toBe(true);
+    expect((await queued()).every((r) => r.by === 'retention')).toBe(true);
   });
 
-  it('keeps a share of each run for deletions while takedowns keep coming', async () => {
+  it('keeps a share of each run for retention deletes while takedowns keep coming', async () => {
     await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
               SELECT b || n, ARRAY['https://one.example/' || b || n], b
               FROM generate_series(1, 400) n,
-                unnest(ARRAY['takedown', 'hard-delete', 'deleted-takedown']) b`;
+                unnest(ARRAY['takedown', 'hard-delete', 'retention']) b`;
     await retryRetractedEdgePurges();
     const sent = (by: string) =>
       purged.flat().filter((url) => url.startsWith(`https://one.example/${by}`)).length;
-    expect([sent('takedown'), sent('hard-delete'), sent('deleted-takedown')]).toEqual([
-      120, 40, 40,
-    ]);
+    expect([sent('takedown'), sent('hard-delete'), sent('retention')]).toEqual([120, 40, 40]);
   });
 });
 

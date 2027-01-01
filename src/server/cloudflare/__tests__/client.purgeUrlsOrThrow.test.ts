@@ -144,17 +144,29 @@ describe('purging files by path', () => {
     expect(params()).toEqual([{ files: [url] }]);
   });
 
-  it('starts at most one request a second when paced', async () => {
+  it('starts requests no closer than the spacing asked for', async () => {
     const startedAt: number[] = [];
     mockCfPurge.mockImplementation(async () => void startedAt.push(Date.now()));
     await settle(
       Promise.all(
         ['A.jpg', 'B', 'C.jpg'].map((n) =>
-          purgeUrlsOrThrow([file(n)], { filesByPath: true, paced: true })
+          purgeUrlsOrThrow([file(n)], { filesByPath: true, spacingMs: 1000 })
         )
       )
     );
     expect(startedAt).toHaveLength(3);
+    expect(startedAt[1] - startedAt[0]).toBeGreaterThanOrEqual(1000);
+    expect(startedAt[2] - startedAt[1]).toBeGreaterThanOrEqual(1000);
+  });
+
+  it('sends paths in batches, each spaced', async () => {
+    const startedAt: number[] = [];
+    mockCfPurge.mockImplementation(async () => void startedAt.push(Date.now()));
+    const many = Array.from({ length: 250 }, (_, i) => file(`${i}.jpg`));
+    await settle(purgeUrlsOrThrow(many, { filesByPath: true, spacingMs: 1000 }));
+    expect(params().map((p) => (p as { prefixes: string[] }).prefixes.length)).toEqual([
+      100, 100, 50,
+    ]);
     expect(startedAt[1] - startedAt[0]).toBeGreaterThanOrEqual(1000);
     expect(startedAt[2] - startedAt[1]).toBeGreaterThanOrEqual(1000);
   });

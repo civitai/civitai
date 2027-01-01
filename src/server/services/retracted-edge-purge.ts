@@ -4,7 +4,6 @@ import { env } from '~/env/server';
 import {
   filePurgePrefix,
   metRateLimit,
-  PACED_PURGE_INTERVAL_MS,
   PURGE_BATCH_SIZE,
   PURGE_TIMEOUT_MS,
   purgeUrlsOrThrow,
@@ -14,17 +13,20 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 
 /**
- * What a purge belongs to. `deleted-takedown` is a takedown of an image already deleted, as
- * `syncCdnAccess` tells the two apart. Stored in the queue, so a version that does not know a value
- * must still handle the row.
+ * What a purge belongs to. `retention` is a delete queued with the `retention` mark. Stored in
+ * the queue, so a version that does not know a value must still handle the row.
  */
-export type PurgeBy = 'takedown' | 'deleted-takedown' | 'hard-delete' | 'image-delete';
+export type PurgeBy = 'takedown' | 'takedown-retry' | 'hard-delete' | 'retention';
+
+/** The least time from a request to the next spaced one: the queue's, and a takedown's own urls'. */
+const QUEUE_SPACING_MS = 1_000;
+const DIRECT_SPACING_MS = 200;
 
 /** A queued purge is dropped only past this age and after this many failed resends. */
 const RETRY_FOR_HOURS = 48;
 const MIN_ATTEMPTS_TO_GIVE_UP = 5;
 const MAX_BACKOFF_MINUTES = 60;
-/** The wait before resending a purge queued because it failed, and after a 429. */
+/** The wait after a first failure, and after one that costs no attempt. */
 const FIRST_RETRY_MINUTES = 2;
 const CLAIM_MINUTES = 5;
 
@@ -39,15 +41,15 @@ export function noteEdgePurgeBusy(error: unknown) {
 
 /** Joined into one send, which goes out in requests of `PURGE_BATCH_SIZE`. */
 const MAX_URLS_PER_SEND = 500;
-/** No send starts later than this after the job's run started, unless `MIN_RUN_MS` allows longer. */
+/** No send is claimed later than this after the job's run started, unless `MIN_RUN_MS` allows longer. */
 const RUN_ENDS_AFTER_MS = 50_000;
 /** What the queue gets when the steps before it took most of the run. */
 const MIN_RUN_MS = 10_000;
 /** What the pace allows in a whole run, whatever the setting says. */
-const MAX_URLS_PER_RUN = (RUN_ENDS_AFTER_MS / PACED_PURGE_INTERVAL_MS) * PURGE_BATCH_SIZE;
+const MAX_URLS_PER_RUN = (RUN_ENDS_AFTER_MS / QUEUE_SPACING_MS) * PURGE_BATCH_SIZE;
 /**
  * A row with this many failed resends is sent alone, so one bad url cannot hold up the rest. Joined
- * again once such a row of its host and tier is purged in the run.
+ * again once such a row of its host is purged in the same turn of its tier.
  */
 const SOLO_AFTER_ATTEMPTS = 3;
 
@@ -60,12 +62,12 @@ export async function purgeRetractedEdge(
   imageKey: string,
   urls: string[],
   by: PurgeBy,
-  { filesByPath = false } = {}
+  purge: Parameters<typeof purgeUrlsOrThrow>[1] = {}
 ) {
   if (!urls.length) return true;
   const unique = uniq(urls);
   try {
-    await purgeUrlsOrThrow(unique, { filesByPath });
+    await purgeUrlsOrThrow(unique, purge);
     return true;
   } catch (error) {
     noteEdgePurgeBusy(error);
@@ -144,7 +146,7 @@ export async function purgeRetractedBlobs(imageKey: string, urls: string[], by: 
     logToAxiom({
       type: 'error',
       name: 'public-blob-purge-no-path',
-      message: 'public blob urls purged by url',
+      message: 'public blob urls name no file; purging them by url',
       imageKey,
       payload: { urls: noPath },
     });
@@ -156,7 +158,7 @@ export async function purgeRetractedBlobs(imageKey: string, urls: string[], by: 
       by
     );
   const [purged] = await Promise.all([
-    purgeRetractedEdge(imageKey, urls, by, { filesByPath: true }),
+    purgeRetractedEdge(imageKey, urls, by, { filesByPath: true, spacingMs: DIRECT_SPACING_MS }),
     queueBlobPurges(imageKey, others, by),
   ]);
   return purged;
@@ -175,10 +177,12 @@ async function queueBlobPurges(imageKey: string, groups: string[][], by: PurgeBy
   } catch (queueError) {
     const failedHosts: string[] = [];
     for (const urls of groups)
-      await purgeUrlsOrThrow(urls, { filesByPath: true }).catch((error: unknown) => {
-        noteEdgePurgeBusy(error);
-        failedHosts.push(hostOf(urls[0]));
-      });
+      await purgeUrlsOrThrow(urls, { filesByPath: true, spacingMs: DIRECT_SPACING_MS }).catch(
+        (error: unknown) => {
+          noteEdgePurgeBusy(error);
+          failedHosts.push(hostOf(urls[0]));
+        }
+      );
     logToAxiom({
       type: 'error',
       name: `cdn-access-${by}-edge-purge-not-queued`,
@@ -205,9 +209,9 @@ type QueuedPurge = {
 
 const ROW_HOST = Prisma.raw(`COALESCE(lower(split_part(urls[1], '/', 3)), '')`);
 const ROW_SOLO = Prisma.raw(`attempts >= ${SOLO_AFTER_ATTEMPTS}`);
-/** Most urgent first. The last also takes any other `by` value. */
+/** Most urgent first. The first also takes any other `by` value. */
 const ROW_TIER = Prisma.raw(
-  `CASE "by" WHEN 'takedown' THEN 0 WHEN 'hard-delete' THEN 1 ELSE 2 END`
+  `CASE WHEN "by" = 'hard-delete' THEN 1 WHEN "by" = 'retention' THEN 2 ELSE 0 END`
 );
 const TIERS = [0, 1, 2];
 
@@ -298,8 +302,8 @@ async function recordFailedResend(row: QueuedPurge, unpurged: string[], charged:
 }
 
 /**
- * Logged while anything waits: a growing count or age means the queue is falling behind. An error once
- * a row outlives the retry window, as one that only meets 429s is never given up.
+ * Logged while anything waits, with the count and the oldest age. An error once a row outlives the
+ * retry window, as one that only meets 429s is never given up.
  */
 async function logBacklog() {
   const [backlog] = await dbWrite.$queryRaw<{ waiting: number; oldestMinutes: number }[]>`
@@ -331,9 +335,9 @@ function logCapAbovePace() {
 
 /**
  * Sends queued edge purges, about `maxUrls` urls a run, joining rows of one host. Tiers go in order,
- * and each later one keeps about a fifth of the run's urls and requests. A failure ends that host's
- * turn for the run, or this turn of its tier for a solo row. A 429 ends the run, and one since
- * `busySince` (the start of the caller's run) means nothing is sent at all.
+ * and each later one keeps about a fifth of the run's urls, requests and time. A failure ends that host's
+ * turn for the run, or this turn of its tier for a solo row. A 429 ends the run, and one
+ * noted in this process since `busySince` (the start of the caller's run) means nothing is sent at all.
  */
 export async function retryRetractedEdgePurges({
   maxUrls = env.EDGE_PURGE_QUEUE_MAX_URLS_PER_RUN,
@@ -342,7 +346,7 @@ export async function retryRetractedEdgePurges({
   logCapAbovePace();
   const now = Date.now();
   const stopAt = Math.max(Math.min(busySince, now) + RUN_ENDS_AFTER_MS, now + MIN_RUN_MS);
-  const maxRequests = Math.floor((stopAt - now) / PACED_PURGE_INTERVAL_MS);
+  const maxRequests = Math.floor((stopAt - now) / QUEUE_SPACING_MS);
   const hosts = publicBlobPurgeHosts();
   const failedHosts: string[] = [];
   const totals = { purged: 0, failed: 0, gaveUp: 0, busy: lastBusyAt >= busySince };
@@ -354,22 +358,23 @@ export async function retryRetractedEdgePurges({
     ...TIERS.map((tier) => ({ tier, later: 0 })),
   ];
   for (const { tier, later } of turns) {
-    // What a row sent alone says of its host holds for its tier only.
+    // What a row sent alone says of its host holds for this turn of its tier only.
     const stopped: string[] = [];
     const recovered: string[] = [];
     const keep = { urls: fifth(maxUrls) * later, requests: fifth(maxRequests) * later };
+    const turnEndsAt = stopAt - ((stopAt - now) / 5) * later;
     while (
       !totals.busy &&
       left.urls > keep.urls &&
       left.requests > keep.requests &&
-      Date.now() < stopAt
+      Date.now() < turnEndsAt
     ) {
       const room = Math.min(
         left.urls - keep.urls,
         (left.requests - keep.requests) * PURGE_BATCH_SIZE,
         MAX_URLS_PER_SEND,
-        // Fewer requests a send near the end, so one that times out ends soon after `stopAt`.
-        Math.ceil((stopAt - Date.now()) / PURGE_TIMEOUT_MS) * PURGE_BATCH_SIZE
+        // Fewer requests a send near the end, so one that times out ends soon after the turn.
+        Math.ceil((turnEndsAt - Date.now()) / PURGE_TIMEOUT_MS) * PURGE_BATCH_SIZE
       );
       const rows = await claimNextSend(tier, room, {
         hosts,
@@ -399,7 +404,7 @@ async function resend(rows: QueuedPurge[]) {
   const result = { purged: 0, failed: 0, gaveUp: 0, busy: false };
   let unpurged = new Set<string>();
   try {
-    await purgeUrlsOrThrow(urls, { filesByPath: true, paced: true });
+    await purgeUrlsOrThrow(urls, { filesByPath: true, spacingMs: QUEUE_SPACING_MS });
   } catch (error) {
     result.busy = noteEdgePurgeBusy(error);
     unpurged = new Set(unpurgedUrls(error) ?? urls);

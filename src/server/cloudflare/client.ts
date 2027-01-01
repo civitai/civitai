@@ -193,7 +193,7 @@ function refusal(error: unknown) {
 /** The urls a `purgeUrlsOrThrow` failure left unpurged: its failed batches and any it never sent. */
 export const unpurgedUrls = (error: unknown) => (error as { unpurged?: string[] } | null)?.unpurged;
 
-/** A stored file with no extension is named by its blob id alone. */
+/** A file name with no extension is accepted only in this shape. */
 const BLOB_ID = /^[0-9A-Z]{26}$/;
 const FILE_PATH = /^https?:\/\/([a-z0-9.-]+)(\/file\/[^?#]+)(?:[?#]|$)/i;
 
@@ -218,27 +218,30 @@ export function filePurgePrefix(url: string): string | null {
   return `${host.toLowerCase()}${path}`;
 }
 
-/** Cloudflare allows far fewer prefix purges than url purges, per account. */
-export const PACED_PURGE_INTERVAL_MS = 1_000;
 export const PURGE_TIMEOUT_MS = 5_000;
-let nextPacedPurgeAt = 0;
-async function pacedPurgeTurn() {
-  const at = Math.max(Date.now(), nextPacedPurgeAt);
-  nextPacedPurgeAt = at + PACED_PURGE_INTERVAL_MS;
+/**
+ * The earliest start of this process's next spaced request. Spaced to stay under Cloudflare's rate
+ * limit for prefix purges.
+ */
+let nextSpacedPurgeAt = 0;
+async function spacedPurgeTurn(spacingMs: number) {
+  const at = Math.max(Date.now(), nextSpacedPurgeAt);
+  nextSpacedPurgeAt = at + spacingMs;
   await sleep(at - Date.now());
 }
 
 /**
  * `purgeCache` for a caller that must know the purge happened. Every batch is attempted, in order,
  * and any failure throws once all have been tried; a 429 stops the rest, which would be refused too.
- * Throws `CloudflarePurgeBusyError` when only 429s failed. Unpaced by default, so keep it to one
+ * Throws `CloudflarePurgeBusyError` when only 429s failed. Not spaced by default, so keep it to one
  * image's urls rather than a bulk list. `CF_ZONE_ID` is the civitai.com zone, which also serves the
  * image host's urls. With `filesByPath`, a url that names a stored file is purged by its path
- * (`filePurgePrefix`); `paced` spaces the requests out.
+ * (`filePurgePrefix`); `spacingMs` is the least time from each request to the
+ * next spaced one in this process.
  */
 export async function purgeUrlsOrThrow(
   urls: string[],
-  { timeoutMs = PURGE_TIMEOUT_MS, filesByPath = false, paced = false } = {}
+  { timeoutMs = PURGE_TIMEOUT_MS, filesByPath = false, spacingMs = 0 } = {}
 ) {
   if (!env.CF_ZONE_ID || !client) return;
   const errors: unknown[] = [];
@@ -252,7 +255,7 @@ export async function purgeUrlsOrThrow(
   ];
   const unpurged: string[] = [];
   for (const [i, { batch, params }] of batches.entries()) {
-    if (paced) await pacedPurgeTurn();
+    if (spacingMs) await spacedPurgeTurn(spacingMs);
     // The client takes no abort signal; a hung request must not hold the caller indefinitely.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

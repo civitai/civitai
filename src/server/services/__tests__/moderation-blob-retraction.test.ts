@@ -105,7 +105,7 @@ vi.mock('~/server/services/image-url-ownership', async (importOriginal) => ({
 
 // The CDN purge, at the Cloudflare SDK. Its client is built at import, so the token is set first.
 const mockCfPurge = vi.hoisted(() =>
-  vi.fn(async (_zone: string, _body: { files: string[] }) => undefined)
+  vi.fn(async (_zone: string, _body: { prefixes: string[] }) => undefined)
 );
 vi.mock('cloudflare', () => ({
   default: class {
@@ -861,21 +861,16 @@ describe('a retraction purges the blobs it deleted at the edge', () => {
       new Response(JSON.stringify({ publicBlobRetraction: WHOLE, ...body }), { status: 200 })
     );
   const purgedPaths = () => mockCfPurge.mock.calls.map((c) => c[1].prefixes);
-  // The queue cannot be written, so the purge goes out directly.
+  // A takedown's own urls go out directly, whatever the queue does.
   beforeEach(() => {
     dbMock.dbWrite.$executeRaw.mockReset().mockRejectedValue(new Error('queue down'));
   });
 
-  it('queues the deleted blobs as an image delete', async () => {
-    dbMock.dbWrite.$executeRaw.mockResolvedValue(1);
+  it('purges the deleted blobs at once, as a takedown', async () => {
     answer({ retracted: [{ variant: '450', url: BLOB }] });
     await purgeResizeCache({ url: KEY, retractPublicBlobs: true });
-    const [strings, ...values] = dbMock.dbWrite.$executeRaw.mock.calls[0] as unknown as [
-      TemplateStringsArray,
-      ...never[]
-    ];
-    expect(Prisma.sql(strings, ...values).values).toEqual([KEY, [BLOB], 'image-delete']);
-    expect(purgedPaths()).toEqual([]);
+    expect(purgedPaths()).toEqual([[BLOB.replace('https://', '')]]);
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
   });
 
   it('purges the deleted blobs the answer names', async () => {
@@ -928,7 +923,7 @@ describe('a retraction purges the blobs it deleted at the edge', () => {
     expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('confirmed');
     expect(
       mockLogToAxiom.mock.calls.filter(
-        (c) => c[0]?.name === 'cdn-access-image-delete-edge-purge-not-queued'
+        (c) => c[0]?.name === 'cdn-access-takedown-edge-purge-not-queued'
       )
     ).toHaveLength(1);
   });

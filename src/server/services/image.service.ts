@@ -644,6 +644,13 @@ export async function purgeResizeCache({
 
     // Sent whenever the secret is configured, rather than only on a retracting call, so THIS
     // caller does not have to be redeployed in step with a change on the service side.
+    //
+    // 🔴 That is a statement about this caller, not about the endpoint's contract, and it does not
+    // generalise: `apps/moderator/src/lib/server/image-deletion.ts` open-codes its own POST to the
+    // same endpoint with no header, no response check and no retraction parameter, so it
+    // invalidates variants only and is unaffected by any of this. What the service does with a
+    // missing header is not observable from this repo — the `!res.ok` branch below is what makes a
+    // rejection visible here, and it is the only thing that would.
     const headers: Record<string, string> = {};
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
@@ -750,7 +757,7 @@ export async function purgeResizeCache({
       : send();
     if (waitMs !== undefined) {
       const outcome = await invalidation;
-      await purgeRetractedBlobs(url, blobUrls, 'image-delete');
+      await purgeRetractedBlobs(url, blobUrls, 'takedown');
       return outcome;
     }
   }
@@ -1145,6 +1152,9 @@ type ImageDeleteOptions = {
    *  `moderatorPurge`) and each url's CDN takedown is queued. Every other delete is by key alone.
    *  Defaults to whether the actor is a moderator. */
   moderatorDelete?: boolean;
+  /** With `moderatorDelete`: marks the queued CDN takedown as a retention delete, which yields to the
+   *  others. */
+  retention?: boolean;
   /** Recount and bust the posts the images were in. Off when those posts are going too. */
   updatePosts?: boolean;
   /** The stored files stay: a retry reuses their upload keys, or the rows only pointed at files
@@ -1267,6 +1277,7 @@ async function deleteListedImages(
     actor,
     onlyWhere,
     moderatorDelete = 'id' in actor && !!actor.isModerator,
+    retention = false,
     updatePosts = true,
     keepStoredFiles = false,
     queueKept,
@@ -1345,6 +1356,7 @@ async function deleteListedImages(
               },
           recountPosts: updatePosts,
           cdnTakedown: moderatorDelete,
+          retention,
         });
         if (onDeleted && outcome.deleted.length) await onDeleted(db, outcome.deleted);
         return outcome;

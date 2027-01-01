@@ -283,6 +283,26 @@ describe('deleteImageRows queueing in the same statement', () => {
       expect(await cdnRows()).toEqual([]);
     });
 
+    it.each([
+      ['a new row', undefined, true, true],
+      ['another retention delete', '{"seq": 1, "retention": 1}', true, true],
+      ["a moderator's delete over a retention delete", '{"seq": 1, "retention": 1}', false, false],
+      ["a retention delete over a moderator's", '{"moderatorDelete": true}', true, false],
+      ['a retention delete over an unreadable mark', '{"seq": 1, "retention": true}', true, false],
+    ])('marks %s as retention only when all of them are', async (_, earlier, retention, mark) => {
+      if (earlier)
+        await pg.query(
+          `INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+           VALUES (1, 'Image', 'CdnAccessSync', $1::jsonb)`,
+          [earlier]
+        );
+      await deleteImageRows(db(), { ids: [1], actor: SYSTEM, cdnTakedown: true, retention });
+      const [{ data }] = await cdnRows();
+      const { retention: marked, seq } = data as Record<string, unknown>;
+      expect(marked).toBe(mark ? seq : undefined);
+      expect(data).toMatchObject({ url: 'a', moderatorDelete: true });
+    });
+
     it('merges onto a sync already queued for the image', async () => {
       await pg.exec(`
         INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
