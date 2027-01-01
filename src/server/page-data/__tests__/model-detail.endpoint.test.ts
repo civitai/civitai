@@ -5,7 +5,22 @@ import type * as SettingsBootstrapService from '~/server/services/settings-boots
 import type * as ServerSideHelpers from '~/server/utils/server-side-helpers';
 import type * as ModelDetail from '~/server/page-data/model-detail';
 import { fakeResponse } from '~/server/page-data/__tests__/image-detail.fixtures';
-import { SHELL_PAGE_DATA_REQUIRED_KEYS } from '~/components/Shell/shell-page-data';
+import {
+  SHELL_MAIN_IMAGE_HEADER,
+  SHELL_MAIN_IMAGE_SRCSET_HEADER,
+  SHELL_PAGE_DATA_REQUIRED_KEYS,
+} from '~/components/Shell/shell-page-data';
+import {
+  CAROUSEL_CREATOR_ID,
+  CAROUSEL_IMAGES,
+  carouselImage,
+  firstSlideSrc,
+  firstSlideSrcSet,
+  NOTHING_HIDDEN,
+  secondSlideSrc,
+} from '~/components/Model/ModelCarousel/__tests__/model-carousel-main-image.fixtures';
+import { env } from '~/env/client';
+import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
 /**
  * `GET /api/page-data/models/[id]/[[...slug]]`: what the model page's static shell (dark,
@@ -16,6 +31,8 @@ import { SHELL_PAGE_DATA_REQUIRED_KEYS } from '~/components/Shell/shell-page-dat
  *     404 and its slug redirect a 409, so the shell falls back to a full render that decides.
  *  3. BODY — the members the shared shell boot requires, `adsGated` from the page's gating.
  *  4. HEADERS — `private, no-store` on every answer, errors included; the route cookie follows.
+ *  5. MAIN IMAGE — the request of the page's first carousel slide for this viewer, in headers
+ *     flushed before the body; none when the page would not make it.
  *
  * The resolver itself is pinned against the page in `model-page-skip-prefetch.test.ts`; here it is
  * a mock, so every assertion is about the endpoint around it.
@@ -92,11 +109,12 @@ beforeEach(() => {
   h.ssg.mockImplementation(async () => ({ dehydrate: () => TRPC_STATE }));
 });
 
-async function call({
+function start({
   url = '/api/page-data/models/4201/lantern-glow?modelVersionId=9301',
   method = 'GET',
   cookie = '__Secure-civ-token=a.b.c; civ-shell-models=1',
-}: { url?: string; method?: string; cookie?: string } = {}) {
+  userAgent,
+}: { url?: string; method?: string; cookie?: string; userAgent?: string } = {}) {
   const [path, search] = url.split('?');
   const [, , , , id, ...slug] = path!.split('/');
   const query: Record<string, unknown> = { id, ...(slug.length ? { slug } : {}) };
@@ -109,9 +127,17 @@ async function call({
       .filter(Boolean)
       .map((part) => [part.slice(0, part.indexOf('=')), part.slice(part.indexOf('=') + 1)])
   );
-  const req = { method, url, query, headers: { host: 'civitai.com', cookie }, cookies };
+  const headers: Record<string, string> = { host: 'civitai.com', cookie };
+  if (userAgent) headers['user-agent'] = userAgent;
+  const req = { method, url, query, headers, cookies };
   const res = fakeResponse();
-  await handler(req as unknown as NextApiRequest, res as unknown as NextApiResponse);
+  const done = handler(req as unknown as NextApiRequest, res as unknown as NextApiResponse);
+  return { res, done };
+}
+
+async function call(args: Parameters<typeof start>[0] = {}) {
+  const { res, done } = start(args);
+  await done;
   const body = res.wire === undefined ? undefined : JSON.parse(res.wire);
   return { res, body, headers: res.getHeaders() as Record<string, unknown> };
 }
@@ -197,19 +223,319 @@ describe('shell-models on', () => {
     expect(body).not.toHaveProperty('trpcState');
   });
 
-  it('a failed bootstrap is a 500, not a body without it', async () => {
+  it('a failed bootstrap ends the flushed 200 with no body, which the shell does not adopt', async () => {
     h.seeds.mockImplementation(async () => {
       throw new Error('seeds failed');
     });
     const { res, body } = await call();
-    expect(res.statusCode).toBe(500);
-    expect(body).not.toHaveProperty('session');
-    expect(body).not.toHaveProperty('trpcState');
+    // The seeds are read after the headers went out (see "flushes its headers before the body").
+    expect(res.flushed?.statusCode).toBe(200);
+    expect(res.events).toEqual(['flush', 'end']);
+    expect(res.wire).toBeUndefined();
+    expect(body).toBeUndefined();
   });
 
   it('a non-GET is a 405 before anything is read', async () => {
     const { res } = await call({ method: 'POST' });
     expect(res.statusCode).toBe(405);
     expect(h.resolver).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The page data names the request of the model page's main image — its carousel's first slide —
+ * for THIS viewer, for the shell's head script to preload; nothing when the page will not make
+ * that request on its first render. Expected values are the fixture's literals, which
+ * `ModelCarousel.mainImageUrl.browser.test.tsx` pins the real carousel's first `<img>` to.
+ */
+const MODEL = {
+  id: 4201,
+  name: 'Lantern Glow',
+  status: 'Published',
+  deletedAt: null,
+  mode: null,
+  poi: false,
+  minor: false,
+  nsfw: false,
+  nsfwLevel: 1,
+  hasSfwFace: false,
+  user: { id: CAROUSEL_CREATOR_ID },
+  modelVersions: [
+    { id: 9301, status: 'Published', baseModel: 'SDXL 1.0' },
+    { id: 9302, status: 'Published', baseModel: 'SDXL 1.0' },
+  ],
+};
+const FILTERS = {
+  browsingLevel: sfwBrowsingLevelsFlag,
+  excludedTagIds: [] as number[],
+  disablePoi: false,
+  disableMinor: false,
+};
+const mainImage = (
+  overrides: Partial<{
+    model: Record<string, unknown>;
+    images: unknown[];
+    hiddenPreferences: Record<string, unknown>;
+  }> = {}
+) => {
+  const model = { ...MODEL, ...overrides.model };
+  return {
+    model,
+    version: model.modelVersions[0],
+    browsingLevel: FILTERS.browsingLevel,
+    filters: FILTERS,
+    images: overrides.images ?? CAROUSEL_IMAGES,
+    hiddenPreferences: { ...NOTHING_HIDDEN, ...overrides.hiddenPreferences },
+  };
+};
+const withMainImage = (overrides?: Parameters<typeof mainImage>[0]) =>
+  h.resolver.mockImplementation(async () => ({ ...PAGE, mainImage: mainImage(overrides) }));
+
+const LOCATION = env.NEXT_PUBLIC_IMAGE_LOCATION;
+const headerOf = (headers: Record<string, unknown>, name: string) => {
+  const value = headers[name.toLowerCase()];
+  return value === undefined ? undefined : decodeURIComponent(String(value));
+};
+
+// The model page renders a phone, an Android tablet and a desktop layout; the carousel sits in a
+// different column on each but asks for the same 800-wide slide on all of them.
+const USER_AGENTS = [
+  [
+    'desktop',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  ],
+  [
+    'phone',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+  ],
+  [
+    'Android tablet',
+    'Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  ],
+] as const;
+
+describe('page-data main image preload', () => {
+  it.each(USER_AGENTS)(
+    '%s: the first slide’s src, header-safe, and not in the body',
+    async (_, userAgent) => {
+      withMainImage();
+      const { res, body, headers } = await call({ userAgent });
+      expect(res.statusCode).toBe(200);
+      expect(headerOf(headers, SHELL_MAIN_IMAGE_HEADER)).toBe(firstSlideSrc(LOCATION));
+      // The name has spaces; the raw value must still be a legal header value.
+      expect(String(headers[SHELL_MAIN_IMAGE_HEADER.toLowerCase()])).toMatch(/^[\x21-\x7e]+$/);
+      // No `hiDpiPreviews`: the `<img>` has no srcset, so neither does the preload.
+      expect(headers[SHELL_MAIN_IMAGE_SRCSET_HEADER.toLowerCase()]).toBeUndefined();
+      expect(body).not.toHaveProperty('mainImage');
+    }
+  );
+
+  it.each(USER_AGENTS)(
+    '%s, under hiDpiPreviews: the src and the srcset the <img> carries',
+    async (_, userAgent) => {
+      h.flags = { shellModels: true, hiDpiPreviews: true };
+      withMainImage();
+      const { headers } = await call({ userAgent });
+      expect(headerOf(headers, SHELL_MAIN_IMAGE_HEADER)).toBe(firstSlideSrc(LOCATION));
+      expect(headerOf(headers, SHELL_MAIN_IMAGE_SRCSET_HEADER)).toBe(firstSlideSrcSet(LOCATION));
+    }
+  );
+
+  it('an image the viewer hid is not the first slide: the next one is named', async () => {
+    withMainImage({ hiddenPreferences: { hiddenImages: [{ id: 4101, hidden: true }] } });
+    const { headers } = await call();
+    expect(headerOf(headers, SHELL_MAIN_IMAGE_HEADER)).toBe(secondSlideSrc(LOCATION));
+  });
+
+  it('a creator in a block with the viewer: none (the page is a NotFound)', async () => {
+    withMainImage({
+      // Community images: the block hides the creator's own images from the carousel too, so only
+      // these tell the page's NotFound from an empty carousel.
+      images: [carouselImage(4101, { userId: 88 }), carouselImage(4102, { userId: 88 })],
+      hiddenPreferences: { blockedUsers: [{ id: CAROUSEL_CREATOR_ID, username: 'x' }] },
+    });
+    const { res, headers } = await call();
+    expect(res.statusCode).toBe(200);
+    expect(headers[SHELL_MAIN_IMAGE_HEADER.toLowerCase()]).toBeUndefined();
+  });
+
+  it.each<[string, Parameters<typeof mainImage>[0]]>([
+    ['a video first slide (no <img>)', { images: [carouselImage(4101, { type: 'video' })] }],
+    // Too long to autoplay, so its URL does not depend on autoplayGifs: only its type says no.
+    [
+      'a long video first slide (no <img>)',
+      {
+        images: [
+          carouselImage(4101, {
+            type: 'video',
+            metadata: { width: 2048, height: 3072, duration: 600 },
+          }),
+        ],
+      },
+    ],
+    [
+      'a model its owner deleted (the page says so)',
+      { model: { status: 'Deleted', deletedAt: '2026-10-01T00:00:00.000Z' } },
+    ],
+    // Its URL depends on the viewer's autoplayGifs setting (a short one animates by default).
+    [
+      'an animated first image',
+      {
+        images: [
+          carouselImage(4101, { metadata: { width: 2048, height: 3072, duration: 3 } }),
+          CAROUSEL_IMAGES[1],
+        ],
+      },
+    ],
+    // With the viewer's hidden tags on it is hidden; with them off (`disableHidden`) it is first.
+    [
+      'a first image with a tag the viewer hides',
+      {
+        images: [carouselImage(4101, { tagIds: [55] }), CAROUSEL_IMAGES[1]],
+        hiddenPreferences: { hiddenTags: [{ id: 55, name: 'spiders', hidden: true }] },
+      },
+    ],
+    ['an R-rated model on .com (the gate redirects)', { model: { nsfwLevel: 4 } }],
+    ['a taken-down model (no carousel)', { model: { mode: 'TakenDown' } }],
+    [
+      'an audio version (its showcase may open on its songs)',
+      {
+        model: {
+          modelVersions: [{ id: 9301, status: 'Published', baseModel: 'ACE Audio' }],
+        },
+      },
+    ],
+    ['a POI model, to anyone but its creator', { model: { poi: true } }],
+    ['no carousel images', { images: [] }],
+  ])('none for %s', async (_, overrides) => {
+    withMainImage(overrides);
+    const { res, headers } = await call();
+    expect(res.statusCode).toBe(200);
+    expect(headers[SHELL_MAIN_IMAGE_HEADER.toLowerCase()]).toBeUndefined();
+    expect(headers[SHELL_MAIN_IMAGE_SRCSET_HEADER.toLowerCase()]).toBeUndefined();
+  });
+
+  it('an R-rated first image on .red: none, as the viewer’s blur settings decide it', async () => {
+    h.flags = { shellModels: true, canViewNsfw: true };
+    const level = sfwBrowsingLevelsFlag | 4; // PG, PG13 and R
+    h.resolver.mockImplementation(async () => ({
+      ...PAGE,
+      mainImage: {
+        ...mainImage({ images: [carouselImage(4101, { nsfwLevel: 4 }), CAROUSEL_IMAGES[1]] }),
+        browsingLevel: level,
+        filters: { ...FILTERS, browsingLevel: level },
+      },
+    }));
+    const { headers } = await call();
+    expect(headers[SHELL_MAIN_IMAGE_HEADER.toLowerCase()]).toBeUndefined();
+  });
+
+  it('an R-rated first image on .com is not in the carousel: the next one is named', async () => {
+    withMainImage({ images: [carouselImage(4101, { nsfwLevel: 4 }), CAROUSEL_IMAGES[1]] });
+    const { headers } = await call();
+    expect(headerOf(headers, SHELL_MAIN_IMAGE_HEADER)).toBe(secondSlideSrc(LOCATION));
+  });
+
+  it('control for "none": the same fixture with nothing changed names the first slide', async () => {
+    withMainImage({});
+    const { headers } = await call();
+    expect(headerOf(headers, SHELL_MAIN_IMAGE_HEADER)).toBe(firstSlideSrc(LOCATION));
+  });
+});
+
+/**
+ * EARLY HEADERS, as the image page's endpoint: the main image is in headers the endpoint FLUSHES
+ * as soon as the page data is resolved — before the bootstrap seeds (held open here) are read — so
+ * the shell's head script can start the image while the body is still being computed.
+ */
+describe('page-data flushes its headers before the body', () => {
+  function holdSeeds() {
+    let release!: () => void;
+    let fail!: (e: Error) => void;
+    const gate = new Promise<void>((resolve, reject) => {
+      release = resolve;
+      fail = reject;
+    });
+    const answer = h.seeds.getMockImplementation();
+    if (!answer) throw new Error('no seeds implementation to hold');
+    h.seeds.mockImplementationOnce(async (...args: unknown[]) => {
+      await gate;
+      return answer(...args);
+    });
+    return { release, fail };
+  }
+
+  async function untilFlushed(res: ReturnType<typeof fakeResponse>) {
+    for (let i = 0; i < 200 && !res.events.includes('flush'); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(res.events).toContain('flush');
+  }
+
+  const flushed = (res: ReturnType<typeof fakeResponse>, name: string) =>
+    res.flushed?.headers[name.toLowerCase()];
+
+  it('flushes the main image, private no-store and the route cookie while the seeds are pending', async () => {
+    withMainImage();
+    const seeds = holdSeeds();
+    const { res, done } = start();
+    await untilFlushed(res);
+
+    expect(h.seeds).toHaveBeenCalledTimes(1);
+    expect(res.writableEnded).toBe(false);
+    expect(res.flushed?.statusCode).toBe(200);
+    expect(decodeURIComponent(String(flushed(res, SHELL_MAIN_IMAGE_HEADER)))).toBe(
+      firstSlideSrc(LOCATION)
+    );
+    expect(flushed(res, 'cache-control')).toBe('private, no-store');
+    expect(String(flushed(res, 'content-type'))).toMatch(/^application\/json/);
+    expect(([] as unknown[]).concat(flushed(res, 'set-cookie') ?? []).map(String)).toEqual([
+      'civ-shell-models=1; Path=/; Max-Age=604800; Secure; SameSite=Lax',
+    ]);
+
+    seeds.release();
+    await done;
+    expect(res.events).toEqual(['flush', 'end']);
+    const body = JSON.parse(res.wire!);
+    for (const key of SHELL_PAGE_DATA_REQUIRED_KEYS) expect(body, key).toHaveProperty(key);
+    expect(body.trpcState).toEqual(TRPC_STATE);
+  });
+
+  it('a shared-cache header written before the flush does not go out with it', async () => {
+    h.resolver.mockImplementation(
+      async (args: { ctx: { res: { setHeader: (name: string, value: string) => void } } }) => {
+        args.ctx.res.setHeader('Cache-Control', 'public, s-maxage=300');
+        return { ...PAGE, mainImage: mainImage() };
+      }
+    );
+    const seeds = holdSeeds();
+    const { res, done } = start();
+    await untilFlushed(res);
+    // Positive control: it was written onto this response before the flush.
+    expect(res.headerWrites).toContainEqual(['cache-control', 'public, s-maxage=300']);
+    expect(flushed(res, 'cache-control')).toBe('private, no-store');
+    seeds.release();
+    await done;
+  });
+
+  it('a 404 is not flushed early and names no main image', async () => {
+    h.resolver.mockImplementation(async () => ({ notFound: true }));
+    const { res } = await call();
+    expect(res.statusCode).toBe(404);
+    expect(res.events).toEqual(['end']);
+    expect(res.flushed).toBeUndefined();
+    expect(res.getHeader(SHELL_MAIN_IMAGE_HEADER)).toBeUndefined();
+  });
+
+  it('a failure after the flush ends the 200 with no body', async () => {
+    withMainImage();
+    const seeds = holdSeeds();
+    const { res, done } = start();
+    await untilFlushed(res);
+    seeds.fail(new Error('bootstrap seeds failed late'));
+    await done;
+    expect(res.flushed?.statusCode).toBe(200);
+    expect(res.events).toEqual(['flush', 'end']);
+    expect(res.wire).toBeUndefined();
   });
 });

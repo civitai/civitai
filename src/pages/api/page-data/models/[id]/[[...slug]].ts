@@ -1,8 +1,14 @@
 import type { GetServerSidePropsContext, NextApiRequest, NextApiResponse } from 'next';
-import { logToAxiom } from '~/server/logging/client';
-import { MODEL_PAGE_ROUTE, resolveModelDetailPageData } from '~/server/page-data/model-detail';
+import {
+  MODEL_PAGE_ROUTE,
+  modelDetailMainImageFor,
+  resolveModelDetailPageData,
+} from '~/server/page-data/model-detail';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import {
+  endShellPageData,
+  failShellPageData,
+  flushShellPageDataHeaders,
   jsonRoundTrip,
   PAGE_DATA_CACHE_CONTROL,
   shellPageDataBody,
@@ -28,22 +34,31 @@ import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
  * `/models/[id]/[[...slug]]` computes for ITS viewer, in one response, for the page's static
  * (viewer-independent) shell to read instead of being rendered per viewer: the settings bootstrap
  * and the session, the feature flags and their per-user overlay, chat settings, region,
- * `adsGated`, and the page's `trpcState`. The body has the members of the image page's
+ * `adsGated`, and the page's `trpcState` — plus, in the `SHELL_MAIN_IMAGE_HEADER` response header
+ * (and `SHELL_MAIN_IMAGE_SRCSET_HEADER`), the request of the page's main image for this viewer, its
+ * carousel's first slide, for the shell to preload. The body has the members of the image page's
  * (`/api/page-data/images/[imageId]`), under the same names, so the shared shell boot
  * (`~/components/Shell`) adopts it unchanged.
  *
  * Its server data is the page's own resolver (`resolveModelDetailPageData`) with `pageData` set:
  * the same 404, access and slug decisions, and the `ssrSignedInSkipPrefetch` `skip` arm's
- * prefetches (`model.getById`, the hidden preferences); the client fetches the rest after mount,
- * as it does on that arm today.
+ * prefetches (`model.getById`, the hidden preferences) plus the carousel's images for the version
+ * the page shows, which the main image is decided from (`modelDetailMainImageFor`); the client
+ * fetches the rest after mount, as it does on that arm today.
+ *
+ * Headers (main image, route cookie, `private, no-store`) are flushed as soon as the page data is
+ * resolved, before the bootstrap seeds are read (`flushShellPageDataHeaders`, as the image page's
+ * endpoint does), so the shell can start the image before the body is done. After the flush the
+ * status is a fixed 200: a later failure ends the response with no body, which the shell does not
+ * adopt (`failShellPageData`).
  *
  * Any answer but a 200 sends the shell page to a full render (`?civ-shell=0`, `shellFallbackUrl`),
  * which then decides for itself: 404 where the page is a 404, 409 where the page redirects to its
  * canonical slug URL (the full render issues the redirect), 500 on any failure.
  *
  * 🔴 The body is the viewer's own, so every answer — errors included — is `private, no-store`,
- * set first and again just before the body is sent, so a header a procedure wrote on the way
- * cannot survive. Deliberately NOT `PublicEndpoint`, which stamps `public, s-maxage=300`.
+ * set first and again just before the headers go out (the flush, or a non-200's `send`), so a
+ * header a procedure wrote on the way cannot survive. Deliberately NOT `PublicEndpoint`, which stamps `public, s-maxage=300`.
  *
  * The session lookup gets the REAL response and runs first: it may roll the session cookie, which
  * a viewer of a shell page has no other request to do.
@@ -110,16 +125,29 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     });
     if ('notFound' in result) return send(404, { error: 'Not found' });
     if ('redirect' in result) return send(409, { error: 'Not the canonical URL' });
+
+    const mainImage =
+      'mainImage' in result && result.mainImage
+        ? modelDetailMainImageFor({
+            mainImage: result.mainImage,
+            viewer: session?.user,
+            canViewNsfw: !!flags.canViewNsfw,
+            hiDpi: flags.hiDpiPreviews,
+            modRetractedMedia: flags.modRetractedMedia,
+          })
+        : undefined;
+    // Refreshes the route cookie for a signed-in viewer, from this private response.
+    syncShellRouteCookie(req, res, 'models', !!session?.user, { refresh: true });
+    flushShellPageDataHeaders(res, mainImage);
+
     // The seeds, only for a page that renders (a 404 or 409 above reads none), from the exact
     // request a server render's bootstrap reads, so the host-derived ones are the page's.
     const bootstrap = jsonRoundTrip(
       await resolveSettingsBootstrapSeeds(settingsBootstrapRequest(req), session, sessionContext)
     );
 
-    // Refreshes the route cookie for a signed-in viewer, from this private response.
-    syncShellRouteCookie(req, res, 'models', !!session?.user, { refresh: true });
-    send(
-      200,
+    endShellPageData(
+      res,
       shellPageDataBody({
         req,
         session,
@@ -130,13 +158,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       })
     );
   } catch (e) {
-    logToAxiom({
-      type: 'error',
-      name: 'page-data failed',
-      route: MODEL_PAGE_ROUTE,
-      message: e instanceof Error ? e.message : String(e),
-    });
-    if (!res.headersSent) send(500, { error: 'Page data unavailable' });
-    else if (!res.writableEnded) res.end();
+    failShellPageData(res, send, { route: MODEL_PAGE_ROUTE, error: e });
   }
 }
