@@ -3,7 +3,7 @@ title: Privacy Policy
 description: "Civitai values the privacy of individuals who use our application, websites and related services. This privacy policy explains how we collect, use, and disclose information from users."
 ---
 
-**Last Updated**: December 2, 2026
+**Last Updated**: December 30, 2026
 
 Civit AI, Inc. (**"Civitai**," "**we**," "**our**," and/or "**us**") values the privacy of individuals who use our application, websites and related services (collectively, our "**Services**"). This privacy policy (the "**Privacy Policy**") explains how we collect, use, and disclose information from users of our Services ("**Users**" "**you**," and/or "**your**") to enable creators to share content with other creators and to continue to improve our Services. By using our Services, you agree to the collection, use, disclosure, and procedures this Privacy Policy describes. Beyond the Privacy Policy, your use of our Services is also subject to our [Terms of Service](/content/tos).
 
@@ -102,3 +102,28 @@ We will post any adjustments to the Privacy Policy on this page, and the revised
 
 ## Contact Information
 If you have any questions, comments, or concerns about our processing activities, or want to make a request about your personal information (such as access or deletion), please email us at [compliance@civitai.com](mailto:compliance@civitai.com).
+
+### EU GDPR Representative (Art. 27)
+
+We have appointed BHD Governance EU Ltd as our EU Representative for purposes of Article 27 of the EU General Data Protection Regulation.
+
+Contact details\
+Name: BHD Governance EU Ltd\
+Email: gdpr+26015@bhdgovernance.com\
+Postal: BHD Governance EU Ltd (26015), Unit 3D North Point House, North Point Business Park, New Mallow Road, Cork, T23 AT2P, Ireland.
+
+This contact point is authorised to receive regulatory communications and data-subject rights requests on our behalf under EU GDPR
+
+Please include our company name and the reference 26015 in any correspondence.
+
+### EU Digital Services Act (Article 13) - Legal Representative
+
+We have appointed BHD Governance EU Ltd as our Legal Representative under Article 13 of the Digital Services Act (Regulation (EU) 2022/2065).
+
+Contact details\
+Name: BHD Governance EU Ltd\
+Email: dsa+26015@bhdgovernance.com\
+Postal: BHD Governance EU Ltd (Ref: 26015), Unit 3D North Point House, North Point Business Park, New Mallow Road, Cork, T23 AT2P, Ireland\
+Telephone: +353818002590 (quote "26015" if leaving a message)
+
+This contact point is authorised to receive notices, enquiries, decisions, and safety-related communications from EU authorities under the DSA. This is not a user complaints or operational contact point. User complaints and operational communications must be directed to our Article 11 and Article 12 contact points as published in our Terms of Service.

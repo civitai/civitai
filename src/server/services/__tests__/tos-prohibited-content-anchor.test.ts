@@ -1,9 +1,20 @@
 import { readFileSync, readdirSync } from 'fs';
+import type * as FsPromises from 'fs/promises';
 import { join } from 'path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from '~/server/createContext';
 import { getStaticContent, getTosMeta } from '~/server/services/content.service';
 import { TOS_PROHIBITED_CONTENT_ID } from '~/components/Markdown/rehype-tos-section-ids';
+
+const extraTerm = vi.hoisted(() => ({ text: '' }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return {
+    ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) =>
+      String(await actual.readFile(...args)) + extraTerm.text,
+  };
+});
 
 /**
  * The ToS modal scrolls a struck user to §9.6 by an id that lives in the ToS files themselves.
@@ -92,4 +103,22 @@ describe('ToS prohibited-content anchor', () => {
       ).toBe(expected);
     }
   );
+
+  describe('a further edit', () => {
+    afterEach(() => {
+      extraTerm.text = '';
+      vi.resetModules();
+    });
+
+    // The aliases exempt exact texts, so the next change to the Terms has to prompt again.
+    it.each(Object.keys(ACCEPTED_IDENTITY))('%s asks for re-acceptance', async (domainColor) => {
+      extraTerm.text = '\n- 19.99 **New.** You agree to one more thing.\n';
+      vi.resetModules(); // the parsed file is cached per module instance
+      const content = await import('~/server/services/content.service');
+
+      const { hash } = await content.getTosMeta({ domainColor });
+
+      expect(hash).not.toBe(ACCEPTED_IDENTITY[domainColor]);
+    });
+  });
 });

@@ -200,6 +200,13 @@ const tosHashOverrideMap: Record<string, string> = {
   // tos.green.md
   '1af8a080593a9c09a4ed90efb76bcd7a812afbb6fcea9459966b7e8251dd010c':
     'c8098f0e2e2364091210a1efdf4a1d170dcc0fda179224df977adf570e0873b6',
+  // 2026-12-30 §19.6 names a contact point, asks nothing new of members, so no re-accept.
+  // tos.md (blue/red)
+  a02a009d57653bd86d1e70579d8e0e2168af7cf20a5ba0ac8bc06a91efead09b:
+    '0f0267ab412d4f1e050f501406a85367042265223ec38a2b04b2a8e7b61823f0',
+  // tos.green.md
+  ee70a364152c1fdb7ad690f33a7af08457fec8d8cd60897065d3ff477179c587:
+    'c8098f0e2e2364091210a1efdf4a1d170dcc0fda179224df977adf570e0873b6',
 };
 
 /**

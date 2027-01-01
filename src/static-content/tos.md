@@ -1,7 +1,7 @@
 ---
 title: Terms of Service
 description: The Terms of Service for the model sharing platform Civitai
-lastmod: 2026-12-14
+lastmod: 2026-12-29
 ---
 
 Welcome, and thank you for your interest in Civit AI, Inc. (“Civitai,” “we,” or “us”) and our website at [civitai.red](https://civitai.red), along with our related websites, hosted applications, mobile or other downloadable applications, and other services provided by us (collectively, the “Service”). These Terms of Service are a legally binding contract between you and Civitai regarding your use of the Service.
@@ -304,7 +304,7 @@ In addition to the categories of explicitly prohibited content above, certain ty
 
 - 19.5 **Consent to Electronic Communications.** By using the Service, you consent to receiving certain electronic communications from us as further described in our Privacy Policy. Please read our Privacy Policy to learn more about our electronic communications practices. You agree that any notices, agreements, disclosures, or other communications that we send to you electronically will satisfy any legal communication requirements, including that those communications be in writing.
 
-- 19.6 **Contact Information.** The Service is offered by Civit AI, Inc., located at 447 Sutter St, Ste 405 PMB1283, San Francisco, CA 94108. You may contact us by sending correspondence to that address or by emailing us at support@civitai.com.
+- 19.6 **Contact Information.** The Service is offered by Civit AI, Inc., located at 447 Sutter St, Ste 405 PMB1283, San Francisco, CA 94108. You may contact us by sending correspondence to that address or by emailing us at support@civitai.com. Our single point of contact for EU authorities (Article 11) and for users (Article 12) under the Digital Services Act is compliance@civitai.com. You can write to us in English.
 
 - 19.7 **Notice to California Residents.** If you are a California resident, then under California Civil Code Section 1789.3, you may contact the Complaint Assistance Unit of the Division of Consumer Services of the California Department of Consumer Affairs in writing at 1625 N. Market Blvd., Suite N 112, Sacramento, California 95834, or by telephone at +1-800-952-5210 in order to resolve a complaint regarding the Service or to receive further information regarding use of the Service.
 
