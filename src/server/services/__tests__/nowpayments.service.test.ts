@@ -2024,7 +2024,7 @@ describe('late deposits, paid long after their address was created', () => {
     expect(openReasons()).toEqual({ 801: 'before_start', 802: 'before_start' });
   });
 
-  it('reports a paid row with no usable id for a day, and no other', async () => {
+  it('reports a row with no usable id for a day, unless it is unpaid or too old', async () => {
     const unnamed = (overrides: Partial<NOWPayments.CreatePaymentResponse> = {}) => ({
       ...latePayment(1, overrides),
       payment_id: '',
@@ -2052,8 +2052,16 @@ describe('late deposits, paid long after their address was created', () => {
     await run();
     expect(await problem()).toContain('no usable payment id');
 
+    store(LATE_PROGRESS_KEY, { ...progress(), unidentifiedAt: ago(24 * HOUR) });
+    expect(await problem()).toContain('no usable payment id');
     store(LATE_PROGRESS_KEY, { ...progress(), unidentifiedAt: ago(26 * HOUR) });
     expect(await problem()).toBeNull();
+
+    mockNowpaymentsCaller.getListPayments.mockImplementation(async (_: any, options: any) => {
+      options.onUnreadable('not a payment');
+      return { data: [latePayment(803), history] };
+    });
+    expect(await run()).toMatchObject({ credited: 1, unidentified: 1, unread: null });
   });
 
   it('reads past rows with no date or no usable id, and keeps what it can name', async () => {

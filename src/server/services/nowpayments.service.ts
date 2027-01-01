@@ -1590,7 +1590,7 @@ const processLateFinish = async (
 /** The late job runs hourly; past this, its open list may be missing new payments. */
 const LATE_STALE_HOURS = 3;
 
-/** The digest is daily, and a row with no id is listed for only an hour or two. */
+/** The digest is daily, and a dated row with no id is listed for only an hour or two. */
 const UNIDENTIFIED_REPORT_HOURS = 25;
 
 const lateProblem = ({ readTo, unread, unidentifiedAt }: LateProgress) => {
@@ -1605,7 +1605,7 @@ const lateProblem = ({ readTo, unread, unidentifiedAt }: LateProgress) => {
     );
   if (unidentifiedAt && dayjs.utc().diff(unidentifiedAt, 'hour') < UNIDENTIFIED_REPORT_HOURS)
     problems.push(
-      `NowPayments listed a paid deposit with no usable payment id at ${unidentifiedAt.toISOString()}. It is not in this list; the job's log has its address and order.`
+      `NowPayments last listed a deposit with no usable payment id at ${unidentifiedAt.toISOString()}. It is not in this list; the job's log has what is known of it.`
     );
   return problems.length ? problems.join(' ') : null;
 };

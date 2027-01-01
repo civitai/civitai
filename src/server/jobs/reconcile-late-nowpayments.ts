@@ -31,7 +31,7 @@ export const reconcileLateNowpaymentsJob = createJob(
         late.failed
       } failed, ${late.notRechecked} not re-checked)${
         late.unread ? '; stopped before reading every change' : ''
-      }${late.unidentified ? `; ${late.unidentified} paid with no usable payment id` : ''}`,
+      }${late.unidentified ? `; ${late.unidentified} with no usable payment id` : ''}`,
       payload: { ...late, durationMs: Date.now() - startedAt },
     });
     return late;

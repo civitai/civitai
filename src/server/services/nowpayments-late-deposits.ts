@@ -30,7 +30,8 @@ const date = z.iso.datetime().transform((value) => new Date(value));
  * Written by hand. Late deposits are credited only when NowPayments changed them after `since`.
  * `excluded` ids are left for a person and listed in the digest; `dismissed` ones are not listed.
  * The late job does nothing without this record. Once a run has completed, moving `since` earlier
- * finds nothing more: the job reads back only to LATE_PROGRESS_KEY's `readTo`.
+ * lists no older payments, as the job reads back only to an hour before LATE_PROGRESS_KEY's
+ * `readTo`. It does let through those already on the open list that changed after the new start.
  */
 export const LATE_DEPOSITS_KEY = 'nowpayments:late-deposits';
 const lateDepositsRecord = z.object({
@@ -80,7 +81,7 @@ export const LATE_PROGRESS_KEY = 'nowpayments:late-deposits-progress';
 const lateProgressRecord = z.object({
   readTo: date.nullable(),
   unread: z.object({ from: date, to: date }).nullable(),
-  /** When a paid row with no usable payment id was last listed: it cannot go on `open`. */
+  /** When a row with no usable payment id was last listed: it cannot go on `open`. */
   unidentifiedAt: date.nullish(),
   open: z.array(
     z.object({
@@ -173,7 +174,7 @@ export async function listLateDeposits(since: Date, listUntil: number) {
   const unreadable = new Map<number, string>();
   const unidentified: z.infer<typeof unreadableRow>[] = [];
   const keepUnreadable = (row: unknown) => {
-    const parsed = unreadableRow.parse(row ?? {});
+    const parsed = unreadableRow.safeParse(row).data ?? unreadableRow.parse({});
     const { payment_id, payment_status, updated_at } = parsed;
     const closedUnpaid = payment_status !== 'unknown' && !isDepositComplete(payment_status);
     if (closedUnpaid || (updated_at?.getTime() && updated_at < since)) return;
