@@ -378,7 +378,7 @@ import {
   type RetractionGate,
   retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
-import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
+import { purgeRetractedBlobs } from '~/server/services/retracted-edge-purge';
 import {
   handleLogError,
   throwAuthorizationError,
@@ -645,12 +645,8 @@ export async function purgeResizeCache({
     // Sent whenever the secret is configured, rather than only on a retracting call, so THIS
     // caller does not have to be redeployed in step with a change on the service side.
     //
-    // 🔴 That is a statement about this caller, not about the endpoint's contract, and it does not
-    // generalise: `apps/moderator/src/lib/server/image-deletion.ts` open-codes its own POST to the
-    // same endpoint with no header, no response check and no retraction parameter, so it
-    // invalidates variants only and is unaffected by any of this. What the service does with a
-    // missing header is not observable from this repo — the `!res.ok` branch below is what makes a
-    // rejection visible here, and it is the only thing that would.
+    // What the service does with a missing header is not observable from this repo; the `!res.ok`
+    // branch below is the only thing that makes a rejection visible here.
     const headers: Record<string, string> = {};
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
@@ -757,7 +753,7 @@ export async function purgeResizeCache({
       : send();
     if (waitMs !== undefined) {
       const outcome = await invalidation;
-      await purgeRetractedEdge(url, blobUrls, 'image-delete');
+      await purgeRetractedBlobs(url, blobUrls, 'image-delete');
       return outcome;
     }
   }

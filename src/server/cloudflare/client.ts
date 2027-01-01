@@ -1,5 +1,5 @@
 import cloudflare from 'cloudflare';
-import { chunk } from 'lodash-es';
+import { chunk, partition } from 'lodash-es';
 import { env } from '~/env/server';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
@@ -22,7 +22,7 @@ const getClient = () => {
 
 const client = getClient();
 const CF_PURGE_RATE_LIMIT = 1000 * 0.9; // 90% to be safe
-const PURGE_BATCH_SIZE = 100; // the most urls one purge request takes
+export const PURGE_BATCH_SIZE = 100; // the most urls one purge request takes
 const DEFAULT_HOST = 'civitai.com';
 
 /** `CF_ZONE_IDS` as host → zone id, with `CF_ZONE_ID` as the zone of civitai.com unless listed. */
@@ -188,33 +188,71 @@ function refusal(error: unknown) {
 /** The urls a `purgeUrlsOrThrow` failure left unpurged: its failed batches and any it never sent. */
 export const unpurgedUrls = (error: unknown) => (error as { unpurged?: string[] } | null)?.unpurged;
 
+const FILE_PATH = /^https?:\/\/([a-z0-9.-]+)(\/file\/[^?#]+)(?:[?#]|$)/i;
+
+/**
+ * A deleted file's url as a purge prefix (`host/file/<bucket>/<name>`), or null unless it names one
+ * complete file: a prefix that stops at a folder or a host purges everything under it.
+ */
+export function filePurgePrefix(url: string): string | null {
+  const [, host, path] = FILE_PATH.exec(url) ?? [];
+  if (!path) return null;
+  const segments = path.split('/').slice(2);
+  if (segments.length < 2 || segments.some((part) => !part || /^(\.|%2e){1,2}$/i.test(part)))
+    return null;
+  if (!/[^.]\.[a-z0-9]+$/i.test(segments[segments.length - 1])) return null;
+  return `${host.toLowerCase()}${path}`;
+}
+
+/** Cloudflare allows far fewer prefix purges than url purges, per account. */
+const PREFIX_PURGE_INTERVAL_MS = 2_000;
+let nextPrefixPurgeAt = 0;
+async function prefixPurgeTurn() {
+  const at = Math.max(Date.now(), nextPrefixPurgeAt);
+  nextPrefixPurgeAt = at + PREFIX_PURGE_INTERVAL_MS;
+  await sleep(at - Date.now());
+}
+
 /**
  * `purgeCache` for a caller that must know the purge happened. Every batch is attempted, in order,
  * and any failure throws once all have been tried; a 429 stops the rest, which would be refused too.
  * Throws `CloudflarePurgeBusyError` when only 429s failed. Not paced, so keep it to one image's urls
  * rather than a bulk list. `CF_ZONE_ID` is the civitai.com zone, which also serves the image host's
- * urls.
+ * urls. With `filesByPath`, a url that names a stored file is purged by its path (`filePurgePrefix`),
+ * and those requests are paced.
  */
-export async function purgeUrlsOrThrow(urls: string[], { timeoutMs = 5_000 } = {}) {
+export async function purgeUrlsOrThrow(
+  urls: string[],
+  { timeoutMs = 5_000, filesByPath = false } = {}
+) {
   if (!env.CF_ZONE_ID || !client) return;
   const errors: unknown[] = [];
-  const batches = chunk(urls, PURGE_BATCH_SIZE);
+  const [byPath, byUrl] = partition(urls, (url) => filesByPath && !!filePurgePrefix(url));
+  const batches = [
+    ...chunk(byPath, PURGE_BATCH_SIZE).map((batch) => ({
+      batch,
+      params: { prefixes: batch.flatMap((url) => filePurgePrefix(url) ?? []) },
+    })),
+    ...chunk(byUrl, PURGE_BATCH_SIZE).map((batch) => ({ batch, params: { files: batch } })),
+  ];
   const unpurged: string[] = [];
-  for (const [i, files] of batches.entries()) {
+  for (const [i, { batch, params }] of batches.entries()) {
+    if ('prefixes' in params) await prefixPurgeTurn();
     // The client takes no abort signal; a hung request must not hold the caller indefinitely.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        client.zones.purgeCache(env.CF_ZONE_ID, { files }),
+        // The client's types predate `prefixes`.
+        client.zones.purgeCache(env.CF_ZONE_ID, params as { files: string[] }),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('cloudflare purge timed out')), timeoutMs);
         }),
       ]);
     } catch (error) {
       errors.push(error);
-      unpurged.push(...files);
+      unpurged.push(...batch);
       if (isRateLimited(error)) {
-        unpurged.push(...batches.slice(i + 1).flat());
+        unpurged.push(...batches.slice(i + 1).flatMap((rest) => rest.batch));
         break;
       }
     } finally {

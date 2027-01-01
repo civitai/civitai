@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { envMock } from '~/__tests__/mocks/env.mock';
 
 const { mockCfPurge } = vi.hoisted(() => ({ mockCfPurge: vi.fn() }));
@@ -10,7 +10,7 @@ vi.mock('cloudflare', () => ({
 
 // The client is built when the module loads, from these.
 envMock.set({ CF_ZONE_ID: 'zone', CF_API_TOKEN: 'token' });
-const { purgeUrlsOrThrow, CloudflarePurgeBusyError, unpurgedUrls } = await import(
+const { filePurgePrefix, purgeUrlsOrThrow, CloudflarePurgeBusyError, unpurgedUrls } = await import(
   '~/server/cloudflare/client'
 );
 
@@ -77,5 +77,76 @@ describe('purgeUrlsOrThrow', () => {
     mockCfPurge.mockResolvedValueOnce({ success: true }).mockRejectedValueOnce(rateLimited());
     const error = await purgeUrlsOrThrow(urls).catch((e: unknown) => e);
     expect(unpurgedUrls(error)).toEqual(urls.slice(100));
+  });
+});
+
+describe('purging files by path', () => {
+  const file = (name: string) => `https://blobs.example/file/public/${name}`;
+  const params = () => mockCfPurge.mock.calls.map((c) => c[1]);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mockCfPurge.mockReset().mockResolvedValue({ success: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const settle = async <T>(work: Promise<T>) => {
+    const result = work.catch((e: unknown) => e);
+    await vi.runAllTimersAsync();
+    return result;
+  };
+
+  it('sends a file as host and path, and any other url as it is', async () => {
+    const link = 'https://image.example/k/width=450/k.jpeg';
+    await settle(purgeUrlsOrThrow([link, file('A.jpg?v=1')], { filesByPath: true }));
+    expect(params()).toEqual([
+      { prefixes: ['blobs.example/file/public/A.jpg'] },
+      { files: [link] },
+    ]);
+  });
+
+  it.each([
+    'https://blobs.example',
+    'https://blobs.example/',
+    'https://blobs.example/file',
+    'https://blobs.example/file/public',
+    'https://blobs.example/file/public.v1',
+    'https://blobs.example/file/public/',
+    'https://blobs.example/file/public/?name=A.jpg',
+    'https://blobs.example/file/public/#A.jpg',
+    'https://blobs.example/file/public/A.jpg/',
+    'https://blobs.example/file/public//',
+    'https://blobs.example/file//A.jpg',
+    'https://blobs.example/file/public/..',
+    'https://blobs.example/file/public/%2e%2e/A.jpg',
+    'https://blobs.example/file/public/.jpg',
+    'https://blobs.example/file/public/A',
+    'https://blobs.example/other/public/A.jpg',
+    '/file/public/A.jpg',
+  ])('never sends %s as a path', async (url) => {
+    expect(filePurgePrefix(url)).toBeNull();
+    await settle(purgeUrlsOrThrow([url], { filesByPath: true }));
+    expect(params()).toEqual([{ files: [url] }]);
+  });
+
+  it('starts at most one path request every two seconds', async () => {
+    const startedAt: number[] = [];
+    mockCfPurge.mockImplementation(async () => void startedAt.push(Date.now()));
+    await settle(
+      Promise.all(
+        ['A.jpg', 'B.jpg', 'C.jpg'].map((n) => purgeUrlsOrThrow([file(n)], { filesByPath: true }))
+      )
+    );
+    expect(startedAt).toHaveLength(3);
+    expect(startedAt[1] - startedAt[0]).toBeGreaterThanOrEqual(2000);
+    expect(startedAt[2] - startedAt[1]).toBeGreaterThanOrEqual(2000);
+  });
+
+  it('reports what a busy answer left unpurged as full urls', async () => {
+    mockCfPurge.mockRejectedValueOnce(rateLimited());
+    const error = await settle(purgeUrlsOrThrow([file('A.jpg?v=1')], { filesByPath: true }));
+    expect(unpurgedUrls(error)).toEqual([file('A.jpg?v=1')]);
   });
 });

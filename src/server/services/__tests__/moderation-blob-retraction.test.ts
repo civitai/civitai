@@ -860,12 +860,12 @@ describe('a retraction purges the blobs it deleted at the edge', () => {
     mockFetch.mockResolvedValueOnce(
       new Response(JSON.stringify({ publicBlobRetraction: WHOLE, ...body }), { status: 200 })
     );
-  const purgedUrls = () => mockCfPurge.mock.calls.map((c) => c[1].files);
+  const purgedPaths = () => mockCfPurge.mock.calls.map((c) => c[1].prefixes);
 
   it('purges the deleted blobs the answer names', async () => {
     answer({ retracted: [{ variant: '450', url: BLOB }, { variant: 'tagged' }] });
     expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('confirmed');
-    expect(purgedUrls()).toEqual([[BLOB]]);
+    expect(purgedPaths()).toEqual([[BLOB.replace('https://', '')]]);
   });
 
   it.each([
@@ -882,13 +882,13 @@ describe('a retraction purges the blobs it deleted at the edge', () => {
       )
     );
     expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('unconfirmed');
-    expect(purgedUrls()).toEqual([[BLOB]]);
+    expect(purgedPaths()).toEqual([[BLOB.replace('https://', '')]]);
   });
 
   it('purges nothing for a plain invalidation, whatever its answer says', async () => {
     answer({ retracted: [{ variant: '450', url: BLOB }] });
     await purgeResizeCache({ url: KEY, waitForInvalidationMs: 1000 });
-    expect(purgedUrls()).toEqual([]);
+    expect(purgedPaths()).toEqual([]);
   });
 
   it('does not confirm a retraction whose answer cannot be read, and purges nothing', async () => {
@@ -900,7 +900,7 @@ describe('a retraction purges the blobs it deleted at the edge', () => {
       },
     } as any);
     expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('unconfirmed');
-    expect(purgedUrls()).toEqual([]);
+    expect(purgedPaths()).toEqual([]);
     expect(
       mockLogToAxiom.mock.calls.filter((c) => c[0]?.name === 'image-cacher-retraction-shortfall')
     ).toHaveLength(1);

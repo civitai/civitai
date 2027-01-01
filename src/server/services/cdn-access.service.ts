@@ -41,7 +41,12 @@ import {
   retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
 import { registerCounterWithLabels, registerGauge } from '~/server/prom/client';
-import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
+import {
+  noteEdgePurgeBusy,
+  type PurgeBy,
+  purgeRetractedBlobs,
+  purgeRetractedEdge,
+} from '~/server/services/retracted-edge-purge';
 import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { EntityType, JobQueueType, ModelStatus } from '~/shared/utils/prisma/enums';
@@ -208,7 +213,7 @@ type CdnCallOptions = {
   /** Runs in the retraction's slot just before it is sent; throwing holds it back unsent. */
   beforeSend?: () => Promise<void>;
   /** Labels the edge purge of the blobs a partial-failure answer names as deleted. */
-  purgeAs?: 'takedown' | 'hard-delete';
+  purgeAs?: PurgeBy;
 };
 
 function cdnCallRequest(url: string, call: CdnCall, { persist = false }: CdnCallOptions = {}) {
@@ -419,7 +424,7 @@ export async function callCdnAccess(url: string, call: CdnCall, options: CdnCall
             payload: { counts },
           });
           // Purged here, on every attempt: a later answer cannot name blobs this one deleted.
-          await purgeRetractedEdge(url, partial.urls, options.purgeAs ?? 'takedown');
+          await purgeRetractedBlobs(url, partial.urls, options.purgeAs ?? 'takedown');
         }
       }
       lastError = new Error(`image server answered ${res.status}`);
@@ -962,8 +967,14 @@ function callFor(
   return call === 'allow' && facts.images.some((x) => x.keepsDeny) ? null : call;
 }
 
-async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim: UrlClaim) {
-  const retraction = await callCdnAccess(url, call, { gate, beforeSend: claim.renew });
+async function applyCall(
+  url: string,
+  call: CdnCall,
+  gate: RetractionGate,
+  claim: UrlClaim,
+  purgeAs: PurgeBy = 'takedown'
+) {
+  const retraction = await callCdnAccess(url, call, { gate, beforeSend: claim.renew, purgeAs });
   if (call === 'allow') {
     await dbWrite.$executeRaw`DELETE FROM "ImageCdnAccess" WHERE url = ${url}`;
     return;
@@ -983,7 +994,7 @@ async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim
   // After the state is recorded: the takedown stands whether or not this lands.
   if (call === 'retract') {
     await sendTakedownPersistOrRetry(url, { retract: false, purgeEdge: true });
-    if (retraction?.urls.length) await purgeRetractedEdge(url, retraction.urls, 'takedown');
+    if (retraction?.urls.length) await purgeRetractedBlobs(url, retraction.urls, purgeAs);
     if (retractionShortfall(retraction ?? null))
       await queueRetractionResend(url, retraction ?? null);
   }
@@ -1129,7 +1140,7 @@ async function sendTakedownPersist(
   url: string,
   { retract, purgeEdge, purgeOnly }: PersistOptions & { purgeOnly?: boolean },
   images: UrlImage[],
-  retraction?: Pick<CdnCallOptions, 'gate' | 'beforeSend'>
+  retraction?: Pick<CdnCallOptions, 'gate' | 'beforeSend' | 'purgeAs'>
 ) {
   let answer: PublicBlobRetraction | null | undefined;
   if (!purgeOnly) {
@@ -1140,7 +1151,8 @@ async function sendTakedownPersist(
     // Whatever `purgeEdge` says: only this answer names the deleted blobs, so a retry cannot purge them.
     // shortcut: outside the retry's `PurgeBudget`, bounded by the retraction slots; count it there if
     // purges start meeting 429s.
-    if (answer?.urls.length) await purgeRetractedEdge(url, answer.urls, 'takedown');
+    if (answer?.urls.length)
+      await purgeRetractedBlobs(url, answer.urls, retraction?.purgeAs ?? 'takedown');
   }
   const short = retract && !purgeOnly && retractionShortfall(answer ?? null);
   if (purgeEdge) {
@@ -1152,6 +1164,7 @@ async function sendTakedownPersist(
         )
       );
     } catch (error) {
+      noteEdgePurgeBusy(error);
       // A shortfall outranks any failed purge: a busy purge's retry would resend only the purge.
       if (short)
         throw new RetractionShortfallError(
@@ -1441,7 +1454,7 @@ async function retryTakedownPersist(
         // A deny persist needs the url still retracted (or deleted by a moderator): an image
         // restored and then deleted by its owner is not a takedown.
         const [facts] = await dbWrite.$queryRaw<
-          { retracted: boolean; denyStands: boolean; gone: boolean }[]
+          { retracted: boolean; denyStands: boolean; gone: boolean; shop: boolean }[]
         >`
           SELECT
             EXISTS (SELECT 1 FROM "ImageCdnAccess" WHERE url = ${url} AND state = 'Retracted')
@@ -1450,7 +1463,8 @@ async function retryTakedownPersist(
               OR EXISTS (SELECT 1 FROM "ImageCdnModeratorDelete" WHERE url = ${url})
               OR EXISTS (SELECT 1 FROM "ImageCdnShopTakedown" WHERE url = ${url})
               AS "denyStands",
-            NOT EXISTS (SELECT 1 FROM "Image" WHERE url = ${url}) AS "gone"
+            NOT EXISTS (SELECT 1 FROM "Image" WHERE url = ${url}) AS "gone",
+            EXISTS (SELECT 1 FROM "ImageCdnShopTakedown" WHERE url = ${url}) AS "shop"
         `;
         // 🔴 A retraction is resent only for a url no image row uses any more: the hard delete it
         // belongs to went through, and that delete refuses a held image. An image the delete kept is
@@ -1471,6 +1485,7 @@ async function retryTakedownPersist(
         await sendTakedownPersist(url, { ...data, retract }, (await imagesOnUrl(url)).images, {
           gate,
           beforeSend: claim.renew,
+          purgeAs: facts?.gone && !facts.shop ? 'deleted-takedown' : 'takedown',
         });
         return 'sent' as const;
       });
@@ -1917,7 +1932,13 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
             call = 'deny';
           }
           calls++;
-          await applyCall(url, call, gate, claim);
+          await applyCall(
+            url,
+            call,
+            gate,
+            claim,
+            isDeletedUrl(url) ? 'deleted-takedown' : 'takedown'
+          );
           if (call === 'retract') retractSent.add(url);
         });
         if (!result.claimed) pending.add(url);
@@ -2204,9 +2225,10 @@ async function purgeHardDeleteEdge(url: string, ids: number[], blobUrls: string[
     [null, ...ids].flatMap((id) => getImageEdgePurgeUrls({ url, id, name: null, type: null }))
   );
   // Purged apart, so a refused blob url never costs the image host urls batched with it.
-  const purged = await Promise.all(
-    [hostUrls, blobUrls].map((urls) => purgeRetractedEdge(url, urls, 'hard-delete'))
-  );
+  const purged = await Promise.all([
+    purgeRetractedEdge(url, hostUrls, 'hard-delete'),
+    purgeRetractedBlobs(url, blobUrls, 'hard-delete'),
+  ]);
   return purged.every(Boolean);
 }
 

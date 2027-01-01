@@ -1501,6 +1501,12 @@ export const serverSchema = z
     // Per run, the most hard-deleted urls retractHardDeletes looks at, spent after every takedown.
     // Anything but a positive integer falls back to 30 rather than failing boot.
     CDN_ACCESS_SYNC_MAX_HARD_DELETE_RETRACTS_PER_RUN: z.coerce.number().int().positive().catch(30),
+    // Comma-separated hostnames, no scheme or path: the hosts to purge for a public blob, first listed
+    // first. Parsed leniently where it is used, so a bad value never fails boot or costs the good ones.
+    PUBLIC_BLOB_PURGE_HOSTS: z.string().optional(),
+    // Per run, the most urls the edge purge queue sends, over all hosts. Anything but a positive
+    // integer falls back to 1000 rather than failing boot.
+    EDGE_PURGE_QUEUE_MAX_URLS_PER_RUN: z.coerce.number().int().positive().catch(1000),
 
     // Color environment domains (server-only; delivered to client via AppProvider).
     // SERVER_DOMAIN_<COLOR> is the canonical host used for all outbound URLs.
