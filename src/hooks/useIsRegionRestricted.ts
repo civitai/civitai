@@ -13,7 +13,6 @@ export function useIsRegionRestricted() {
   return useMemo(
     () => ({
       isRestricted: isViewerRegionRestricted(region, { isModerator }),
-      // Moderators are exempt from the pending-restriction notice too.
       isPendingRestriction: !!region && !isModerator && isRegionPendingRestriction(region),
     }),
     [isModerator, region]
