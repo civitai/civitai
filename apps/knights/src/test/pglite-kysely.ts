@@ -78,9 +78,16 @@ export const TABLE_OWNER = 'knights_table_owner';
 
 /**
  * Months of "KnightsVote" partitions made up front, as the superuser: tests vote on fixed dates, and the owner's
- * partition function only creates a month near the real one.
+ * partition function only creates a month near the real one. Runs through 2027-12 at least, and always through three
+ * months past the real one, so a test voting a few days or months either side of now has a partition in any year.
  */
-const PARTITION_MONTHS = { from: { year: 2026, month: 1 }, count: 24 };
+const PARTITION_MONTHS = { from: { year: 2026, month: 1 }, count: partitionMonthCount(new Date()) };
+
+/** Months from 2026-01 through the later of 2027-12 and three months past `now`'s UTC month. */
+function partitionMonthCount(now: Date): number {
+  const throughNowPlusThree = (now.getUTCFullYear() - 2026) * 12 + now.getUTCMonth() + 4;
+  return Math.max(24, throughNowPlusThree);
+}
 
 async function applyImageGate(pg: PGlite) {
   const months = Array.from({ length: PARTITION_MONTHS.count }, (_, i) => {

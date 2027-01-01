@@ -44,6 +44,7 @@
     sources,
     sourcesFailed,
     sourcesNotLoaded,
+    textOnly,
     verdict,
     error,
     submit,
@@ -58,6 +59,8 @@
     sources: Record<number, RemixSource>;
     sourcesFailed: boolean;
     sourcesNotLoaded: readonly number[];
+    /** Draws no media and no panel that loads it. */
+    textOnly: boolean;
     /** The outcome already chosen for this restriction, shown in place of the actions. */
     verdict: string | undefined;
     error: string | undefined;
@@ -257,10 +260,11 @@
           size="sm"
           class={LINK_BUTTON}
           href={userLookupUrl(row.username ?? row.userId)}
+          data-sveltekit-preload-data={textOnly ? 'off' : undefined}
         >
           <IconUser aria-hidden="true" /> User lookup
         </Button>
-        {#if canViewGenerations}
+        {#if canViewGenerations && !textOnly}
           <!-- The generations are the panel further down the middle column, not a page of their own. -->
           <Button
             variant="outline"
@@ -293,6 +297,7 @@
           repeats={group.triggers}
           index={group.start}
           {civitaiUrl}
+          {textOnly}
           source={sourceId ? sources[sourceId] : undefined}
           sourceState={sourceId
             ? sourceState(sourceId, { sources, failed: sourcesFailed, notLoaded: sourcesNotLoaded })
@@ -307,9 +312,11 @@
       {/each}
     </div>
 
-    <div id={generationsId}>
-      <UserWorkflowsPanel userId={row.userId} canView={canViewGenerations} />
-    </div>
+    {#if !textOnly}
+      <div id={generationsId}>
+        <UserWorkflowsPanel userId={row.userId} canView={canViewGenerations} />
+      </div>
+    {/if}
   </div>
 {/snippet}
 

@@ -29,6 +29,15 @@ function loadTemplate(): Blob | null {
 }
 
 /**
+ * A `timestamp` literal for a "KnightsVote" row whose date the test does not care about: noon on the 15th of
+ * the current UTC month. The Knights v2 migration only makes vote partitions for the real current month and the
+ * two after it, so a fixed date stops having a partition once its month is past. PGlite's clock is the real one,
+ * in UTC.
+ */
+export const voteCastAtThisUtcMonth = (now = new Date()) =>
+  `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-15 12:00:00`;
+
+/**
  * A brand-new, empty Postgres cluster: what `PGlite.create()` returns, started from the cluster the
  * globalSetup built instead of running initdb again. Every call loads its own copy, so no two tests
  * share a data directory. One opened during a test (or its `beforeEach`) is closed when that test
