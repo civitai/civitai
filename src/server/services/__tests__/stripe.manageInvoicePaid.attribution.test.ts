@@ -90,7 +90,7 @@ vi.mock('~/server/prom/client', () => ({
   userUpdateCounter: { inc: vi.fn() },
 }));
 
-import { manageInvoicePaid } from '../stripe.service';
+import { manageInvoicePaid, upsertSubscription } from '../stripe.service';
 import { encodeAttributionMetadata } from '~/server/schema/blocks/attribution.schema';
 
 const USER_ID = 100;
@@ -281,6 +281,58 @@ describe('manageInvoicePaid — Checkout-Session race fallback is scoped to subs
   });
 });
 
+describe('manageInvoicePaid — Basil invoice fields (parent.subscription_details)', () => {
+  const basilParent = (subscription: string, metadata: Record<string, unknown> = {}) => ({
+    parent: {
+      type: 'subscription_details',
+      subscription_details: { subscription, metadata },
+    },
+    subscription: undefined,
+    subscription_details: undefined,
+  });
+
+  it('reads subscription and metadata from invoice.parent.subscription_details', async () => {
+    await manageInvoicePaid(
+      fakeInvoice({
+        billing_reason: 'subscription_cycle',
+        ...basilParent('sub_basil', { ...ATTRIBUTION_BAG, ref_code: 'BASILREF' }),
+      } as Partial<Stripe.Invoice>)
+    );
+
+    expect(mockCreateBuzzTransaction).toHaveBeenCalledTimes(1);
+    expect(mockBindReferralCodeForUser).toHaveBeenCalledWith(USER_ID, 'BASILREF');
+    expect(mockRecordSubscriptionAttribution).toHaveBeenCalledTimes(1);
+    expect(mockRecordSubscriptionAttribution.mock.calls[0][0].subscriptionId).toBe('sub_basil');
+    expect(mockRecordSubscriptionAttribution.mock.calls[0][0].attribution.appId).toBe(APP_ID);
+  });
+
+  it('uses parent.subscription_details.subscription for the Checkout Session fallback', async () => {
+    const list = vi.fn().mockResolvedValue({
+      data: [
+        {
+          metadata: { ...ATTRIBUTION_BAG },
+          custom_fields: [{ key: 'ref_code', text: { value: ' basref ' } }],
+        },
+      ],
+    });
+    mockGetServerStripe.mockResolvedValue({
+      checkout: { sessions: { list } },
+      charges: { retrieve: vi.fn() },
+    });
+
+    await manageInvoicePaid(
+      fakeInvoice({
+        billing_reason: 'subscription_create',
+        ...basilParent('sub_basil', {}),
+      } as Partial<Stripe.Invoice>)
+    );
+
+    expect(mockBindReferralCodeForUser).toHaveBeenCalledWith(USER_ID, 'BASREF');
+    expect(mockRecordSubscriptionAttribution).toHaveBeenCalledTimes(1);
+    expect(list.mock.calls.map(([args]) => args.subscription)).toEqual(['sub_basil', 'sub_basil']);
+  });
+});
+
 describe('manageInvoicePaid — membership bonus needs a billed month', () => {
   const planLine = (amount: number, proration = false) => ({
     price: { id: PRICE_ID, product: PRODUCT_ID },
@@ -391,5 +443,78 @@ describe('manageInvoicePaid — membership bonus needs a billed month', () => {
     );
     expect(mockCreateBuzzTransaction).toHaveBeenCalledTimes(0);
     expect(mockRecordSubscriptionAttribution).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe('upsertSubscription — subscription period fields', () => {
+  const SUB_ID = 'sub_basil';
+  const PERIOD_START = 1_700_000_100;
+  const PERIOD_END = 1_700_002_500;
+  const basilSubscription = () =>
+    ({
+      id: SUB_ID,
+      customer: CUSTOMER_ID,
+      status: 'past_due',
+      metadata: {},
+      cancel_at_period_end: false,
+      cancel_at: null,
+      canceled_at: null,
+      created: 1_700_000_000,
+      ended_at: null,
+      items: {
+        data: [
+          {
+            price: { id: PRICE_ID, product: PRODUCT_ID },
+            current_period_start: PERIOD_START,
+            current_period_end: PERIOD_END,
+          },
+        ],
+      },
+    } as unknown as Stripe.Subscription);
+
+  beforeEach(() => {
+    mockDbWrite.user.findFirst.mockResolvedValue({
+      id: USER_ID,
+      customerId: CUSTOMER_ID,
+      subscriptions: [],
+    });
+    mockDbRead.product.findFirst.mockResolvedValue({
+      id: PRODUCT_ID,
+      metadata: { buzzType: 'green' },
+    });
+    mockDbWrite.customerSubscription.upsert.mockResolvedValue({});
+  });
+
+  it('reads Basil period bounds from the subscription item', async () => {
+    await upsertSubscription(
+      basilSubscription(),
+      CUSTOMER_ID,
+      new Date('2026-01-01T00:00:00Z'),
+      'customer.subscription.created'
+    );
+
+    const data = mockDbWrite.customerSubscription.upsert.mock.calls[0][0].create;
+    expect(data.currentPeriodStart).toEqual(new Date(PERIOD_START * 1000));
+    expect(data.currentPeriodEnd).toEqual(new Date(PERIOD_END * 1000));
+  });
+
+  it('still reads pre-Basil period bounds from the subscription', async () => {
+    const subscription = {
+      ...basilSubscription(),
+      current_period_start: PERIOD_START,
+      current_period_end: PERIOD_END,
+      items: { data: [{ price: { id: PRICE_ID, product: PRODUCT_ID } }] },
+    } as unknown as Stripe.Subscription;
+
+    await upsertSubscription(
+      subscription,
+      CUSTOMER_ID,
+      new Date('2026-01-01T00:00:00Z'),
+      'customer.subscription.created'
+    );
+
+    const data = mockDbWrite.customerSubscription.upsert.mock.calls[0][0].create;
+    expect(data.currentPeriodStart).toEqual(new Date(PERIOD_START * 1000));
+    expect(data.currentPeriodEnd).toEqual(new Date(PERIOD_END * 1000));
   });
 });

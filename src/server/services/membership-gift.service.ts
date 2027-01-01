@@ -751,6 +751,49 @@ export async function restoreArmedGiftMonth({
   });
 }
 
+type InvoiceCoupon = {
+  id?: string;
+  metadata?: Record<string, string | null> | null;
+};
+type InvoiceDiscount = { coupon?: InvoiceCoupon | string | null };
+type InvoiceDiscountFields = {
+  discount?: InvoiceDiscount | null;
+  discounts?: Array<string | InvoiceDiscount> | null;
+};
+
+const invoiceDiscountRefs = (invoice: Stripe.Invoice) => {
+  const fields = invoice as unknown as InvoiceDiscountFields;
+  return [
+    ...(Array.isArray(fields.discounts) ? fields.discounts : []),
+    ...(fields.discount ? [fields.discount] : []),
+  ];
+};
+
+// Basil replaced invoice.discount with invoice.discounts. The array can carry expanded
+// discounts or, as delivered in webhooks, discount IDs that cannot be fetched on their own;
+// the SDK pin still reads the invoice's legacy discount object via invoices.retrieve.
+const resolveInvoiceCoupons = async (invoice: Stripe.Invoice) => {
+  const refs = invoiceDiscountRefs(invoice);
+  if (!refs.length) return [];
+  const discounts: InvoiceDiscount[] = [];
+  if (refs.some((ref) => typeof ref === 'string')) {
+    const stripe = await getServerStripe();
+    const legacyInvoice = await stripe?.invoices.retrieve(invoice.id);
+    const legacyDiscount = (legacyInvoice as unknown as InvoiceDiscountFields | undefined)
+      ?.discount;
+    if (legacyDiscount) discounts.push(legacyDiscount);
+  }
+  for (const ref of refs) {
+    if (typeof ref !== 'string') discounts.push(ref);
+  }
+  const coupons: InvoiceCoupon[] = [];
+  for (const discount of discounts) {
+    const coupon = discount.coupon;
+    if (typeof coupon === 'object' && coupon?.id) coupons.push(coupon);
+  }
+  return coupons;
+};
+
 /**
  * A gifted month was actually billed. Called from the Stripe webhook on invoice.paid.
  *
@@ -759,18 +802,26 @@ export async function restoreArmedGiftMonth({
  * at arm time would silently eat it.
  */
 export async function recordGiftMonthConsumed({ invoice }: { invoice: Stripe.Invoice }) {
-  const couponId = invoice.discount?.coupon?.id;
-  if (!couponId) return { consumed: false as const };
+  const coupons = await resolveInvoiceCoupons(invoice);
+  if (!coupons.length) return { consumed: false as const };
 
-  const gift = await dbWrite.membershipGift.findFirst({
-    where: { armedCouponId: couponId, status: MembershipGiftStatus.Active },
-  });
-  if (!gift) return { consumed: false as const };
+  let couponId: string | undefined;
+  let couponMetadataMonths: string | null | undefined;
+  let gift: Awaited<ReturnType<typeof dbWrite.membershipGift.findFirst>> = null;
+  for (const coupon of coupons) {
+    if (!coupon.id) continue;
+    const found = await dbWrite.membershipGift.findFirst({
+      where: { armedCouponId: coupon.id, status: MembershipGiftStatus.Active },
+    });
+    if (!found) continue;
+    gift = found;
+    couponId = coupon.id;
+    couponMetadataMonths = coupon.metadata?.months;
+    break;
+  }
+  if (!gift || !couponId) return { consumed: false as const };
 
-  const monthsUsed = Math.min(
-    gift.monthsRemaining,
-    Number(invoice.discount?.coupon?.metadata?.months) || 1
-  );
+  const monthsUsed = Math.min(gift.monthsRemaining, Number(couponMetadataMonths) || 1);
   const monthsRemaining = gift.monthsRemaining - monthsUsed;
   // Conditional on the coupon still being armed: a concurrent delivery of this invoice that read
   // the same row writes nothing, instead of clearing the next month the first one armed.
