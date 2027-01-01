@@ -98,16 +98,10 @@ export type ModelCarouselPreload =
   | { outcome: 'no_image' | 'nsfw' | 'animated' | 'not_img' };
 
 /**
- * The request a shell page may preload for the carousel's first slide: `modelCarouselImageRequest`,
- * but only when the page is sure to make it. An NSFW rating leaves `ImageGuard2`'s answer to the
- * viewer's blur settings (the slide may be a blurred hash with no `<img>` at all), so it is sent
- * only when `blurLevels` — the viewer's, as the page's `BrowsingLevelProvider` computes them
- * (`signedInViewerBlurLevels`) — leave it unblurred; blurred, or `blurLevels` unknown: `nsfw`.
- * The guard's other input, `showUnprocessed`, only ever unblurs an unrated (`0`) image, which
- * `isBlurredLevel` counts as blurred for every `blurLevels`: withheld, never a wasted download.
- * Their `autoplayGifs` setting is not known either (it changes an animated image's URL:
- * `animated`). Otherwise no request: a preload of a request the page then does not make is a
- * download nobody sees. `not_img`: the slide renders no CDN `<img>`.
+ * The request a shell page may preload for the carousel's first slide, or the reason there is none.
+ * An NSFW rating is sent only when the viewer's `blurLevels` (`signedInViewerBlurLevels`) leave it
+ * unblurred; unknown `blurLevels` is `nsfw`. The viewer's `autoplayGifs` is unknown, so an image
+ * whose URL depends on it is `animated`: a preload the page does not then make is a wasted download.
  */
 export function modelCarouselPreloadRequest({
   image,

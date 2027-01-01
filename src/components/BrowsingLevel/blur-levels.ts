@@ -7,11 +7,8 @@ import {
 import { Flags } from '~/shared/utils/flags';
 
 /**
- * The browsing-settings rules `BrowsingLevelProvider` applies to the store, outside React, so a
- * server module can ask the same question the page's providers answer. Pure and client-safe.
- */
-
-/** `BrowsingLevelProvider`'s `userBrowsingLevel`: the saved level, or public while NSFW is off. */
+ * Browsing-level rules shared by `BrowsingLevelProvider` and server modules; keep them React-free.
+ * `BrowsingLevelProvider`'s `userBrowsingLevel`: the saved level, or public while NSFW is off. */
 export function viewerUserBrowsingLevel({
   showNsfw,
   browsingLevel,

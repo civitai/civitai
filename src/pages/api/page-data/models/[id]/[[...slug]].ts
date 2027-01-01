@@ -105,7 +105,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // exact request a server render's bootstrap reads, so the host-derived ones are the page's.
     // Discarded on a 404 or 409.
     let bootstrapFailed = false;
-    // The seeds' `settings` read, started here so the main image can wait on it alone.
     const contentSettings = readBootstrapContentSettings(session?.user?.id);
     const bootstrapSeeds = resolveSettingsBootstrapSeeds(
       settingsBootstrapRequest(req),
@@ -133,8 +132,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             blurLevels,
           })
         : ({ outcome: 'read_failed' } as const);
-    // Only an NSFW first slide needs the viewer's blur settings, so only it waits for their read
-    // (settled, never rejects): every other answer flushes as soon as the page data is in.
+    // Only an NSFW first slide waits on the viewer's settings; every other answer flushes once the
+    // page data is in.
     let mainImage = mainImageFor(undefined);
     if (mainImage.outcome === 'nsfw') {
       mainImage = mainImageFor(
