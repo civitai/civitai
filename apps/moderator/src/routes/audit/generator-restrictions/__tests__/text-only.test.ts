@@ -76,6 +76,12 @@ const APP_MODULES: Record<string, string> = {
     'const no = () => {}; export { no as afterNavigate, no as beforeNavigate, no as goto, no as invalidateAll, no as replaceState };',
 };
 
+const iconFile = (name: string) =>
+  name
+    .replace(/^Icon/, '')
+    .replace(/(?<!^)([A-Z]|\d+)/g, '-$1')
+    .toLowerCase();
+
 // The real component tree rather than stubs: a stubbed child could draw media unseen.
 let vite: ViteDevServer;
 let Page: unknown;
@@ -99,6 +105,16 @@ beforeAll(async () => {
         enforce: 'pre',
         resolveId: (id) => (id in APP_MODULES ? `\0${id}` : undefined),
         load: (id) => APP_MODULES[id.slice(1)],
+        // The package's index would compile all of its ~6,000 icons.
+        transform: (code) =>
+          code.replace(/import \{([^}]+)\} from '@tabler\/icons-svelte';/g, (_, names: string) =>
+            names
+              .split(',')
+              .map((name) => name.trim())
+              .filter(Boolean)
+              .map((name) => `import ${name} from '@tabler/icons-svelte/icons/${iconFile(name)}';`)
+              .join(' ')
+          ),
       },
     ],
   });
