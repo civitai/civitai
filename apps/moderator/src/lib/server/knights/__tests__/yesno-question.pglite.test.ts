@@ -5,7 +5,7 @@ import { Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { YESNO_QUESTION_MAX } from '@civitai/db/knights';
 import { NOTE_MAX, YESNO_PROMPT_MAX } from '../../../knights/trials-limits';
-import { freshPglite } from '../../../../test/pglite';
+import { freshPglite, voteCastAtThisUtcMonth } from '../../../../test/pglite';
 import { pgliteDialect } from '../../__tests__/abuse-detection-pglite.harness';
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
@@ -77,11 +77,14 @@ async function seedItem(
   );
 }
 
+// Nothing here reads a vote's date; a fixed one would have no partition once its month is past.
+const VOTES_CAST_AT = voteCastAtThisUtcMonth();
+
 const vote = (itemId: number, playerId: number, verdict = 'pending') =>
   db.query(
     `INSERT INTO "KnightsVote" ("itemId","playerId","questionKey","imageId","stage","answer","weight","verdict","createdAt")
-     VALUES ($1,$2,$3,1,'Knight','yes',1,$4,TIMESTAMP '2026-12-27 12:00:00')`,
-    [itemId, playerId, AXIS, verdict]
+     VALUES ($1,$2,$3,1,'Knight','yes',1,$4,$5::timestamp)`,
+    [itemId, playerId, AXIS, verdict, VOTES_CAST_AT]
   );
 
 const row = async (id: number) =>
