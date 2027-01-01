@@ -189,15 +189,62 @@ export function botCacheSource(req: BotCacheRequest): BotCacheSource {
   return crawlerSource(req) === 'verified' ? 'verified' : 'self_declared';
 }
 
+/**
+ * `botCacheRefusal`'s verdict and the bot-cache route `req` is rendered as (`null` for an
+ * ordinary render). `_app` reads both: the route decides the render, the refusal is only counted.
+ */
+export function resolveBotCacheRender(
+  req: BotCacheRequest,
+  pathname: string,
+  render: { degraded: boolean }
+): { route: BotCacheRouteName | null; refusal: BotCacheRefusal | null } {
+  const refusal = botCacheRefusal(req, pathname, render);
+  const route = refusal === null ? BOT_CACHE_ROUTES[pathname as BotCacheRoutePattern] : null;
+  return { route, refusal };
+}
+
+/**
+ * The crawler `req` is (edge-verified, or self-declared by its User-Agent), or `null` for any other
+ * request. Unlike `botCacheSource`, meaningful on a refused request too.
+ */
+export function botCacheCrawlerSource(req: BotCacheRequest): BotCacheSource | null {
+  const source = crawlerSource(req);
+  return source === 'verified' || source === 'self_declared' ? source : null;
+}
+
 /** The bot-cache route `req` is rendered as, or `null` for an ordinary render. */
 export function resolveBotCacheRoute(
   req: BotCacheRequest,
   pathname: string,
   render: { degraded: boolean }
 ): BotCacheRouteName | null {
-  return botCacheRefusal(req, pathname, render) === null
-    ? BOT_CACHE_ROUTES[pathname as BotCacheRoutePattern]
-    : null;
+  return resolveBotCacheRender(req, pathname, render).route;
+}
+
+/** The labels of a counted refusal: `route` is the page's bot-cache route name, or `other`. */
+export type BotCacheRefusalLabels = {
+  reason: BotCacheRefusal | BotCacheResponseRefusal;
+  source: BotCacheSource;
+  route: BotCacheRouteName | 'other';
+};
+
+/**
+ * The labels a refusal of `req` is counted under, or `null` when it is not counted: no refusal,
+ * or a request that is no crawler (neither edge-verified nor self-declared), so an ordinary
+ * browser's render is never counted. The crawler test is computed here on its own, since most
+ * refusals are returned before `botCacheRefusal` reaches it. Reads the request only; never
+ * changes a decision.
+ */
+export function botCacheRefusalLabels(
+  req: BotCacheRequest,
+  pathname: string,
+  reason: BotCacheRefusal | BotCacheResponseRefusal | null
+): BotCacheRefusalLabels | null {
+  if (reason === null) return null;
+  const source = botCacheCrawlerSource(req);
+  if (!source) return null;
+  const route = BOT_CACHE_ROUTES[pathname as BotCacheRoutePattern] ?? 'other';
+  return { reason, source, route };
 }
 
 /**

@@ -37,6 +37,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 import {
   applyBotCachePrivateHeaders,
   botCacheRefusal,
+  botCacheRefusalLabels,
   botCacheResponseRefusal,
   botCacheSeed,
   botCacheSource,
@@ -359,6 +360,100 @@ describe('botCacheRefusal: query values of a self-declared crawler (SELF_DECLARE
     const url = '/images/1?query=cats';
     expect(refusal(eligible({ url }, { 'user-agent': GPTBOT_UA }), '/images/[imageId]')).toBeNull();
     expect(refusal(selfDeclared({ url }), '/images/[imageId]')).toBe('query-value');
+  });
+});
+
+describe('botCacheRefusalLabels: which refusals are counted, under which labels', () => {
+  // Each case's reason is the real `botCacheRefusal` verdict, pinned literally, so a label set can
+  // only be right if the request really was refused for that reason.
+  const labels = (req: Req, pathname = MODEL_ROUTE, degraded = false) =>
+    botCacheRefusalLabels(req as never, pathname, refusal(req, pathname, degraded));
+
+  it('a self-declared crawler with a cookie: cookie, self_declared', () => {
+    expect(labels(selfDeclared({}, { cookie: 'a=1' }))).toEqual({
+      reason: 'cookie',
+      source: 'self_declared',
+      route: 'models',
+    });
+  });
+
+  it('a self-declared crawler with a param the page does not read: query-param', () => {
+    expect(labels(selfDeclared({ url: '/models/4201?utm_source=x' }))).toEqual({
+      reason: 'query-param',
+      source: 'self_declared',
+      route: 'models',
+    });
+  });
+
+  it('a verified crawler: its own refusals, source verified', () => {
+    expect(labels(eligible({}, { cookie: 'a=1' }))).toEqual({
+      reason: 'cookie',
+      source: 'verified',
+      route: 'models',
+    });
+    expect(labels(eligible({}, { authorization: 'Bearer x' }))).toEqual({
+      reason: 'authorization',
+      source: 'verified',
+      route: 'models',
+    });
+    expect(labels(eligible(), MODEL_ROUTE, true)).toEqual({
+      reason: 'degraded',
+      source: 'verified',
+      route: 'models',
+    });
+  });
+
+  it('a route outside the cache is labelled other, never by its pattern or URL', () => {
+    expect(labels(selfDeclared({ url: '/search/models' }), '/search/models')).toEqual({
+      reason: 'route',
+      source: 'self_declared',
+      route: 'other',
+    });
+    expect(
+      labels(
+        eligible({ url: '/user/someone/images' }, { cookie: 'a=1' }),
+        '/user/[username]/images'
+      )
+    ).toEqual({
+      reason: 'cookie',
+      source: 'verified',
+      route: 'user',
+    });
+  });
+
+  it('the kill switch: kill-switch', () => {
+    flipt.on = new Set();
+    resetBotCacheFlagGateForTests();
+    expect(labels(selfDeclared())).toEqual({
+      reason: 'kill-switch',
+      source: 'self_declared',
+      route: 'models',
+    });
+  });
+
+  it('a response refusal is labelled like a request refusal', () => {
+    expect(botCacheRefusalLabels(selfDeclared() as never, MODEL_ROUTE, 'status')).toEqual({
+      reason: 'status',
+      source: 'self_declared',
+      route: 'models',
+    });
+  });
+
+  it('an ordinary browser is never counted, whatever refuses it', () => {
+    const person = without(browser({ cookie: 'a=1' }), 'x-civ-cf-verified-bot');
+    expect(refusal(person)).toBe('cookie');
+    expect(labels(person)).toBeNull();
+    const bare = without(browser(), 'x-civ-cf-verified-bot');
+    expect(refusal(bare)).toBe('no-bot-header');
+    expect(labels(bare)).toBeNull();
+    // A header that does not verify leaves a browser UA no crawler.
+    const forged = browser({ 'x-civ-cf-verified-bot': 'wrong', cookie: 'a=1' });
+    expect(labels(forged)).toBeNull();
+  });
+
+  it('an allowed request is not counted', () => {
+    expect(labels(eligible())).toBeNull();
+    expect(labels(selfDeclared())).toBeNull();
   });
 });
 

@@ -26,6 +26,7 @@ import { NextRequest } from 'next/server';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
+import { instrumentationRegistry } from '@civitai/telemetry/client';
 
 const h = vi.hoisted(() => {
   // `serverDomainMap` is built from these at module load. Prod shape: .red is blue AND red.
@@ -375,6 +376,90 @@ describe('a render that must not be stored', () => {
     for (const name of ['cloudflare-cdn-cache-control', 'cache-tag'])
       expect(headers, name).not.toHaveProperty(name);
     expect(marks[BOT_CACHE_REQ_KEY]).toBeUndefined();
+  });
+});
+
+describe('refusals are counted through the real _app and _document, once per request', () => {
+  const METRIC = 'civitai_app_bot_html_origin_cache_refused_total';
+  /** Every series of the refused counter, as `reason|source|route` → value. */
+  async function series() {
+    const metric = instrumentationRegistry.getSingleMetric(METRIC);
+    const out: Record<string, number> = {};
+    if (!metric) return out;
+    for (const v of (await metric.get()).values)
+      out[`${v.labels.reason}|${v.labels.source}|${v.labels.route}`] = v.value;
+    return out;
+  }
+  /** What one render (or pair of renders) added, series by series; unchanged series left out. */
+  async function delta(run: () => Promise<unknown>) {
+    const before = await series();
+    await run();
+    const after = await series();
+    const out: Record<string, number> = {};
+    for (const [key, value] of Object.entries(after))
+      if (value !== (before[key] ?? 0)) out[key] = value - (before[key] ?? 0);
+    return out;
+  }
+
+  it('a self-declared crawler with a cookie: cookie, self_declared, images', async () => {
+    const withCookie: Variant = {
+      ...SELF_DECLARED_CRAWLER,
+      headers: { ...SELF_DECLARED_CRAWLER.headers, cookie: 'a=1' },
+    };
+    expect(await delta(() => render(withCookie))).toEqual({ 'cookie|self_declared|images': 1 });
+  });
+
+  it('a degraded settings bootstrap: degraded, verified', async () => {
+    h.bootstrap.mockImplementation(async () => {
+      throw new Error('bootstrap down');
+    });
+    expect(await delta(() => render(CRAWLER_A))).toEqual({ 'degraded|verified|images': 1 });
+  });
+
+  it('a failed prefetch (allowed by _app, refused by _document): prefetch-failed', async () => {
+    h.failPrefetch = true;
+    expect(await delta(() => render(SELF_DECLARED_CRAWLER))).toEqual({
+      'prefetch-failed|self_declared|images': 1,
+    });
+  });
+
+  it('a page that throws, then `/_error` on the same request: not-eligible once, under images', async () => {
+    const req = makeReq('/images/1', CRAWLER_A);
+    const res = makeRes();
+    const added = await delta(async () => {
+      h.throwInPage = true;
+      let thrown: unknown;
+      try {
+        await renderPage(IMAGE_PAGE, req, res);
+      } catch (e) {
+        thrown = e;
+      } finally {
+        h.throwInPage = false;
+      }
+      expect(String(thrown)).toContain('page render failed');
+      res.statusCode = 500;
+      await renderPage(IMAGE_PAGE, req, res, thrown as Error);
+    });
+    expect(added).toEqual({ 'not-eligible|verified|images': 1 });
+  });
+
+  it('INVARIANT GUARD: a cacheable render is not counted', async () => {
+    expect(
+      await delta(async () => expectCacheable((await render(SELF_DECLARED_CRAWLER)).headers))
+    ).toEqual({});
+  });
+
+  it('INVARIANT GUARD: an ordinary browser is not counted, with or without a cookie', async () => {
+    const withCookie: Variant = {
+      ...BROWSER_NO_COOKIE,
+      headers: { ...BROWSER_NO_COOKIE.headers, cookie: 'a=1' },
+    };
+    expect(
+      await delta(async () => {
+        await render(BROWSER_NO_COOKIE);
+        await render(withCookie);
+      })
+    ).toEqual({});
   });
 });
 

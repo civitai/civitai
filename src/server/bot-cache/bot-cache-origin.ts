@@ -8,8 +8,16 @@ import {
   instrumentationRegistry,
   registerInstrumentationMetric,
 } from '@civitai/telemetry/client';
-import type { BotCacheSource } from '~/server/bot-cache/bot-cache';
-import { botCacheSource } from '~/server/bot-cache/bot-cache';
+import type {
+  BotCacheRefusal,
+  BotCacheResponseRefusal,
+  BotCacheSource,
+} from '~/server/bot-cache/bot-cache';
+import {
+  botCacheCrawlerSource,
+  botCacheRefusalLabels,
+  botCacheSource,
+} from '~/server/bot-cache/bot-cache';
 import type { BotCacheRoutePattern } from '~/server/bot-cache/bot-cache-routes';
 import { botCacheUrl } from '~/server/bot-cache/bot-cache-routes';
 import { env } from '~/env/server';
@@ -20,6 +28,7 @@ import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { createLogThrottle } from '~/server/utils/log-throttle';
 import {
   BOT_CACHE_LOOKUP_FAILED,
+  BOT_CACHE_REFUSAL_REQ_KEY,
   BOT_CACHE_STATUS_HEADER,
 } from '~/shared/constants/bot-cache.constants';
 import { isMobileUserAgent, isPhoneUserAgent } from '~/shared/utils/mobile-user-agent';
@@ -145,6 +154,83 @@ export function recordBotCacheOrigin(
 ) {
   try {
     originCacheCounter().inc({ event, phase, source });
+  } catch {
+    // Telemetry never fails the request.
+  }
+}
+
+export const BOT_CACHE_REFUSED_METRIC = PROM_PREFIX + 'bot_html_origin_cache_refused_total';
+
+function refusedCounter(): Counter<'reason' | 'source' | 'route'> {
+  return registerInstrumentationMetric(
+    BOT_CACHE_REFUSED_METRIC,
+    () =>
+      new client.Counter({
+        name: BOT_CACHE_REFUSED_METRIC,
+        help:
+          'Bot HTML origin cache: crawler page renders (verified, self_declared) refused a ' +
+          'cacheable render, by the first refusal reason and bot-cache route (or other); at most ' +
+          'once per document request',
+        labelNames: ['reason', 'source', 'route'] as const,
+        registers: [instrumentationRegistry],
+      })
+  );
+}
+
+type BotCacheRequestLike = Parameters<typeof botCacheRefusalLabels>[0];
+type RefusalMarkedRequest = BotCacheRequestLike & {
+  /** `counted`, or the page pattern `_app` allowed the crawler request for. */
+  [BOT_CACHE_REFUSAL_REQ_KEY]?: { counted: true } | { allowed: string };
+};
+
+function countRefusal(
+  req: RefusalMarkedRequest,
+  pathname: string,
+  reason: BotCacheRefusal | BotCacheResponseRefusal
+) {
+  const labels = botCacheRefusalLabels(req, pathname, reason);
+  if (!labels) return;
+  req[BOT_CACHE_REFUSAL_REQ_KEY] = { counted: true };
+  refusedCounter().inc(labels);
+}
+
+/**
+ * `_app`'s verdict on a page request (`resolveBotCacheRender`): a crawler's refusal is counted. Only
+ * the first verdict on a request counts, so a `/404` or `/_error` re-render is not decided again;
+ * an allowed request is left to `recordBotCacheResponseRefusal`. Never throws.
+ */
+export function recordBotCacheRequestRefusal(
+  req: BotCacheRequestLike,
+  pathname: string,
+  refusal: BotCacheRefusal | null
+) {
+  try {
+    const marked = req as RefusalMarkedRequest;
+    if (marked[BOT_CACHE_REFUSAL_REQ_KEY]) return;
+    if (refusal === null) {
+      if (botCacheCrawlerSource(req)) marked[BOT_CACHE_REFUSAL_REQ_KEY] = { allowed: pathname };
+      return;
+    }
+    countRefusal(marked, pathname, refusal);
+  } catch {
+    // Telemetry never fails the request.
+  }
+}
+
+/**
+ * `_document`'s verdict on the rendered response (`botCacheResponseRefusal`): counted only for a
+ * crawler request `_app` allowed and nothing has counted yet, so no request is counted twice. The
+ * route is the one `_app` allowed, not a `/404` or `/_error` re-render's. Never throws.
+ */
+export function recordBotCacheResponseRefusal(
+  req: BotCacheRequestLike,
+  refusal: BotCacheResponseRefusal | null
+) {
+  try {
+    const marked = req as RefusalMarkedRequest;
+    const mark = marked[BOT_CACHE_REFUSAL_REQ_KEY];
+    if (refusal === null || !mark || !('allowed' in mark)) return;
+    countRefusal(marked, mark.allowed, refusal);
   } catch {
     // Telemetry never fails the request.
   }
