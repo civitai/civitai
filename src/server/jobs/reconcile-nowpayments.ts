@@ -53,7 +53,7 @@ export const reconcileNowpaymentsJob = createJob(
         skipped: results.skipped,
       });
       const refused = results.details
-        .filter((d) => d.otherMembersAddress)
+        .filter((d) => d.refused)
         .map((d) => ({ paymentId: Number(d.paymentId), status: d.status }));
       await saveRefusedDeposits(refused).catch((e) =>
         logToAxiom({

@@ -232,7 +232,14 @@ class NOWPaymentsCaller extends HttpCaller {
       dateTo?: string;
       invoiceId?: number;
     },
-    { timeout }: { timeout?: number } = {}
+    {
+      timeout,
+      onUnreadable,
+    }: {
+      timeout?: number;
+      /** Takes each row that fails validation; without it, one such row fails the whole page. */
+      onUnreadable?: (row: unknown) => void;
+    } = {}
   ): Promise<NOWPayments.PaymentsListResponse | null> {
     const token = await this.authenticate();
     const response = await this.getRaw(`/payment/`, {
@@ -246,6 +253,12 @@ class NOWPaymentsCaller extends HttpCaller {
       return null;
     }
     const data = await response.json();
+    if (onUnreadable && Array.isArray(data?.data))
+      data.data = data.data.filter((row: unknown) => {
+        const readable = NOWPayments.createPaymentResponseSchema.safeParse(row).success;
+        if (!readable) onUnreadable(row);
+        return readable;
+      });
     return NOWPayments.paymentsListResponseSchema.parse(data);
   }
 

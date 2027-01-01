@@ -148,6 +148,8 @@ const { creditDeposit, previewDepositCredit, matchManualCredit } = await import(
   '~/server/services/nowpayments-credit.service'
 );
 
+const { LATE_DEPOSITS_KEY } = await import('~/server/services/nowpayments-late-deposits');
+
 const PAYMENT_ID = 5012345678;
 const USER_ID = 42;
 const MOD_ID = 7;
@@ -244,6 +246,19 @@ describe('creditDeposit', () => {
       entityId: USER_ID,
       activity: `creditCryptoDeposit:${PAYMENT_ID}:20000`,
     });
+  });
+
+  // Exclusion stops the automatic paths; a moderator is how an excluded payment gets paid.
+  it('credits a payment on the late-deposit exclusion list', async () => {
+    livePayment({ created_at: new Date('2026-06-01T08:00:00Z') });
+    dbMock.dbWrite.keyValue.findUnique.mockImplementation(async ({ where }: any) =>
+      where.key === LATE_DEPOSITS_KEY
+        ? { value: { since: '2026-01-01T00:00:00.000Z', excluded: [PAYMENT_ID] } }
+        : null
+    );
+
+    expect(await credit()).toMatchObject({ credited: true });
+    expect(deposits()).toHaveLength(1);
   });
 
   it('credits partially_paid on what NowPayments settled', async () => {

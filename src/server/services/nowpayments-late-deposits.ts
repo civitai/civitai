@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { isDepositComplete } from '~/server/common/chain-config';
-import { dbRead } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { dbKV } from '~/server/db/db-helpers';
 import {
   LATE_DEPOSIT_REASONS,
@@ -101,8 +101,8 @@ export async function readLateProgress(): Promise<LateProgress> {
 export const saveLateProgress = (progress: LateProgress) => dbKV.set(LATE_PROGRESS_KEY, progress);
 
 /**
- * Written only by the reconcile job, whole, on each run: the payments it refused because the order
- * names a different member than the address owner. The late job copies them onto its open list.
+ * Written only by the reconcile job, whole, on each run: the paid payments it refused because the
+ * order names no member, or not the address owner. The late job copies them onto its open list.
  */
 export const REFUSED_DEPOSITS_KEY = 'nowpayments:refused-deposits';
 const refusedRecord = z.array(
@@ -114,6 +114,33 @@ export const saveRefusedDeposits = (refused: RefusedDeposit[]) =>
   dbKV.set(REFUSED_DEPOSITS_KEY, refused);
 export const readRefusedDeposits = async () =>
   refusedRecord.parse((await dbKV.get<unknown>(REFUSED_DEPOSITS_KEY)) ?? []);
+
+/**
+ * One record per excluded payment a member's own check skipped, so that members checking at the same
+ * time never overwrite each other. The digest lists each until it is settled or dismissed.
+ */
+export const MEMBER_ASKED_KEY_PREFIX = 'nowpayments:member-asked:';
+const memberAskedRecord = z.object({ status: z.string() });
+
+export const saveMemberAsked = (paymentId: number, status: string) =>
+  dbKV.set(`${MEMBER_ASKED_KEY_PREFIX}${paymentId}`, { status });
+
+export async function readMemberAsked() {
+  const records = await dbWrite.keyValue.findMany({
+    where: { key: { startsWith: MEMBER_ASKED_KEY_PREFIX } },
+  });
+  return records.map(({ key, value }) => ({
+    paymentId: Number(key.slice(MEMBER_ASKED_KEY_PREFIX.length)),
+    status: memberAskedRecord.safeParse(value).data?.status ?? 'unknown',
+  }));
+}
+
+/** A row the payment schema refused, as far as it can be read: enough to put it on the open list. */
+const unreadableRow = z.object({
+  payment_id: z.coerce.number().int().positive(),
+  payment_status: z.string().catch('unknown'),
+  updated_at: z.coerce.date().nullish().catch(null),
+});
 
 const PAGE_SIZE = 500;
 /** One page sorted by last change can take most of the caller's default two minutes. */
@@ -130,11 +157,20 @@ export async function listLateDeposits(since: Date, listUntil: number) {
   // The last minute is left to the webhook; the next run reads it again.
   const settledBefore = dayjs.utc(startedAt).subtract(1, 'minute').toDate();
   const payments = new Map<number, NOWPayments.CreatePaymentResponse>();
+  const unreadable = new Map<number, string>();
+  const keepUnreadable = (row: unknown) => {
+    const parsed = unreadableRow.parse(row);
+    const { payment_id, payment_status, updated_at } = parsed;
+    const closedUnpaid = payment_status !== 'unknown' && !isDepositComplete(payment_status);
+    if (!closedUnpaid && !(updated_at && updated_at < since))
+      unreadable.set(payment_id, payment_status);
+  };
   let readBackTo = startedAt;
   let pages = 0;
   const result = (complete: boolean, error?: string) => ({
     startedAt,
     payments: [...payments.values()],
+    unreadable: [...unreadable].map(([paymentId, status]) => ({ paymentId, status })),
     complete,
     readBackTo,
     pages,
@@ -145,10 +181,12 @@ export async function listLateDeposits(since: Date, listUntil: number) {
     try {
       const page = await nowpaymentsCaller.getListPayments(
         { limit: PAGE_SIZE, page: pages, sortBy: 'updated_at', orderBy: 'desc', dateTo },
-        { timeout: PAGE_TIMEOUT_MS }
+        { timeout: PAGE_TIMEOUT_MS, onUnreadable: keepUnreadable }
       );
       if (!page) throw new Error(`NP API returned error on page ${pages} (sortBy=updated_at)`);
       const { data } = page;
+      // Years of payments lie before `since`, so an empty page is a fault, never the end.
+      if (!data.length) throw new Error(`NP API page ${pages} is empty`);
       // Stopping at the first older payment is only right if the list really is newest first.
       if (data.some((p, i) => i > 0 && p.updated_at > data[i - 1].updated_at))
         throw new Error(`NP API page ${pages} is not sorted by updated_at`);
@@ -165,7 +203,7 @@ export async function listLateDeposits(since: Date, listUntil: number) {
           payments.set(Number(payment.payment_id), payment);
 
       // Not `data.length < PAGE_SIZE`: a smaller cap on NowPayments' side would look like the end.
-      if (!data.length || data[data.length - 1].updated_at < since) return result(true);
+      if (data[data.length - 1].updated_at < since) return result(true);
       readBackTo = data[data.length - 1].updated_at;
     } catch (e) {
       return result(false, e instanceof Error ? e.message : String(e));
@@ -187,8 +225,8 @@ export async function getDepositAddressOwners(
 }
 
 /**
- * Whether our own records already settle a payment. An excluded one credited anyway may have been
- * paid twice, so it stays listed. Throws when the ledger cannot be read.
+ * Whether our own records already settle a payment. An excluded one credited anyway stays listed for
+ * a person to check. Throws when the ledger cannot be read.
  */
 export async function settledState(
   paymentId: number,

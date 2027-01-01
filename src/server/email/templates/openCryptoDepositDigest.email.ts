@@ -17,6 +17,8 @@ export type OpenDepositDigestItem = {
 export type ListedPaymentState =
   | 'no_row' // NowPayments still has it waiting; no row yet
   | 'awaiting_ok' // finished or partially_paid, not on the credit-ok list: not credited
+  | 'credited' // the ledger has its credit: it can come off the list
+  | 'left_alone' // excluded from automatic credit, or the exclusions could not be read
   | 'in_flight' // confirming/confirmed/sending, not on the credit-ok list: no row written
   | 'recorded' // processed this run: it now has a row
   | 'has_row' // has a row the watch already follows
@@ -33,6 +35,8 @@ export type ListedPaymentDigestItem = {
 const LISTED_STATE_LABEL: Record<ListedPaymentState, string> = {
   no_row: 'no row yet, waiting at NowPayments',
   awaiting_ok: 'paid, awaiting credit confirmation (not credited)',
+  credited: 'paid and already credited; can come off the watch list',
+  left_alone: 'paid, left for a person to review (not credited)',
   in_flight: 'in flight at NowPayments, not tracked until confirmed for credit',
   recorded: 'now has a row',
   has_row: 'has a row',
@@ -66,6 +70,7 @@ export type LedgerCheckReport = {
 /** Why a paid deposit on an older address is not credited yet. */
 const LATE_REASON_LABEL = {
   excluded: 'on the list of payments to review by hand',
+  member_asked: 'on the list of payments to review by hand, and the member has asked for it',
   awaiting_ok: 'on the watch list, awaiting credit confirmation',
   held: 'held for review',
   since_credited: 'on the list of payments to review by hand, and since credited',
@@ -73,6 +78,7 @@ const LATE_REASON_LABEL = {
   no_address_owner: 'the deposit address has no owner on record',
   other_address_owner: 'the order names a different member than the address owner',
   failed: 'the last attempt to check or credit it failed; it is tried again every run',
+  unreadable: 'NowPayments returned a record we cannot read',
   deferred: 'not reached before the last run ended; it is tried again every run',
 };
 export type LateDepositReason = keyof typeof LATE_REASON_LABEL;
