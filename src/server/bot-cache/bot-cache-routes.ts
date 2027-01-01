@@ -44,7 +44,7 @@ export function botCacheUrl(url: string | undefined) {
  * The query params each cacheable page's server render reads: every one is part of the cache key,
  * so a SELF-DECLARED crawler's request carrying any other (or one of these twice) is refused a
  * cacheable render (`botCacheRefusal`: `query-param`). A verified crawler's query is keyed as it
- * comes. It still gets an ordinary render; it is neither served from
+ * comes. A refused self-declared request still gets an ordinary render, but is neither served from
  * nor stored in the cache, so junk params cannot fill it. Next's route params (`id`, `slug`,
  * `username`, …) are the path, not the query, and are not listed.
  *

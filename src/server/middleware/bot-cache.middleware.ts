@@ -28,13 +28,11 @@ function renderAs(status: 'miss' | typeof BOT_CACHE_LOOKUP_FAILED) {
 }
 
 /**
- * Serves a stored crawler render (`~/server/bot-cache/bot-cache-origin`), to an edge-verified or a
- * self-declared crawler alike (`botCacheRefusal` decides; `botCacheSource` labels the metric and selects the store budget, and
- * never changes the render).
- * The proxy runs before Next resolves the page, so a hit skips the session read, the settings
- * bootstrap, `getServerSideProps` and React. Only for a request `botCacheRefusal` allows: checked against the
- * path's likely pattern before the lookup, so other paths cost none, and against the pattern the
- * entry was rendered as before it is served.
+ * Serves a stored crawler render (`~/server/bot-cache/bot-cache-origin`) to any crawler
+ * `botCacheRefusal` allows. The proxy runs before Next resolves the page, so a hit skips the
+ * session read, the settings bootstrap, `getServerSideProps` and React. Only for a request
+ * `botCacheRefusal` allows: checked against the path's likely pattern before the lookup, so other
+ * paths cost none, and against the pattern the entry was rendered as before it is served.
  *
  * The predicate and the cache are imported only for a candidate path, so they (the server env,
  * Flipt, redis) are not part of the proxy's module graph for every other request.
