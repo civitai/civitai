@@ -817,8 +817,9 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     }
   }
 
-  // Bot HTML cache (`~/server/bot-cache/bot-cache`): a verified crawler's render that the cache
-  // may store and serve to other crawlers, so nothing below may vary it per request.
+  // Bot HTML cache (`~/server/bot-cache/bot-cache`): a crawler's render (edge-verified or
+  // self-declared alike) that the cache may store and serve to other crawlers, so nothing below may
+  // vary it per request.
   let botCache: { route: BotCacheRouteName; seed: number } | undefined;
   if (typeof window === 'undefined') {
     const { resolveBotCacheRoute, botCacheSeed } = await import('~/server/bot-cache/bot-cache');

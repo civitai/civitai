@@ -8,26 +8,30 @@ import {
   instrumentationRegistry,
   registerInstrumentationMetric,
 } from '@civitai/telemetry/client';
+import type { BotCacheSource } from '~/server/bot-cache/bot-cache';
+import { botCacheSource } from '~/server/bot-cache/bot-cache';
 import type { BotCacheRoutePattern } from '~/server/bot-cache/bot-cache-routes';
+import { botCacheUrl } from '~/server/bot-cache/bot-cache-routes';
+import { env } from '~/env/server';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { withCommandDeadline } from '~/server/redis/command-deadline';
 import { shellBuildId, UNKNOWN_BUILD_ID } from '~/server/shell/shell-response';
+import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { createLogThrottle } from '~/server/utils/log-throttle';
 import {
   BOT_CACHE_LOOKUP_FAILED,
   BOT_CACHE_STATUS_HEADER,
 } from '~/shared/constants/bot-cache.constants';
-import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
+import { isMobileUserAgent, isPhoneUserAgent } from '~/shared/utils/mobile-user-agent';
 
 /**
  * Bot HTML origin cache: a cacheable crawler render (`~/server/bot-cache/bot-cache`) is kept in
- * redis for a few minutes, so a repeat request for the same URL is answered by the proxy
- * (`~/server/middleware/bot-cache.middleware`) instead of being rendered again. Only a response
- * `botCacheResponseRefusal` allows is stored, and only a request `botCacheRefusal` allows is
- * served.
+ * redis for `BOT_CACHE_ORIGIN_TTL_S` (server env), so a repeat request for the same URL is answered
+ * by the proxy (`~/server/middleware/bot-cache.middleware`) instead of being rendered again. Only
+ * a response `botCacheResponseRefusal` allows is stored, and only a request `botCacheRefusal`
+ * allows is served.
  */
 
-export const BOT_CACHE_ORIGIN_TTL_S = 300;
 /** Compressed. A larger page is rendered every time rather than crowd the cache. */
 export const BOT_CACHE_ORIGIN_MAX_STORED_BYTES = 256 * 1024;
 export const BOT_CACHE_ORIGIN_LOOKUP_TIMEOUT_MS = 25;
@@ -35,6 +39,28 @@ export const BOT_CACHE_ORIGIN_LOOKUP_TIMEOUT_MS = 25;
 // brotli ratio of these pages, a body this large would be over the stored cap anyway.
 const MAX_CAPTURED_BYTES = 4 * 1024 * 1024;
 const BROTLI_QUALITY = 6;
+
+/*
+ * Stores from a SELF-DECLARED crawler (a spoofable UA) draw on ONE budget shared by every server:
+ * at most `SELF_DECLARED_STORES_PER_WINDOW` per `SELF_DECLARED_STORE_WINDOW_S` fixed window,
+ * counted on the cache cluster (`takeClusterWindowCount`). The self-declared entries alive at once
+ * are bounded by (ceil(TTL / WINDOW_S) + 1) × PER_WINDOW × `BOT_CACHE_ORIGIN_MAX_STORED_BYTES`,
+ * whatever the number of servers. A store over the budget is skipped (the render is still sent)
+ * and counted as `skip_rate_limited`. FAILS CLOSED: if the budget cannot be counted, the store is
+ * skipped.
+ */
+export const SELF_DECLARED_STORE_WINDOW_S = 60;
+export const SELF_DECLARED_STORES_PER_WINDOW = 600;
+
+/** `true` when a self-declared store fits the shared budget; throws when it cannot be counted. */
+async function takeSelfDeclaredStore() {
+  const total = await takeClusterWindowCount(
+    'bot-cache.self-declared-store',
+    REDIS_KEYS.BOT_CACHE.SELF_DECLARED_STORES,
+    SELF_DECLARED_STORE_WINDOW_S
+  );
+  return Number.isFinite(total) && total <= SELF_DECLARED_STORES_PER_WINDOW;
+}
 
 /** The render's headers a hit sends again. Never `Set-Cookie`. */
 const REPLAYED_HEADERS = [
@@ -68,34 +94,35 @@ function compareEntries([ak, av]: [string, string], [bk, bv]: [string, string]) 
 export type BotCacheKey = `${typeof REDIS_KEYS.BOT_CACHE.HTML}:${string}`;
 
 /**
- * `pathname` must be the WHATWG-parsed path with no locale prefix: what `nextUrl.pathname` is in
- * the proxy, and what `new URL(req.url)` gives at render, where Next has already stripped it.
  * `null` without a real build id: every build would share the one fallback, and a page from one
  * build would be served after another is deployed.
  */
 export function botCacheKey(
   host: string,
-  pathname: string,
-  search: string,
+  url: string | undefined,
   userAgent: string | undefined,
   buildId: string = shellBuildId()
 ): BotCacheKey | null {
   if (!buildId || buildId === UNKNOWN_BUILD_ID) return null;
   const prefix = REDIS_KEYS.BOT_CACHE.HTML;
-  const query = new URLSearchParams([...new URLSearchParams(search)].sort(compareEntries));
-  // Some pages render a phone layout by user agent: mobile and desktop crawlers must not share HTML.
-  const device = isMobileUserAgent(userAgent) ? 'm' : 'd';
+  const { pathname, query: raw } = botCacheUrl(url);
+  const query = new URLSearchParams([...raw].sort(compareEntries));
+  // Some pages render a phone layout by user agent, and not all by the same test: the model page
+  // reads `isMobileUserAgent` (phones and Android tablets), the profile `isPhoneUserAgent` (phones
+  // only). The key splits on both, so no two user agents that any page renders differently share
+  // an entry: `m` phone, `t` an Android tablet, `d` everything else.
+  const device = isPhoneUserAgent(userAgent) ? 'm' : isMobileUserAgent(userAgent) ? 't' : 'd';
   return `${prefix}:${buildId}:${device}:${host.toLowerCase()}:${pathname}?${query.toString()}`;
 }
 
 export const BOT_CACHE_ORIGIN_METRIC = PROM_PREFIX + 'bot_html_origin_cache_total';
 
-type OriginCacheEvent = 'hit' | 'miss' | 'store' | 'skip_too_large' | 'error';
+type OriginCacheEvent = 'hit' | 'miss' | 'store' | 'skip_too_large' | 'skip_rate_limited' | 'error';
 type OriginCachePhase = 'lookup' | 'store';
 
 // On the shared registry: lookups are counted from the proxy's module graph, stores from the
 // page's, and `/api/metrics` scrapes this one for both.
-function originCacheCounter(): Counter<'event' | 'phase'> {
+function originCacheCounter(): Counter<'event' | 'phase' | 'source'> {
   return registerInstrumentationMetric(
     BOT_CACHE_ORIGIN_METRIC,
     () =>
@@ -103,16 +130,21 @@ function originCacheCounter(): Counter<'event' | 'phase'> {
         name: BOT_CACHE_ORIGIN_METRIC,
         help:
           'Bot HTML origin cache: lookups (hit, miss, error) for requests allowed a cacheable ' +
-          'crawler render, and stores (store, skip_too_large, error) of such renders',
-        labelNames: ['event', 'phase'] as const,
+          'crawler render, and stores (store, skip_too_large, skip_rate_limited, error) of such ' +
+          'renders, by crawler source (verified, self_declared)',
+        labelNames: ['event', 'phase', 'source'] as const,
         registers: [instrumentationRegistry],
       })
   );
 }
 
-export function recordBotCacheOrigin(event: OriginCacheEvent, phase: OriginCachePhase) {
+export function recordBotCacheOrigin(
+  event: OriginCacheEvent,
+  phase: OriginCachePhase,
+  source: BotCacheSource
+) {
   try {
-    originCacheCounter().inc({ event, phase });
+    originCacheCounter().inc({ event, phase, source });
   } catch {
     // Telemetry never fails the request.
   }
@@ -152,8 +184,23 @@ export async function storeBotCacheRender(
   key: BotCacheKey,
   pattern: BotCacheRoutePattern,
   headers: Record<string, string>,
-  html: Buffer
+  html: Buffer,
+  source: BotCacheSource
 ) {
+  if (source === 'self_declared') {
+    let admitted: boolean;
+    try {
+      admitted = await takeSelfDeclaredStore();
+    } catch (error) {
+      recordBotCacheOrigin('error', 'store', source);
+      logBotCacheOriginFailure('store', error);
+      return;
+    }
+    if (!admitted) {
+      recordBotCacheOrigin('skip_rate_limited', 'store', source);
+      return;
+    }
+  }
   try {
     const body = await brotliCompress(html, {
       params: {
@@ -162,14 +209,14 @@ export async function storeBotCacheRender(
       },
     });
     if (body.length > BOT_CACHE_ORIGIN_MAX_STORED_BYTES) {
-      recordBotCacheOrigin('skip_too_large', 'store');
+      recordBotCacheOrigin('skip_too_large', 'store', source);
       return;
     }
     const entry: BotCacheEntry = { pattern, headers, body };
-    await redis.packed.set(key, entry, { EX: BOT_CACHE_ORIGIN_TTL_S });
-    recordBotCacheOrigin('store', 'store');
+    await redis.packed.set(key, entry, { EX: env.BOT_CACHE_ORIGIN_TTL_S });
+    recordBotCacheOrigin('store', 'store', source);
   } catch (error) {
-    recordBotCacheOrigin('error', 'store');
+    recordBotCacheOrigin('error', 'store', source);
     logBotCacheOriginFailure('store', error);
   }
 }
@@ -201,9 +248,9 @@ export function captureBotCacheRender(
   pattern: BotCacheRoutePattern
 ) {
   if (req.headers[BOT_CACHE_STATUS_HEADER] === BOT_CACHE_LOOKUP_FAILED) return;
-  const { pathname, search } = new URL(req.url ?? '/', 'http://localhost');
-  const key = botCacheKey(req.headers.host ?? '', pathname, search, req.headers['user-agent']);
+  const key = botCacheKey(req.headers.host ?? '', req.url, req.headers['user-agent']);
   if (!key) return;
+  const source = botCacheSource(req);
   const chunks: Buffer[] = [];
   let size = 0;
   let overflow = false;
@@ -238,8 +285,9 @@ export function captureBotCacheRender(
     if (!ended) {
       ended = true;
       if (res.statusCode !== 200 || res.getHeader('set-cookie') !== undefined) return result;
-      if (overflow) recordBotCacheOrigin('skip_too_large', 'store');
-      else void storeBotCacheRender(key, pattern, replayedHeaders(res), Buffer.concat(chunks));
+      if (overflow) recordBotCacheOrigin('skip_too_large', 'store', source);
+      else
+        void storeBotCacheRender(key, pattern, replayedHeaders(res), Buffer.concat(chunks), source);
     }
     return result;
   } as unknown as ServerResponse['end'];

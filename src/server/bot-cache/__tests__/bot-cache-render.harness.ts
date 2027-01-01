@@ -15,7 +15,8 @@ export const BUILD_ID = 'bot-cache-render-test-build';
 export const NOW = Date.UTC(2026, 10, 5, 12, 0, 30);
 export const SECRET = 'bot-cache-render-secret-91c2';
 
-export type Variant = { url?: string; headers?: Record<string, string> };
+/** `omit`: request headers to drop from the default crawler request, after `headers` applied. */
+export type Variant = { url?: string; headers?: Record<string, string>; omit?: string[] };
 
 /** A cacheable render's response: private to browsers, no cookie, and no edge-cache directive. */
 export function expectCacheable(headers: Record<string, unknown>) {
@@ -33,8 +34,11 @@ export function expectNotCacheable(headers: Record<string, unknown>) {
 }
 
 /** A cookie-less crawler request as the edge forwards it (no `cookie` header at all). */
-export function makeReq(defaultUrl: string, { url = defaultUrl, headers = {} }: Variant = {}) {
-  return {
+export function makeReq(
+  defaultUrl: string,
+  { url = defaultUrl, headers = {}, omit = [] }: Variant = {}
+) {
+  const req = {
     method: 'GET',
     url,
     headers: {
@@ -48,6 +52,8 @@ export function makeReq(defaultUrl: string, { url = defaultUrl, headers = {} }: 
       ...headers,
     } as Record<string, string>,
   };
+  for (const name of omit) delete req.headers[name];
+  return req;
 }
 
 export function makeRes() {
@@ -154,4 +160,30 @@ export const CRAWLER_C: Variant = {
     'cf-ipcountry': 'DE',
     'cf-region-code': 'BY',
   },
+};
+/**
+ * A crawler that only names itself: no edge header, its own agent, IP, country and language. Cached
+ * by its User-Agent (`isAutomatedUserAgent`), so its render must be the verified crawlers' bytes.
+ */
+export const SELF_DECLARED_CRAWLER: Variant = {
+  headers: {
+    'user-agent':
+      'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)',
+    'cf-connecting-ip': '198.51.100.7',
+    'x-forwarded-for': '198.51.100.7',
+    'cf-ipcountry': 'US',
+    'cf-region-code': 'TX',
+    'accept-language': 'fr-FR',
+  },
+  omit: ['x-civ-cf-verified-bot'],
+};
+/** A person's browser with no cookie and no edge header: never a crawler, so never marked. */
+export const BROWSER_NO_COOKIE: Variant = {
+  headers: {
+    'user-agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0 Safari/537.36',
+    'cf-connecting-ip': '203.0.113.9',
+    'x-forwarded-for': '203.0.113.9',
+  },
+  omit: ['x-civ-cf-verified-bot'],
 };

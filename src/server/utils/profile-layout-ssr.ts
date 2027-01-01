@@ -3,6 +3,7 @@ import type {
   SsrHiddenPreferencesHelpers,
 } from '~/server/trpc/feed-go-ssr-prefetch';
 import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
+import { isPhoneUserAgent } from '~/shared/utils/mobile-user-agent';
 
 type UsernameQuery = { prefetch: (input: { username: string }) => Promise<unknown> };
 
@@ -41,9 +42,6 @@ export function prefetchProfileLayoutForSsr(
   ]);
 }
 
-/** A phone's user agent (see `profileLayoutSeedProps`). */
-const PHONE_USER_AGENT = /Mobi/i;
-
 /**
  * The page props that seed the profile layout's phone-or-wider decision (`useProfileRedesignLayout`)
  * from the request's user agent, under `profileUaLayoutSeed`.
@@ -61,5 +59,5 @@ export function profileLayoutSeedProps({
 }): { initialMobile?: boolean } {
   if (!features?.profileUaLayoutSeed) return {};
   const userAgent = req.headers['user-agent'];
-  return { initialMobile: typeof userAgent === 'string' && PHONE_USER_AGENT.test(userAgent) };
+  return { initialMobile: typeof userAgent === 'string' && isPhoneUserAgent(userAgent) };
 }
