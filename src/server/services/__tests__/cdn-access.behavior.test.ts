@@ -4888,20 +4888,74 @@ describe('a block the owner could lift, on a banned account', () => {
     await scannerBlock(4);
     await sql`INSERT INTO "User" (id, "bannedAt") VALUES (${OWNER}, now())`;
     // Still queued: the sync will get to them.
-    expect(await countMissingAccessRows()).toEqual({ blocked: 0, ownerBanned: 0, owners: 0 });
+    expect(await countMissingAccessRows()).toEqual({
+      blocked: 0,
+      ownerBanned: 0,
+      noReason: 0,
+      owners: 0,
+    });
 
     await sql`DELETE FROM "JobQueue" WHERE type = 'CdnAccessSync'`;
     await sql`INSERT INTO "ImageCdnAccess" (url, state, "deniedAt") VALUES (${u(
       4
     )}, 'Denied', now())`;
-    expect(await countMissingAccessRows()).toEqual({ blocked: 1, ownerBanned: 1, owners: 1 });
+    expect(await countMissingAccessRows()).toEqual({
+      blocked: 1,
+      ownerBanned: 1,
+      noReason: 0,
+      owners: 1,
+    });
 
     expect(await cdnAccessReconcile.run({}).result).toMatchObject({
-      missing: { blocked: 1, ownerBanned: 1, owners: 1 },
+      missing: { blocked: 1, ownerBanned: 1, noReason: 0, owners: 1 },
     });
     expect(calls).toEqual([]);
-    expect(await countMissingAccessRows()).toEqual({ blocked: 1, ownerBanned: 1, owners: 1 });
+    expect(await countMissingAccessRows()).toEqual({
+      blocked: 1,
+      ownerBanned: 1,
+      noReason: 0,
+      owners: 1,
+    });
     expect(logsOf('info', 'cdn-access-missing-rows')).toHaveLength(1);
+  });
+
+  it('counts past the first batch of banned owners, and each owner once across the parts', async () => {
+    const FAR_OWNER = 900_000;
+    await awaitingVerification(1);
+    await image(2);
+    await scannerBlock(2);
+    await awaitingVerification(3, { userId: FAR_OWNER });
+    await image(4, { userId: OTHER_OWNER });
+    await sql`UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = NULL WHERE id = 4`;
+    await sql`INSERT INTO "User" (id, "bannedAt") VALUES (${OWNER}, now()), (${FAR_OWNER}, now())`;
+    await sql`INSERT INTO "User" (id, "bannedAt")
+              SELECT 800000 + n, now() FROM generate_series(1, 2500) n`;
+    await sql`DELETE FROM "JobQueue" WHERE type = 'CdnAccessSync'`;
+
+    expect(await countMissingAccessRows()).toEqual({
+      blocked: 1,
+      ownerBanned: 2,
+      noReason: 1,
+      owners: 3,
+    });
+  });
+
+  it('a part that fails reads as unknown, not zero', async () => {
+    const query = dbMock.dbRead.$queryRaw.getMockImplementation()!;
+    dbMock.dbRead.$queryRaw.mockImplementation(((
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      const text = [...strings, ...values.map((v) => (v as { sql?: string })?.sql ?? '')].join(' ');
+      return text.includes('"blockedFor" IS NULL')
+        ? Promise.reject(new Error('statement timeout'))
+        : query(strings as never, ...(values as never[]));
+    }) as never);
+    await image(1);
+    await scannerBlock(1);
+    await sql`DELETE FROM "JobQueue" WHERE type = 'CdnAccessSync'`;
+
+    expect(await countMissingAccessRows()).toMatchObject({ blocked: 1, noReason: null });
   });
 
   it('a failed count does not fail the daily job', async () => {
