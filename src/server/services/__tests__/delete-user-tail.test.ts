@@ -1,6 +1,8 @@
 import { PGlite } from '@electric-sql/pglite';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
@@ -275,5 +277,88 @@ describe('deleteUser -> live event hats', () => {
     expect(hatSync.owner.mock.invocationCallOrder[0]).toBeGreaterThan(
       dbMock.dbWrite.$transaction.mock.invocationCallOrder[0]
     );
+  });
+});
+
+describe("deleteUser — the account's feature page votes", () => {
+  const HUB = 'https://hub.test';
+  const SIGNER = 'http://signer.internal';
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  /** The auth hub and the data platform, the only hosts a deletion may reach here. */
+  const platform = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+  const [session, ...otherSteps] = ALL_STEPS;
+
+  beforeEach(() => {
+    vi.stubEnv('AUTH_JWT_ISSUER', HUB);
+    // `@civitai/auth` keeps the first issuer it reads; deleteUser imports the service on demand.
+    vi.resetModules();
+    vi.stubGlobal('fetch', platform);
+    installFakeCacheRedis();
+    envMock.set({
+      FEATURE_PAGES_SIGNER_URL: SIGNER,
+      FEATURE_PAGES_CLIENT_ID: 'client-id',
+      FEATURE_PAGES_CLIENT_SECRET: 'client-secret',
+    });
+    platform.mockImplementation(async (url) => {
+      if (url === `${HUB}/api/auth/oauth/token`)
+        return json({ access_token: 'token', expires_in: 900 });
+      if (url !== `${SIGNER}/internal/votes/erase`) throw new Error(`unexpected fetch ${url}`);
+      ran.push('votes');
+      return json({ ok: true, removed: 0, records: 0 });
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    envMock.reset();
+    vi.resetModules();
+  });
+
+  it('asks the platform to erase them, once the session is ended', async () => {
+    await deleteUser();
+    expect(ran).toEqual([session, 'votes', ...otherSteps]);
+    const [, init] = platform.mock.calls.find(([url]) => url.startsWith(SIGNER)) ?? [];
+    expect(JSON.parse(String(init?.body))).toEqual({ uid: USER_ID });
+  });
+
+  // The call has its own timeout, but minting its token does not count towards it.
+  it('a token that never comes holds the subscription cancels for 3 seconds at most', async () => {
+    // Loaded first, so only the deletion itself runs on the fake timers.
+    await import('~/server/services/feature-pages.service');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const minting = new Promise<void>((resolve) => {
+        platform.mockImplementation(() => {
+          setImmediate(resolve);
+          return new Promise(() => undefined);
+        });
+      });
+      const deletion = deleteUser();
+      await minting;
+      expect(ran).toEqual([session]);
+      await vi.advanceTimersByTimeAsync(3000);
+      vi.useRealTimers();
+      await expect(deletion).resolves.toBeDefined();
+      expect(ran).toEqual(ALL_STEPS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a platform that fails changes nothing else, and logs no user id', async () => {
+    platform.mockRejectedValue(new Error('down'));
+    await expect(deleteUser()).resolves.toBeDefined();
+    expect(ran).toEqual(ALL_STEPS);
+    const lines = loggingMock.logToAxiom.mock.calls.map(([line]: unknown[]) => line);
+    expect(lines).toContainEqual(expect.objectContaining({ message: 'signer call failed' }));
+    expect(lines).not.toContainEqual(expect.objectContaining({ name: 'erase-feature-page-votes' }));
+  });
+
+  it('asks nothing where Feature Pages is not configured', async () => {
+    envMock.reset();
+    await deleteUser();
+    expect(platform).not.toHaveBeenCalled();
+    expect(ran).toEqual(ALL_STEPS);
   });
 });
