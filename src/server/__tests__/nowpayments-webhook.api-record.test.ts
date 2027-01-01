@@ -86,6 +86,7 @@ const { notifyStuckCryptoDepositsJob } = await import('~/server/jobs/notify-stuc
 /** NowPayments' /estimate, at USD prices implied by real $20 deposits; it 404s on anything else. */
 const USD_PER_UNIT: Record<string, number> = {
   btc: 47_000,
+  doge: 0.0464,
   sol: 104.3,
   bnbbsc: 696,
   eth: 562,
@@ -941,6 +942,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
   it.each([
     ['arcusdc', 20, 19.7, ['arcusdc', 'arcusdc']],
     ['btcb', 0.0004, 18.5, ['btcb', 'btcb', 'btc']],
+    ['dogebsc', 400, 18.5, ['dogebsc', 'dogebsc', 'doge']],
     ['ethop', 0.035, 18.5, ['ethop', 'ethop', 'eth']],
   ])(
     'credits a %s deposit of %s settled at %s, valued from the list',
@@ -962,6 +964,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
   it.each([
     ['arcusdc', 20, 2000],
     ['btcb', 0.0004, 1800],
+    ['dogebsc', 400, 1800],
     ['ethop', 0.035, 1800],
   ])('still holds a %s deposit of %s that NowPayments settled at %s', async (...row) => {
     pays(...row);
@@ -973,6 +976,19 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
     expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
       expect.objectContaining({ reason: 'outcome_exceeds_paid' })
     );
+  });
+
+  it('keeps an already held deposit held through every sweep once its currency is listed', async () => {
+    seed({ paymentId: ROW, userId: 42, status: 'held', payCurrency: 'dogebsc' });
+    pays('dogebsc', 400, 18.5);
+
+    await deliver(ipn());
+    await retryFailedDeposits();
+    await watchOpenDeposits();
+    await reconcileDeposits({ paymentIds: [PAYMENT_ID] });
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
   });
 
   // /estimate 429s arcusdc when the reconcile job fires its lookups together.
@@ -990,6 +1006,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
     ['arcusdc', 429, 20, 19.7, ['arcusdc']],
     ['arcusdc', 403, 20, 19.7, ['arcusdc']],
     ['btcb', 429, 0.0004, 18.5, ['btcb', 'btc']],
+    ['dogebsc', 429, 400, 18.5, ['dogebsc', 'doge']],
     ['ethop', 429, 0.035, 18.5, ['ethop', 'eth']],
   ])(
     'credits a %s deposit from the list when /estimate refuses it with HTTP %s',
