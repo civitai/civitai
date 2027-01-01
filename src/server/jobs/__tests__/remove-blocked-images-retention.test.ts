@@ -586,6 +586,20 @@ describe('remove-blocked-images retention clock', () => {
     }
   });
 
+  it('marks only the deletes it leaves to cdn-access-sync as retention deletes', async () => {
+    withoutModActivity.push(1);
+    await runJob();
+
+    const calls = mockDeleteImages.mock.calls.map(([ids, options]) => ({
+      has1: (ids as number[]).includes(1),
+      retention: (options as { retention?: boolean }).retention,
+    }));
+    expect(calls).toEqual([
+      { has1: false, retention: undefined },
+      { has1: true, retention: true },
+    ]);
+  });
+
   it('keeps the queue row of an image a hold kept at delete time', async () => {
     mockDeleteImages.mockImplementationOnce(async (ids: number[]) =>
       ids.filter((id) => id !== 1).map((id) => ({ id }))

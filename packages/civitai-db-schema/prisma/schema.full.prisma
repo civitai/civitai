@@ -8577,8 +8577,8 @@ model ImageCdnHardDelete {
   @@index([url])
 }
 
-/// A CDN edge purge that failed after a retraction, kept so the cdn-access-sync job can send exactly
-/// those urls again. Written by `purgeRetractedEdge`, drained by `retryRetractedEdgePurges`.
+/// A queued CDN edge purge for a retraction, drained by the `cdn-access-sync` job
+/// (`retryRetractedEdgePurges`).
 model RetractedEdgePurgeRetry {
   id            Int      @id @default(autoincrement())
   imageKey      String

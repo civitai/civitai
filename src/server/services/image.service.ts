@@ -378,7 +378,7 @@ import {
   type RetractionGate,
   retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
-import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
+import { purgeRetractedBlobs } from '~/server/services/retracted-edge-purge';
 import {
   handleLogError,
   throwAuthorizationError,
@@ -655,7 +655,7 @@ export async function purgeResizeCache({
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
     }
-    // Read from a retraction's answer; purged after the slot is freed.
+    // Read from a retraction's answer; handed to `purgeRetractedBlobs` after the slot is freed.
     let blobUrls: string[] = [];
 
     // 🔴 A retraction waits for the answer. The service does not stop a retraction when the caller
@@ -757,7 +757,7 @@ export async function purgeResizeCache({
       : send();
     if (waitMs !== undefined) {
       const outcome = await invalidation;
-      await purgeRetractedEdge(url, blobUrls, 'image-delete');
+      await purgeRetractedBlobs(url, blobUrls, 'takedown');
       return outcome;
     }
   }
@@ -1152,6 +1152,9 @@ type ImageDeleteOptions = {
    *  `moderatorPurge`) and each url's CDN takedown is queued. Every other delete is by key alone.
    *  Defaults to whether the actor is a moderator. */
   moderatorDelete?: boolean;
+  /** With `moderatorDelete`: marks the queued CDN takedown as a retention delete, which yields to the
+   *  others. */
+  retention?: boolean;
   /** Recount and bust the posts the images were in. Off when those posts are going too. */
   updatePosts?: boolean;
   /** The stored files stay: a retry reuses their upload keys, or the rows only pointed at files
@@ -1274,6 +1277,7 @@ async function deleteListedImages(
     actor,
     onlyWhere,
     moderatorDelete = 'id' in actor && !!actor.isModerator,
+    retention = false,
     updatePosts = true,
     keepStoredFiles = false,
     queueKept,
@@ -1352,6 +1356,7 @@ async function deleteListedImages(
               },
           recountPosts: updatePosts,
           cdnTakedown: moderatorDelete,
+          retention,
         });
         if (onDeleted && outcome.deleted.length) await onDeleted(db, outcome.deleted);
         return outcome;
