@@ -582,33 +582,78 @@ export async function queueOwnerBanAccess(userId: number) {
   `;
 }
 
+/** Banned owners per statement of `countMissingAccessRows`. */
+const COUNT_OWNER_BATCH = 2000;
+
+/** `i` has neither an "ImageCdnAccess" row nor a queued sync. */
+const missingAccessSql = Prisma.sql`
+  NOT EXISTS (SELECT 1 FROM "ImageCdnAccess" a WHERE a.url = i.url)
+  AND NOT EXISTS (
+    SELECT 1 FROM "JobQueue" q
+    WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
+      AND q."entityType" = ${EntityType.Image}::"EntityType" AND q."entityId" = i.id
+  )`;
+
+/** One bounded statement on the replica: each owner's matching images. */
+async function countPerOwner(fromWhere: Prisma.Sql) {
+  const [, rows] = await dbRead.$transaction([
+    dbRead.$executeRaw`SET LOCAL statement_timeout = '60s'`,
+    dbRead.$queryRaw<{ userId: number; images: number }[]>`
+      SELECT i."userId", count(*)::int AS images ${fromWhere} GROUP BY i."userId"`,
+  ]);
+  return rows;
+}
+
 /**
  * Counts the blocked images that ask for a deny and have neither an "ImageCdnAccess" row nor a queued
  * sync. Changes nothing. A deny set on the image server directly has no row here, so it counts too.
+ * Counted in parts, because one statement over every blocked image outlasts its time limit.
  */
 export async function countMissingAccessRows() {
-  const [, [row]] = await dbRead.$transaction([
-    dbRead.$executeRaw`SET LOCAL statement_timeout = '60s'`,
-    dbRead.$queryRaw<{ blocked: number; ownerBanned: number; owners: number }[]>`
-    SELECT
-      count(*) FILTER (WHERE NOT m.exempt)::int AS "blocked",
-      count(*) FILTER (WHERE m.exempt)::int AS "ownerBanned",
-      count(DISTINCT m."userId")::int AS "owners"
-    FROM (
-      SELECT i."userId", COALESCE(${ownerExemptBlockSql}, false) AS exempt
-      FROM "Image" i
-      WHERE i.ingestion = 'Blocked'::"ImageIngestionStatus"
-        AND (${ownerExemptBlockSql} IS NOT TRUE OR ${ownerBannedSql})
-        AND NOT EXISTS (SELECT 1 FROM "ImageCdnAccess" a WHERE a.url = i.url)
-        AND NOT EXISTS (
-          SELECT 1 FROM "JobQueue" q
-          WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
-            AND q."entityType" = ${EntityType.Image}::"EntityType" AND q."entityId" = i.id
-        )
-    ) m
-  `,
-  ]);
-  return row;
+  // The literal lets the planner use "Image_blocked_idx", which leaves out a missing block reason.
+  const hard = await countPerOwner(Prisma.sql`
+    FROM "Image" i
+    WHERE i.ingestion = 'Blocked'::"ImageIngestionStatus" AND i."blockedFor" <> 'AiNotVerified'
+      AND ${ownerExemptBlockSql} IS NOT TRUE AND ${missingAccessSql}`);
+
+  const exempt: typeof hard = [];
+  // By a list of owners, not a range of user ids: for a range the planner reads every blocked image.
+  for (let after = 0; ; ) {
+    const owners = await dbRead.$queryRaw<{ id: number }[]>`
+      SELECT id FROM "User" WHERE "bannedAt" IS NOT NULL AND id > ${after}
+      ORDER BY id LIMIT ${COUNT_OWNER_BATCH}`;
+    if (!owners.length) break;
+    after = owners[owners.length - 1].id;
+    exempt.push(
+      ...(await countPerOwner(Prisma.sql`
+        FROM "Image" i
+        WHERE i."userId" = ANY(${owners.map((owner) => owner.id)}::int[])
+          AND i.ingestion = 'Blocked'::"ImageIngestionStatus"
+          AND ${ownerExemptBlockSql} AND ${missingAccessSql}`))
+    );
+  }
+
+  // No index serves this part and it can outlast its limit: null then, never a zero.
+  const noReason = await countPerOwner(Prisma.sql`
+    FROM "Image" i
+    WHERE i.ingestion = 'Blocked'::"ImageIngestionStatus" AND i."blockedFor" IS NULL
+      AND ${missingAccessSql}`).catch((error: unknown) => {
+    logToAxiom({
+      type: 'warning',
+      name: 'cdn-access-missing-rows-no-reason-failed',
+      message: 'the count of images blocked without a reason failed',
+      error: safeError(error),
+    });
+    return null;
+  });
+
+  const images = (rows: typeof hard) => rows.reduce((sum, row) => sum + row.images, 0);
+  return {
+    blocked: images(hard),
+    ownerBanned: images(exempt),
+    noReason: noReason && images(noReason),
+    owners: new Set([...hard, ...exempt, ...(noReason ?? [])].map((row) => row.userId)).size,
+  };
 }
 
 /**
