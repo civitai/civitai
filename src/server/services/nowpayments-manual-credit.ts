@@ -114,12 +114,26 @@ function readHandPaidFor(details: { entityId?: number } | null | undefined) {
   return typeof id === 'number' && Number.isSafeInteger(id) ? id : 'unreadable';
 }
 
+/** A time limit for a scan, and a count of what it read. */
+export type ScanBudget = {
+  /** Epoch ms after which no new page is read, and the scan throws. */
+  deadline: number;
+  pages: number;
+  /** Pages read for the longest pair; pairs are read together, so it sets the scan's duration. */
+  longestPair: number;
+};
+
 /**
  * Every credit of a scanned type into the user's accounts since `start`. A pair with more than
  * MODERATOR_SCAN_MAX_PAGES throws, unless `overflowed` is given: then it keeps the newest
  * SCAN_MAX_PAGES and is named there.
  */
-async function getCreditsSince(userId: number, start: Date, overflowed?: string[]) {
+async function getCreditsSince(
+  userId: number,
+  start: Date,
+  overflowed?: string[],
+  budget?: ScanBudget
+) {
   const maxPages = overflowed ? SCAN_MAX_PAGES : MODERATOR_SCAN_MAX_PAGES;
   const pairs = SCANS.flatMap(([accountType, types]) =>
     types.map((type) => ({ accountType, type }))
@@ -136,6 +150,11 @@ async function getCreditsSince(userId: number, start: Date, overflowed?: string[
             throw new Error(`Too many ${TransactionType[type]} transactions to scan`);
           overflowed.push(`${accountType} ${TransactionType[type]}`);
           break;
+        }
+        if (budget) {
+          if (Date.now() >= budget.deadline) throw new Error('the scan ran out of time');
+          budget.pages++;
+          budget.longestPair = Math.max(budget.longestPair, page + 1);
         }
         const data = await buzzService.getAccountTransactions(userId, {
           accountType,
@@ -172,9 +191,10 @@ async function getCreditsSince(userId: number, start: Date, overflowed?: string[
 export async function findManualCredits(
   userId: number,
   ctx: { paymentId: number; payinHash: string | null; expectedBuzz: number; since: Date },
-  overflowed?: string[]
+  overflowed?: string[],
+  budget?: ScanBudget
 ) {
-  const credits = await getCreditsSince(userId, ctx.since, overflowed);
+  const credits = await getCreditsSince(userId, ctx.since, overflowed, budget);
   const senderIds = [...new Set(credits.map((c) => c.fromAccountId).filter((id) => id !== 0))];
   const moderators = senderIds.length
     ? await dbRead.user.findMany({

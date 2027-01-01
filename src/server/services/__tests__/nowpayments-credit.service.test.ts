@@ -64,6 +64,8 @@ const { ledger, lookupPayment, getPriceEstimate, grantBuzzPurchase, trackModActi
         down: false,
         flood: null as { accountType: string; type: string; pages: number } | null,
         reads: 0,
+        // How long each page of the flooded type takes, on the test's clock.
+        pageMs: 0,
       },
     };
   });
@@ -97,7 +99,10 @@ vi.mock('~/server/services/buzz.service', async (importOriginal) => ({
       if (scan.down) throw new Error('Buzz service unavailable');
       const type = TransactionType[query.type];
       const flooded = scan.flood?.accountType === accountType && scan.flood.type === type;
-      if (flooded) scan.reads++;
+      if (flooded) {
+        scan.reads++;
+        if (scan.pageMs) vi.setSystemTime(Date.now() + scan.pageMs);
+      }
       const start = micros(query.start.toISOString());
       const cursor = query.cursor && micros(query.cursor.toISOString());
       const rows = [
@@ -241,6 +246,7 @@ beforeEach(() => {
   ledger.length = 0;
   scan.flood = null;
   scan.reads = 0;
+  scan.pageMs = 0;
   lock.held = false;
   vi.clearAllMocks();
   dbMock.dbRead.user.findUnique.mockResolvedValue({ id: USER_ID, username: 'depositor' });
@@ -561,6 +567,20 @@ describe('creditDeposit', () => {
 
       expect(result.matches.map((m) => m.amount)).toEqual([20_000, 21_000]);
       expect(result).toMatchObject({ credited: false, reason: CITED });
+    });
+
+    it('refuses, saying so, when the scan runs out of time', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      scan.pageMs = 3_000;
+      try {
+        const result = await credit();
+
+        expect(result).toMatchObject({ credited: false, decision: 'refused' });
+        expect(result.reason).toMatch(/ran out of time/);
+        expect(deposits()).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('refuses when the account has more than the scan can finish reading', async () => {
