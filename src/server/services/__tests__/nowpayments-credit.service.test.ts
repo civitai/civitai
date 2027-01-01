@@ -59,8 +59,14 @@ const { ledger, lookupPayment, getPriceEstimate, grantBuzzPurchase, trackModActi
       ),
       trackModActivity: vi.fn(async () => undefined),
       lock: { held: false },
-      // floodPages: pages of automated bank Refunds into the blue account, as heavy generators get.
-      scan: { down: false, floodPages: 0, reads: 0 },
+      // flood: pages of automated bank rows of one type, a row a second, as active accounts get.
+      scan: {
+        down: false,
+        flood: null as { accountType: string; type: string; pages: number } | null,
+        reads: 0,
+        // How long each page of the flooded type takes, on the test's clock.
+        pageMs: 0,
+      },
     };
   });
 
@@ -78,44 +84,42 @@ vi.mock('~/server/services/buzz.service', async (importOriginal) => ({
     ledger.find((r) => r.externalTransactionId === id) ?? null,
   getMultipliersForUser: async () => ({ purchasesMultiplier: 1 }),
   buzzService: {
+    // Pages as the Buzz service does: newest first, `start` and `cursor` inclusive, and the returned
+    // cursor is the date of the first row left out. Its dates are finer than a millisecond.
     getAccountTransactions: async (
       accountId: number,
-      { accountType, query }: { accountType: string; query: { type: TransactionType } }
+      {
+        accountType,
+        query,
+      }: {
+        accountType: string;
+        query: { type: TransactionType; start: Date; cursor?: Date; limit: number };
+      }
     ) => {
       if (scan.down) throw new Error('Buzz service unavailable');
-      if (accountType === 'blue' && query.type === TransactionType.Refund && scan.floodPages) {
-        // The cursor carries the page number; the fake ends on its own after floodPages.
-        const page = query.cursor ? query.cursor.getTime() : 0;
+      const type = TransactionType[query.type];
+      const flooded = scan.flood?.accountType === accountType && scan.flood.type === type;
+      if (flooded) {
         scan.reads++;
-        const refunds = Array.from({ length: 200 }, () => ({
-          type: 'Refund',
-          fromAccountId: 0,
-          fromAccountType: 'User',
-          toAccountId: accountId,
-          toAccountType: 'Generation',
-          amount: 25,
-          description: 'Generation refund',
-          date: '2026-10-24T12:00:00.000Z',
-        }));
-        const hand =
-          page === 0
-            ? ledger.filter((r) => r.type === 'Refund' && r.toAccountType === 'Generation')
-            : [];
-        return {
-          cursor: page + 1 < scan.floodPages ? new Date(page + 1) : null,
-          transactions: [...hand.map((r) => ({ ...r, fromAccountType: 'User' })), ...refunds],
-        };
+        if (scan.pageMs) vi.setSystemTime(Date.now() + scan.pageMs);
       }
+      const start = micros(query.start.toISOString());
+      const cursor = query.cursor && micros(query.cursor.toISOString());
+      const rows = [
+        ...ledger.filter(
+          (r) =>
+            r.toAccountId === accountId &&
+            r.type === type &&
+            r.toAccountType === { yellow: 'User', blue: 'Generation' }[accountType]
+        ),
+        ...(flooded ? floodRows() : []),
+      ]
+        .map((r) => ({ ...r, fromAccountType: 'User', at: micros(r.date) }))
+        .filter((r) => r.at >= start && (!cursor || r.at <= cursor))
+        .sort((x, y) => (x.at < y.at ? 1 : x.at > y.at ? -1 : 0));
       return {
-        cursor: null,
-        transactions: ledger
-          .filter(
-            (r) =>
-              r.toAccountId === accountId &&
-              r.type === TransactionType[query.type] &&
-              r.toAccountType === { yellow: 'User', blue: 'Generation' }[accountType]
-          )
-          .map((r) => ({ ...r, fromAccountType: 'User' })),
+        cursor: rows[query.limit]?.date ?? null,
+        transactions: rows.slice(0, query.limit),
       };
     },
   },
@@ -153,6 +157,7 @@ const { LATE_DEPOSITS_KEY } = await import('~/server/services/nowpayments-late-d
 const PAYMENT_ID = 5012345678;
 const USER_ID = 42;
 const MOD_ID = 7;
+const CITED = 'A credit to this user cites this payment';
 const PAYIN_HASH = '0xbf7255aa11223344556677889900aabbccddeeff00112233445566778899aabb';
 
 function livePayment(overrides: Record<string, unknown> = {}) {
@@ -190,6 +195,7 @@ function grant({
   from = 0,
   key,
   toAccountType = 'User',
+  date = '2026-10-24T10:00:00.000Z',
 }: {
   type: string;
   description: string;
@@ -197,6 +203,7 @@ function grant({
   from?: number;
   key?: string;
   toAccountType?: string;
+  date?: string;
 }) {
   ledger.push({
     externalTransactionId: key,
@@ -206,8 +213,31 @@ function grant({
     toAccountType,
     amount,
     description,
-    date: '2026-10-24T10:00:00.000Z',
+    date,
   });
+}
+
+/** An ISO date with its fraction padded to microseconds, so dates of any precision compare as text. */
+function micros(date: string) {
+  const [seconds, fraction = ''] = date.replace('Z', '').split('.');
+  return `${seconds}.${fraction.padEnd(6, '0')}`;
+}
+
+const SCAN_PAGE = 200;
+const FLOOD_NEWEST = Date.parse('2026-10-24T10:30:00Z');
+/** The date `seconds` before the newest flood row; flood rows sit on whole seconds. */
+const floodDate = (seconds: number) => new Date(FLOOD_NEWEST - seconds * 1000).toISOString();
+function floodRows(): LedgerRow[] {
+  const { accountType, type, pages } = scan.flood!;
+  return Array.from({ length: pages * SCAN_PAGE }, (_, i) => ({
+    type,
+    fromAccountId: 0,
+    toAccountId: USER_ID,
+    toAccountType: accountType === 'blue' ? 'Generation' : 'User',
+    amount: 25,
+    description: 'Automated',
+    date: floodDate(i),
+  }));
 }
 
 const deposits = () => ledger.filter((r) => r.externalTransactionId?.startsWith('np-deposit-'));
@@ -216,7 +246,9 @@ const credit = (acknowledge?: string[]) =>
 
 beforeEach(() => {
   ledger.length = 0;
-  scan.floodPages = 0;
+  scan.flood = null;
+  scan.reads = 0;
+  scan.pageMs = 0;
   lock.held = false;
   vi.clearAllMocks();
   dbMock.dbRead.user.findUnique.mockResolvedValue({ id: USER_ID, username: 'depositor' });
@@ -495,6 +527,88 @@ describe('creditDeposit', () => {
     expect(grantBuzzPurchase).not.toHaveBeenCalled();
   });
 
+  it('refuses on a hand credit naming the payin hash made hours before the payment record', async () => {
+    grant({
+      type: 'Tip',
+      description: 'Manual credit for tx 0xbf7255aa',
+      amount: 20_000,
+      date: '2026-10-24T02:00:00.000Z',
+    });
+
+    expect(await credit()).toMatchObject({ credited: false, reason: CITED });
+    expect(deposits()).toEqual([]);
+  });
+
+  describe('for an account with thousands of rewards since the payment', () => {
+    beforeEach(() => {
+      scan.flood = { accountType: 'yellow', type: 'Reward', pages: 30 };
+    });
+
+    it('credits a deposit nothing on the ledger already covers', async () => {
+      expect(await credit()).toMatchObject({ credited: true, decision: 'credit', matches: [] });
+      expect(deposits()).toHaveLength(1);
+    });
+
+    it('refuses on a hand credit from before the money arrived, thousands of rewards back', async () => {
+      // The payment was created at 08:00 and last changed at 09:00.
+      grant({
+        type: 'Reward',
+        description: `Manual credit for ${PAYMENT_ID}`,
+        amount: 20_000,
+        date: '2026-10-24T08:55:00.500Z',
+      });
+
+      expect(await credit()).toMatchObject({ credited: false, reason: CITED });
+      expect(deposits()).toEqual([]);
+    });
+
+    it('finds hand credits on both sides of a page edge, each once', async () => {
+      scan.flood = { accountType: 'yellow', type: 'Reward', pages: 2 };
+      // After 199 flood rows: the last row of the first page and the first of the next, both within
+      // one millisecond.
+      const edge = floodDate(198.5).replace('Z', '');
+      for (const [fraction, amount] of [
+        ['900', 20_000],
+        ['123', 21_000],
+      ] as const)
+        grant({
+          type: 'Reward',
+          description: `Manual credit for ${PAYMENT_ID}`,
+          amount,
+          date: `${edge}${fraction}Z`,
+        });
+
+      const result = await credit();
+
+      expect(result.matches.map((m) => m.amount)).toEqual([20_000, 21_000]);
+      expect(result).toMatchObject({ credited: false, reason: CITED });
+    });
+
+    it('refuses, saying so, when the scan runs out of time', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      scan.pageMs = 3_000;
+      try {
+        const result = await credit();
+
+        expect(result).toMatchObject({ credited: false, decision: 'refused' });
+        expect(result.reason).toMatch(/ran out of time/);
+        expect(deposits()).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('refuses when the account has more than the scan can finish reading', async () => {
+      scan.flood = { accountType: 'yellow', type: 'Reward', pages: 101 };
+
+      const result = await credit();
+
+      expect(result).toMatchObject({ credited: false, decision: 'refused' });
+      expect(result.reason).toMatch(/Could not check/);
+      expect(deposits()).toEqual([]);
+    });
+  });
+
   it('turns away a second credit while one is running', async () => {
     lock.held = true;
 
@@ -612,6 +726,20 @@ describe('automatic deposit credit (webhook, reconcile, sweep, reprocess)', () =
     expect(row?.status).toBe('held');
   });
 
+  it('holds a deposit a staff Tip paid hours before the payment record', async () => {
+    grant({
+      type: 'Tip',
+      description: 'Manual credit for tx 0xbf7255aa',
+      amount: 20_000,
+      date: '2026-10-24T02:00:00.000Z',
+    });
+
+    await ipn();
+
+    expect(deposits()).toEqual([]);
+    expect(row?.status).toBe('held');
+  });
+
   it('keeps a held deposit uncredited when NowPayments redelivers it', async () => {
     supportTip(`Crypto deposit ${PAYMENT_ID} not received`);
     await ipn();
@@ -665,8 +793,7 @@ describe('automatic deposit credit (webhook, reconcile, sweep, reprocess)', () =
 
   describe('for an account with more refunds since the payment than one scan reads', () => {
     beforeEach(() => {
-      scan.floodPages = 50;
-      scan.reads = 0;
+      scan.flood = { accountType: 'blue', type: 'Refund', pages: 50 };
     });
 
     it('credits the deposit and flags the incomplete scan', async () => {
@@ -695,13 +822,6 @@ describe('automatic deposit credit (webhook, reconcile, sweep, reprocess)', () =
 
       expect(deposits()).toEqual([]);
       expect(row?.status).toBe('held');
-    });
-
-    it('is still refused by the moderator credit tool', async () => {
-      const result = await credit();
-
-      expect(result).toMatchObject({ credited: false, decision: 'refused' });
-      expect(deposits()).toEqual([]);
     });
   });
 

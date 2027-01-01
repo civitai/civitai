@@ -18,7 +18,9 @@ import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { throwConflictError } from '~/server/utils/errorHandling';
 import {
   findManualCredits,
+  handGrantScanStart,
   type ManualCreditMatch,
+  type ScanBudget,
 } from '~/server/services/nowpayments-manual-credit';
 
 export {
@@ -29,6 +31,9 @@ export {
 
 // Paid on NowPayments' side but not yet settled to us: nothing to credit until it finishes.
 const WAITING_STATUSES = new Set(['waiting', 'confirming', 'confirmed', 'sending']);
+
+/** Ends the scan while the moderator's request is still open, so a refusal reaches them. */
+const ASSESS_BUDGET_MS = 60_000;
 
 export type DepositCreditAssessment = {
   paymentId: number;
@@ -61,6 +66,11 @@ export async function assessDepositCredit(
     outcome: null,
     buzz: null,
     matches: [],
+  };
+  const budget: ScanBudget = {
+    deadline: Date.now() + ASSESS_BUDGET_MS,
+    pages: 0,
+    longestPair: 0,
   };
   const refuse = (reason: string) => ({
     assessment: { ...assessment, decision: 'refused' as const, reason },
@@ -148,15 +158,31 @@ export async function assessDepositCredit(
         : `NowPayments' outcome is far above the ${outcomeCheck.paidUsd.toFixed(2)} USD paid`
     );
 
+  const scanStart = Date.now();
   try {
-    assessment.matches = await findManualCredits(userId, {
-      paymentId,
-      payinHash,
-      expectedBuzz: base,
-      since: payment.created_at,
-    });
+    assessment.matches = await findManualCredits(
+      userId,
+      {
+        paymentId,
+        payinHash,
+        expectedBuzz: base,
+        since: handGrantScanStart(payment.created_at),
+      },
+      undefined,
+      budget
+    );
   } catch (e) {
     return refuse(`Could not check this user's credits since the payment: ${(e as Error).message}`);
+  } finally {
+    await audit({
+      action: 'scan',
+      paymentId,
+      payload: {
+        pages: budget.pages,
+        longestPair: budget.longestPair,
+        durationMs: Date.now() - scanStart,
+      },
+    });
   }
   if (assessment.matches.some((m) => m.strength === 'hard'))
     return refuse('A credit to this user cites this payment');
