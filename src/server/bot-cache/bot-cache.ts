@@ -146,6 +146,11 @@ function crawlerSource(
   return verdict;
 }
 
+/** Whether a `crawlerSource` answer is a crawler, rather than the edge header's refusal. */
+function isCrawler(source: ReturnType<typeof crawlerSource>): source is BotCacheSource {
+  return source === 'verified' || source === 'self_declared';
+}
+
 /**
  * The first reason `req` must not get a cacheable render, or `null` when it may. `pathname`
  * is the page pattern Next rendered (`ctx.pathname`). `degraded`: the settings bootstrap failed, so
@@ -169,7 +174,7 @@ export function botCacheRefusal(
   if (isRegionBlocked(region) || isRegionRestricted(region)) return 'region';
 
   const source = crawlerSource(req);
-  if (source !== 'verified' && source !== 'self_declared') return source;
+  if (!isCrawler(source)) return source;
   // A self-declared crawler is a spoofable UA, so its query is held to what the page reads, in
   // bounded values. A verified crawler's query is keyed as it comes.
   if (source === 'self_declared') {
@@ -224,7 +229,7 @@ export function resolveBotCacheRender(
  */
 function botCacheCrawlerSource(req: BotCacheRequest): BotCacheSource | null {
   const source = crawlerSource(req);
-  return source === 'verified' || source === 'self_declared' ? source : null;
+  return isCrawler(source) ? source : null;
 }
 
 /** The labels of a counted refusal: `route` is the page's bot-cache route name, or `other`. */
