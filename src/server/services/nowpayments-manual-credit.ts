@@ -17,8 +17,10 @@ const SCANS: [BuzzAccountType, TransactionType[]][] = [
   ['cashSettled', HAND_GRANT_TYPES],
 ];
 const SCAN_PAGE_SIZE = 200;
-// A scan that cannot finish refuses: an unread page could hold the grant.
 const SCAN_MAX_PAGES = 20;
+// A moderator's scan reads deeper, because one that cannot finish refuses: an unread page could hold
+// the grant.
+const MODERATOR_SCAN_MAX_PAGES = 100;
 
 export type ManualCredit = {
   /** What `acknowledge` names: the ledger key, or date|sender|amount when the row has none. */
@@ -112,25 +114,47 @@ function readHandPaidFor(details: { entityId?: number } | null | undefined) {
   return typeof id === 'number' && Number.isSafeInteger(id) ? id : 'unreadable';
 }
 
+/** A time limit for a scan, and a count of what it read. */
+export type ScanBudget = {
+  /** Epoch ms after which no new page is read, and the scan throws. */
+  deadline: number;
+  pages: number;
+  /** Pages read for the longest pair; pairs are read together, so it sets the scan's duration. */
+  longestPair: number;
+};
+
 /**
- * Every credit of a scanned type into the user's accounts since `start`. A pair with more than the
- * page cap throws, unless `overflowed` is given: then it keeps the newest pages and is named there.
+ * Every credit of a scanned type into the user's accounts since `start`. A pair with more than
+ * MODERATOR_SCAN_MAX_PAGES throws, unless `overflowed` is given: then it keeps the newest
+ * SCAN_MAX_PAGES and is named there.
  */
-async function getCreditsSince(userId: number, start: Date, overflowed?: string[]) {
+async function getCreditsSince(
+  userId: number,
+  start: Date,
+  overflowed?: string[],
+  budget?: ScanBudget
+) {
+  const maxPages = overflowed ? SCAN_MAX_PAGES : MODERATOR_SCAN_MAX_PAGES;
   const pairs = SCANS.flatMap(([accountType, types]) =>
     types.map((type) => ({ accountType, type }))
   );
   // Read the pairs together: the deposit webhook waits on this scan.
   const perPair = await Promise.all(
     pairs.map(async ({ accountType, type }) => {
-      const credits: ManualCredit[] = [];
+      // Keyed by content, because consecutive pages overlap.
+      const credits = new Map<string, ManualCredit>();
       let cursor: Date | undefined;
       for (let page = 0; ; page++) {
-        if (page === SCAN_MAX_PAGES) {
+        if (page === maxPages) {
           if (!overflowed)
             throw new Error(`Too many ${TransactionType[type]} transactions to scan`);
           overflowed.push(`${accountType} ${TransactionType[type]}`);
           break;
+        }
+        if (budget) {
+          if (Date.now() >= budget.deadline) throw new Error('the scan ran out of time');
+          budget.pages++;
+          budget.longestPair = Math.max(budget.longestPair, page + 1);
         }
         const data = await buzzService.getAccountTransactions(userId, {
           accountType,
@@ -140,7 +164,7 @@ async function getCreditsSince(userId: number, start: Date, overflowed?: string[
         for (const t of parsed.transactions) {
           if (t.toAccountId !== userId || t.fromAccountId === userId) continue;
           const externalTransactionId = t.externalTransactionId ?? null;
-          credits.push({
+          const credit: ManualCredit = {
             ref: externalTransactionId ?? `${t.date.toISOString()}|${t.fromAccountId}|${t.amount}`,
             date: t.date.toISOString(),
             type: TransactionType[t.type],
@@ -150,12 +174,15 @@ async function getCreditsSince(userId: number, start: Date, overflowed?: string[
             description: t.description ?? null,
             externalTransactionId,
             handPaidFor: readHandPaidFor(t.details),
-          });
+          };
+          credits.set(JSON.stringify(credit), credit);
         }
         if (!parsed.cursor || parsed.transactions.length === 0) break;
-        cursor = parsed.cursor;
+        // The cursor is the date of the next unread row, cut to the millisecond; rounding it up keeps
+        // that row in the next page.
+        cursor = new Date(parsed.cursor.getTime() + 1);
       }
-      return credits;
+      return [...credits.values()];
     })
   );
   return perPair.flat();
@@ -164,9 +191,10 @@ async function getCreditsSince(userId: number, start: Date, overflowed?: string[
 export async function findManualCredits(
   userId: number,
   ctx: { paymentId: number; payinHash: string | null; expectedBuzz: number; since: Date },
-  overflowed?: string[]
+  overflowed?: string[],
+  budget?: ScanBudget
 ) {
-  const credits = await getCreditsSince(userId, ctx.since, overflowed);
+  const credits = await getCreditsSince(userId, ctx.since, overflowed, budget);
   const senderIds = [...new Set(credits.map((c) => c.fromAccountId).filter((id) => id !== 0))];
   const moderators = senderIds.length
     ? await dbRead.user.findMany({
@@ -189,6 +217,10 @@ export async function findManualCredits(
   return matches;
 }
 
+/** Where a scan for hand grants starts: the day of margin covers clock skew. */
+export const handGrantScanStart = (paymentCreatedAt: Date) =>
+  dayjs.utc(paymentCreatedAt).subtract(1, 'day').toDate();
+
 const SCAN_FALLBACK_DAYS = 7;
 
 /**
@@ -204,11 +236,9 @@ export async function findHandGrantsForDeposit(
     paymentCreatedAt: Date | null | undefined;
   }
 ) {
-  // Support grants only after the user reports the payment; the day of margin covers clock skew.
-  const since = dayjs
-    .utc(ctx.paymentCreatedAt ?? dayjs.utc().subtract(SCAN_FALLBACK_DAYS, 'day'))
-    .subtract(1, 'day')
-    .toDate();
+  const since = handGrantScanStart(
+    ctx.paymentCreatedAt ?? dayjs.utc().subtract(SCAN_FALLBACK_DAYS, 'day').toDate()
+  );
   // Failing closed would strand every deposit of an account with that many refunds a day.
   const overflowed: string[] = [];
   const matches = await findManualCredits(userId, { ...ctx, since }, overflowed);

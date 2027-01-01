@@ -12,12 +12,14 @@ import {
   jsonRoundTrip,
   PAGE_DATA_CACHE_CONTROL,
   shellPageDataBody,
+  shellViewerBlurLevels,
 } from '~/server/page-data/shell-page-data-body';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { withTrpcModeratorView } from '~/server/auth/full-user-credential';
 import { getRequestCredential } from '~/server/auth/request-credential';
 import {
   bootstrapSession,
+  readBootstrapContentSettings,
   resolveSettingsBootstrapSeeds,
   settingsBootstrapRequest,
 } from '~/server/services/settings-bootstrap.service';
@@ -103,10 +105,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // exact request a server render's bootstrap reads, so the host-derived ones are the page's.
     // Discarded on a 404 or 409.
     let bootstrapFailed = false;
+    const contentSettings = readBootstrapContentSettings(session?.user?.id);
     const bootstrapSeeds = resolveSettingsBootstrapSeeds(
       settingsBootstrapRequest(req),
       session,
-      sessionContext
+      sessionContext,
+      { contentSettings }
     );
     bootstrapSeeds.catch(() => {
       bootstrapFailed = true;
@@ -116,16 +120,26 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if ('notFound' in result) return send(404, { error: 'Not found' });
     if ('redirect' in result) return send(409, { error: 'Not the canonical URL' });
 
-    const mainImage =
-      'mainImage' in result && result.mainImage
+    const pageMainImage = 'mainImage' in result ? result.mainImage : undefined;
+    const mainImageFor = (blurLevels: number | undefined) =>
+      pageMainImage
         ? modelDetailMainImageFor({
-            mainImage: result.mainImage,
+            mainImage: pageMainImage,
             viewer: session?.user,
             canViewNsfw: !!flags.canViewNsfw,
             hiDpi: flags.hiDpiPreviews,
             modRetractedMedia: flags.modRetractedMedia,
+            blurLevels,
           })
         : ({ outcome: 'read_failed' } as const);
+    // Only an NSFW first slide waits on the viewer's settings; every other answer flushes once the
+    // page data is in.
+    let mainImage = mainImageFor(undefined);
+    if (mainImage.outcome === 'nsfw') {
+      mainImage = mainImageFor(
+        shellViewerBlurLevels({ req, session, settings: await contentSettings })
+      );
+    }
     // A failure already known is still a 500: nothing is flushed yet.
     if (bootstrapFailed) await bootstrapSeeds;
 

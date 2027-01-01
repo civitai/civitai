@@ -13,7 +13,7 @@ import {
   resolvePageBrowsingLevel,
 } from '~/components/BrowsingLevel/resolve-browsing-level';
 import { sessionBrowsingPreference } from '~/components/CivitaiWrapped/session-browsing-preference';
-import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { viewerUserBrowsingLevel } from '~/components/BrowsingLevel/blur-levels';
 
 type SeedFlags = { modelsLanding?: boolean; modelsLandingSeed?: boolean } | null | undefined;
 
@@ -93,7 +93,7 @@ export function seedLandingBrowsingLevel({
     forced: intersectBrowsingCaps(
       domainForcedBrowsingLevel({ canViewNsfw, loggedIn: !!preference.user })
     ),
-    user: showNsfw ? browsingLevel : publicBrowsingLevelsFlag,
+    user: viewerUserBrowsingLevel({ showNsfw, browsingLevel }),
   });
   return level ? level : BROWSING_LEVEL_FALLBACK;
 }

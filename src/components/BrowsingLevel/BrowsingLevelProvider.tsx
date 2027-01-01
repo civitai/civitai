@@ -11,11 +11,14 @@ import {
   resolveViewerBrowsingLevel,
 } from '~/components/BrowsingLevel/resolve-browsing-level';
 import {
+  imageGuardBlurLevels,
+  viewerUserBrowsingLevel,
+} from '~/components/BrowsingLevel/blur-levels';
+import {
   nsfwBrowsingLevelsFlag,
   publicBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { Flags } from '~/shared/utils/flags';
 
 type BrowsingModeProviderState = {
   forcedBrowsingLevel?: number;
@@ -61,9 +64,7 @@ export function BrowsingLevelProvider({
   const ctx = useBrowsingLevelContext();
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
-  const userBrowsingLevel = useBrowsingSettings((state) =>
-    state.showNsfw ? state.browsingLevel : publicBrowsingLevelsFlag
-  );
+  const userBrowsingLevel = useBrowsingSettings(viewerUserBrowsingLevel);
   const blurNsfw = useBrowsingSettings((x) => x.blurNsfw);
   const [childBrowsingLevelOverride, setBrowsingLevelOverride] = useState<number | undefined>();
   // 🔴 State holds ONLY what `setForcedBrowsingLevel` put there. Seeding it from
@@ -96,9 +97,7 @@ export function BrowsingLevelProvider({
         browsingLevelOverride:
           childBrowsingLevelOverride ?? parentBrowsingLevelOverride ?? ctx.browsingLevelOverride,
         childBrowsingLevelOverride: childBrowsingLevelOverride ?? ctx.childBrowsingLevelOverride,
-        blurLevels: blurNsfw
-          ? nsfwBrowsingLevelsFlag
-          : Flags.diff(nsfwBrowsingLevelsFlag, userBrowsingLevel),
+        blurLevels: imageGuardBlurLevels({ blurNsfw, userBrowsingLevel }),
         setBrowsingLevelOverride,
         setForcedBrowsingLevel,
       }}

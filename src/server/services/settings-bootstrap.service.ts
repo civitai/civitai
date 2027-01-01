@@ -132,13 +132,26 @@ export function bootstrapSession(session: Awaited<ReturnType<typeof getServerAut
 }
 
 /**
+ * The bootstrap's `settings` member: the viewer's content settings (`user.getSettings`' shape), or
+ * `undefined` when the read failed or passed its deadline. Never rejects. Exported so a caller that
+ * needs the settings before the whole bootstrap can start this read itself and hand it to
+ * `resolveSettingsBootstrapSeeds` (`contentSettings`), which then reads nothing more for it.
+ */
+export function readBootstrapContentSettings(userId: number | undefined) {
+  return settle(getUserContentSettings(userId ?? -1), undefined, 'getUserContentSettings');
+}
+
+/**
  * Everything in the bootstrap after the session lookup, for an already-resolved session. Split out
  * so a caller can decide on the session (e.g. a feature flag) before paying for the seeds.
+ * `contentSettings`: the `settings` member already started by the caller
+ * (`readBootstrapContentSettings`, for the same session's user), used as is.
  */
 export async function resolveSettingsBootstrapSeeds(
   req: AuthArgs['req'],
   session: Awaited<ReturnType<typeof getServerAuthSession>>,
-  credential: SessionCredential | null
+  credential: SessionCredential | null,
+  { contentSettings }: { contentSettings?: ReturnType<typeof readBootstrapContentSettings> } = {}
 ) {
   // Concurrent, to keep this hot per-bootstrap read off the critical path.
   // EVERY member swallows its own errors: a single rejection fails the whole
@@ -207,7 +220,7 @@ export async function resolveSettingsBootstrapSeeds(
     // showNsfw/blurNsfw off the JWT, which lags a user who just turned nsfw OFF.
     // `undefined` leaves the query unseeded so it fetches and self-heals, matching
     // what `_app` already does on its degraded path.
-    settle(getUserContentSettings(session?.user?.id ?? -1), undefined, 'getUserContentSettings'),
+    contentSettings ?? readBootstrapContentSettings(session?.user?.id),
     // The static per-domain ToS metadata. Resolved here because `content.service` reads
     // `fs/promises`, which must never be imported into `_app`'s client-bundled graph. The
     // show/hide decision is computed client-side against the seeded `user.getSettings`,
