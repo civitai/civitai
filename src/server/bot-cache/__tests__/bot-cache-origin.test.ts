@@ -62,6 +62,7 @@ import {
   botCacheKey,
   resetSelfDeclaredStoreBudgetForTests,
   SELF_DECLARED_STORE_BURST,
+  SELF_DECLARED_STORE_RATE_PER_S,
   captureBotCacheRender,
   storeBotCacheRender,
 } from '~/server/bot-cache/bot-cache-origin';
@@ -572,21 +573,29 @@ describe('a per-process cap on self-declared stores', () => {
       const limited = () =>
         originCount({ event: 'skip_rate_limited', phase: 'store', source: 'self_declared' });
       const before = await limited();
-      expect(SELF_DECLARED_STORE_BURST).toBe(10);
-      for (let i = 0; i < 12; i++) await storeAs(`/images/${100 + i}`, 'self_declared');
-      expect(redisMock.redis.packed.set).toHaveBeenCalledTimes(10);
+      expect(SELF_DECLARED_STORE_BURST).toBe(5);
+      expect(SELF_DECLARED_STORE_RATE_PER_S).toBe(0.5);
+      for (let i = 0; i < 7; i++) await storeAs(`/images/${100 + i}`, 'self_declared');
+      expect(redisMock.redis.packed.set).toHaveBeenCalledTimes(5);
       expect(await limited()).toBe(before + 2);
 
       // Verified stores in the same instant still go through.
       await storeAs('/images/200', 'verified');
       await storeAs('/images/201', 'verified');
-      expect(redisMock.redis.packed.set).toHaveBeenCalledTimes(12);
+      expect(redisMock.redis.packed.set).toHaveBeenCalledTimes(7);
 
-      // The bucket refills at 3/s: one second later, three more self-declared stores.
+      // The bucket refills at 0.5/s: one second later it holds half a store, so still none.
       clock.mockReturnValue(NOW + 1000);
-      for (let i = 0; i < 4; i++) await storeAs(`/images/${300 + i}`, 'self_declared');
-      expect(redisMock.redis.packed.set).toHaveBeenCalledTimes(15);
+      await storeAs('/images/300', 'self_declared');
+      expect(redisMock.redis.packed.set).toHaveBeenCalledTimes(7);
       expect(await limited()).toBe(before + 3);
+
+      // Two seconds after the burst: one whole store, then empty again.
+      clock.mockReturnValue(NOW + 2000);
+      await storeAs('/images/301', 'self_declared');
+      await storeAs('/images/302', 'self_declared');
+      expect(redisMock.redis.packed.set).toHaveBeenCalledTimes(8);
+      expect(await limited()).toBe(before + 4);
     } finally {
       clock.mockRestore();
     }

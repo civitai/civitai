@@ -40,14 +40,15 @@ const BROTLI_QUALITY = 6;
 
 /*
  * Stores from a SELF-DECLARED crawler (a spoofable UA) are capped per process by a token bucket;
- * lookups, hits and a verified crawler's stores are not. This bounds what one caller can write:
- * at most pods × RATE × TTL entries of at most `BOT_CACHE_ORIGIN_MAX_STORED_BYTES` each live at
- * once, e.g. 3/s × 3600 s × 256 KB ≈ 2.7 GB per pod in the worst case (real entries are far
- * smaller). A store over the cap is skipped (the render is still sent) and counted as
- * `skip_rate_limited`.
+ * lookups, hits and a verified crawler's stores are not. This bounds what one caller can write.
+ * Per process, at most BURST + RATE × TTL self-declared entries of at most
+ * `BOT_CACHE_ORIGIN_MAX_STORED_BYTES` each are live at once: at 0.5/s and a 3600 s TTL that is
+ * about 1,800 entries, ≈ 450 MB worst case (real entries are far smaller). The whole cache's bound
+ * is that figure times the number of render processes. A store over the cap is skipped (the
+ * render is still sent) and counted as `skip_rate_limited`.
  */
-export const SELF_DECLARED_STORE_RATE_PER_S = 3;
-export const SELF_DECLARED_STORE_BURST = 10;
+export const SELF_DECLARED_STORE_RATE_PER_S = 0.5;
+export const SELF_DECLARED_STORE_BURST = 5;
 
 function createTokenBucket(ratePerS: number, burst: number) {
   let tokens = burst;
