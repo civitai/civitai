@@ -4,7 +4,7 @@ import type { PGlite } from '@electric-sql/pglite';
 import { Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SONG_RATING_REFUSED } from '$lib/knights/inquisitor-ruling';
-import { freshPglite } from '../../../../test/pglite';
+import { freshPglite, voteCastAtThisUtcMonth } from '../../../../test/pglite';
 import { pgliteDialect } from '../../__tests__/abuse-detection-pglite.harness';
 import { INQUISITOR_IMAGE_SCHEMA } from './inquisitor-schema';
 import { BLOCKED_RATING_REFUSED } from '$lib/knights/inquisitor-ruling';
@@ -57,6 +57,9 @@ const MOD = 7;
 
 let db: PGlite;
 
+// Only the votes' order matters here, not their date; a fixed one would have no partition once its month is past.
+const VOTES_CAST_AT = voteCastAtThisUtcMonth();
+
 const insertItem = (
   id: number,
   imageId: number,
@@ -95,8 +98,8 @@ const insertVote = (
 ) =>
   db.query(
     `INSERT INTO "KnightsVote" ("itemId","playerId","questionKey","imageId","stage","answer","weight","verdict","blockReason","createdAt")
-     VALUES ($1,$2,$3,1,$9,$4,$5,$6,$7, TIMESTAMP '2026-12-27 12:00:00' + ($8::int * interval '1 second'))`,
-    [itemId, playerId, Q, answer, weight, verdict, blockReason, second, stage]
+     VALUES ($1,$2,$3,1,$9,$4,$5,$6,$7, $10::timestamp + ($8::int * interval '1 second'))`,
+    [itemId, playerId, Q, answer, weight, verdict, blockReason, second, stage, VOTES_CAST_AT]
   );
 
 const verdicts = async (itemId: number) =>

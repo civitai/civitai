@@ -49,6 +49,28 @@ const voteTimes = async (playerId: number) =>
     )
   ).rows.map((r) => r.at);
 
+const partitionExists = async (name: string) =>
+  (await pg.query<{ found: boolean }>(`SELECT to_regclass($1) IS NOT NULL AS found`, [`"${name}"`]))
+    .rows[0].found;
+
+/**
+ * The month-boundary case has to sit at the real current UTC month, not at TODAY: the partition function only
+ * creates a month from the previous one to three ahead of the database's now(), and PGlite's now() is the real
+ * clock. The 1st of this month shifted back a day lands on the last day of the previous month, whose partition
+ * the function may always create.
+ */
+function monthBoundaryNow(now: Date) {
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const previousMonthLast = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
+  const month = String(previousMonthLast.getUTCMonth() + 1).padStart(2, '0');
+  return {
+    firstDay: iso(first),
+    previousMonthLastDay: iso(previousMonthLast),
+    previousMonthPartition: `KnightsVote_${previousMonthLast.getUTCFullYear()}_${month}`,
+  };
+}
+
 async function playedToday(playerId: number) {
   await seedPlayer(pg, playerId);
   await castVoteRow(playerId, 1, `${TODAY} 09:30:00`);
@@ -106,15 +128,31 @@ describe('shiftMyDayBack', () => {
   });
 
   it('crosses a month boundary into a partition that does not exist yet', async () => {
+    const { firstDay, previousMonthLastDay, previousMonthPartition } = monthBoundaryNow(new Date());
     await seedPlayer(pg, 1);
-    await castVoteRow(1, 1, '2026-12-01 09:30:00');
-    await pg.query(
-      `INSERT INTO "KnightsPlayerDay" ("playerId","day","votes") VALUES (1,'2026-12-01',1)`
-    );
-    await pg.exec(`DROP TABLE IF EXISTS "KnightsVote_2026_11"`);
+    await castVoteRow(1, 1, `${firstDay} 09:30:00`);
+    await pg.query(`INSERT INTO "KnightsPlayerDay" ("playerId","day","votes") VALUES (1,$1,1)`, [
+      firstDay,
+    ]);
+    await pg.exec(`DROP TABLE IF EXISTS "${previousMonthPartition}"`);
+    expect(await partitionExists(previousMonthPartition)).toBe(false);
 
     expect(await shiftMyDayBack(db, 1)).toEqual({ ok: true, days: 1 });
-    expect(await voteTimes(1)).toEqual(['2026-11-30 09:30']);
+    expect(await partitionExists(previousMonthPartition)).toBe(true);
+    expect(await voteTimes(1)).toEqual([`${previousMonthLastDay} 09:30`]);
+  });
+
+  it('picks the month boundary the case above crosses', () => {
+    expect(monthBoundaryNow(new Date('2027-01-10T00:00:00Z'))).toEqual({
+      firstDay: '2027-01-01',
+      previousMonthLastDay: '2026-12-31',
+      previousMonthPartition: 'KnightsVote_2026_12',
+    });
+    expect(monthBoundaryNow(new Date('2027-03-31T23:59:59Z'))).toEqual({
+      firstDay: '2027-03-01',
+      previousMonthLastDay: '2027-02-28',
+      previousMonthPartition: 'KnightsVote_2027_02',
+    });
   });
 
   it('leaves every other player alone', async () => {

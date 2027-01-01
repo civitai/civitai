@@ -42,6 +42,7 @@
     repeats,
     index,
     civitaiUrl,
+    textOnly = false,
     source,
     sourceState,
     selected,
@@ -53,6 +54,8 @@
     repeats: RestrictionTriggerView[];
     index: number;
     civitaiUrl: string;
+    /** No media tiles and no link to the source image. */
+    textOnly?: boolean;
     source: RemixSource | undefined;
     sourceState: SourceState | undefined;
     selected: boolean;
@@ -477,7 +480,7 @@
       })}
     {/if}
 
-    {#if (isRemix && origin.imageId) || trigger.inputImages?.length || trigger.inputVideo}
+    {#if !textOnly && ((isRemix && origin.imageId) || trigger.inputImages?.length || trigger.inputVideo)}
       {#if (isRemix && origin.imageId && source) || trigger.inputImages?.length || trigger.inputVideo}
         <div class="grid grid-cols-2 gap-2.5 md:grid-cols-4">
           {#if isRemix && origin.imageId && source}

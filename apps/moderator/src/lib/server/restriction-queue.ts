@@ -99,6 +99,44 @@ export async function triggerInputsFor(
   });
 }
 
+/** A list of what to keep, not what to drop: stored triggers vary in shape, so a field nobody has
+ *  vetted stays out of the text-only view. */
+const TEXT_ONLY_FIELDS = [
+  'key',
+  'prompt',
+  'negativePrompt',
+  'source',
+  'category',
+  'matchedWord',
+  'matchedRegex',
+  'matchedText',
+  'matchedField',
+  'gateWord',
+  'matches',
+  'remixOfId',
+  'origin',
+  'time',
+  'reason',
+  'text',
+  'entityType',
+  'entityId',
+  'cleanup',
+] as const satisfies readonly (keyof RestrictionRow['triggers'][number])[];
+
+const withoutMedia = <R extends WithTriggers>(row: R): R => ({
+  ...row,
+  triggers: row.triggers.map(
+    (trigger) =>
+      Object.fromEntries(
+        TEXT_ONLY_FIELDS.filter((field) => field in trigger).map((field) => [field, trigger[field]])
+      ) as RestrictionRow['triggers'][number]
+  ),
+});
+
+/** The source prompts stay, for the diff against what was submitted. */
+const withoutSourceMedia = (sources: Record<number, RemixSource>): Record<number, RemixSource> =>
+  Object.fromEntries(Object.entries(sources).map(([id, source]) => [id, { ...source, url: '' }]));
+
 /**
  * The restriction queues' read: status (Pending by default), origin, sort, search and paging. The whole
  * page ships at once: selection is client state, so the remix sources for every row have to be on it.
@@ -154,7 +192,12 @@ export async function restrictionTriageLoad(
   } catch {
     sourcesFailed = true;
   }
-  const shownInputs = await triggerInputsFor(pinned ? [...items, pinned] : items, sources, user);
+  // Any `text` param counts, so a mistyped value never falls back to the view with media.
+  const textOnly = url.searchParams.has('text');
+  if (textOnly) sources = withoutSourceMedia(sources);
+  const shownInputs = textOnly
+    ? withoutMedia
+    : await triggerInputsFor(pinned ? [...items, pinned] : items, sources, user);
 
   return {
     items: items.map(shownInputs),
@@ -171,6 +214,7 @@ export async function restrictionTriageLoad(
     type,
     filters: resolveRestrictionFilters({ status, origin, sort }),
     q,
+    textOnly,
     fullBleed: true,
     headerInline: true,
   };

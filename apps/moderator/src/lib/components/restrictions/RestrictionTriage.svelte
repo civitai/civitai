@@ -55,6 +55,8 @@
     type: RestrictionType;
     filters: RestrictionFilters;
     q: string;
+    /** `?text`: the server sent no media, and nothing here may load any. */
+    textOnly: boolean;
     civitaiUrl: string;
     grants: Record<string, boolean | undefined>;
   };
@@ -83,6 +85,7 @@
       ...restrictionFilterParams(data.filters),
       q: data.q,
       page: data.page > 1 ? data.page : undefined,
+      text: data.textOnly ? 1 : undefined,
     });
 
   // A ruling failure is shown on its row and a flag failure in the detail pane. The page-level alert
@@ -138,6 +141,13 @@
     })
   );
   const clearSearchHref = $derived(urlWith(page.url, { q: null, page: null, [SELECTION]: null }));
+  const textOnlyHref = $derived(
+    urlWith(page.url, {
+      text: data.textOnly ? null : 1,
+      // The shell reports the open row only once mounted.
+      [SELECTION]: current ?? page.url.searchParams.get(SELECTION),
+    })
+  );
   const filtersActive = $derived(
     data.filters.status !== DEFAULT_RESTRICTION_FILTERS.status ||
       data.filters.origin !== DEFAULT_RESTRICTION_FILTERS.origin ||
@@ -166,6 +176,16 @@
         <TriageFilterChips sort={sortGroup} selectionParam={SELECTION} />
       </div>
       <TriageFilterChips groups={[originGroup]} selectionParam={SELECTION} />
+      <!-- No preload: hovering must not fetch the other view's data. -->
+      <a
+        href={textOnlyHref}
+        data-sveltekit-preload-data="off"
+        data-sveltekit-noscroll
+        data-sveltekit-keepfocus
+        class="w-fit text-xs {LINK_CLASS}"
+      >
+        {data.textOnly ? 'Text only is on · show media' : 'Show text only'}
+      </a>
     </div>
   </div>
 {/snippet}
@@ -278,6 +298,7 @@
       sources={data.sources}
       sourcesFailed={data.sourcesFailed}
       sourcesNotLoaded={data.sourcesNotLoaded}
+      textOnly={data.textOnly}
       verdict={state.verdict}
       error={state.error}
       submit={state.submit}
