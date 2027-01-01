@@ -25,7 +25,7 @@ import (
 // PERSONAL_LEAD_* values.
 const (
 	// personalLeadK is PERSONAL_LEAD_K: at most this many lead models.
-	personalLeadK = 6
+	personalLeadK = 7
 	// personalLeadStakeLimit is PERSONAL_LEAD_STAKE_LIMIT: listModelStake's per-type cap.
 	personalLeadStakeLimit = 500
 	// personalLeadBudget is PERSONAL_LEAD_BUDGET_MS: the compute races this; past it the page has no
