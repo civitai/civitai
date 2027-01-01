@@ -1,6 +1,25 @@
 import type { GetServerSidePropsContext } from 'next';
 import { isPaidAccessActive } from '@civitai/buzz';
 import { getBaseModelMediaType } from '@civitai/shared/basemodel';
+import { decideGatedState } from '~/components/Gated/gated-state';
+import { filterPreferences } from '~/components/HiddenPreferences/filter-preferences';
+import {
+  buildHiddenPreferencesState,
+  disableHiddenChangesState,
+} from '~/components/HiddenPreferences/hidden-preferences-state';
+import {
+  modelCarouselPreloadRequest,
+  type ImageRequest,
+  type ModelCarouselImage,
+  type ModelCarouselPreload,
+} from '~/components/Model/ModelCarousel/model-carousel-main-media';
+import {
+  modelPageAccess,
+  modelPageGate,
+  modelPageVersionId,
+  modelPageVersions,
+  selectModelPageVersion,
+} from '~/components/Model/model-page-view';
 import { modelVersionAccessInput } from '~/components/Model/ModelVersions/model-version.utils';
 import { CAROUSEL_LIMIT } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
@@ -23,6 +42,7 @@ import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
 import { forcedMinorModelBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { SHOWCASE_VISUAL_TYPES } from '~/shared/constants/version-showcase.constants';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
+import { expandHiddenPreferences } from '~/shared/hidden-preferences/compact';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
 import { Availability, ModelStatus } from '~/shared/utils/prisma/enums';
 import type { Session } from '~/types/session';
@@ -68,6 +88,183 @@ function rendersBareUrlInPlace({
   if (parseVerifiedBotHeader(headers[VERIFIED_BOT_HEADER])) return false;
   if (req[BOT_CACHE_REQ_KEY]) return false;
   return !isAutomatedUserAgent(headers['user-agent']);
+}
+
+type ModelById = Awaited<ReturnType<Ssg['model']['getById']['fetch']>>;
+type CarouselFilters = NonNullable<Awaited<ReturnType<typeof getServerImageQueryFilters>>>;
+
+/** The version the page shows this viewer for the URL's query (`~/components/Model/model-page-view`). */
+function modelPageSelectedVersion(
+  model: ModelById,
+  query: ModelDetailResolverArgs['ctx']['query'],
+  session: Session | null | undefined
+) {
+  const viewer = session?.user;
+  const isOwner = (!!viewer && model.user.id === viewer.id) || !!viewer?.isModerator;
+  return selectModelPageVersion(
+    modelPageVersions(model.modelVersions, { isOwner }),
+    modelPageVersionId(query.modelVersionId, model.modelVersions)
+  );
+}
+
+/*
+ * Read back from the helpers' cache, where the prefetches above put them, under the query key the
+ * prefetch stored them under. Fail-soft: anything but an answer there is `null` — no main image
+ * named, and `readFailed` on the page data, which the endpoint counts as `read_failed`.
+ */
+function readCarouselImages(ssg: Ssg, input: unknown): ModelCarouselPage | null {
+  try {
+    const { queryKey } = ssg.image.getInfinite.infiniteQueryOptions(input as never);
+    const data = ssg.queryClient.getQueryData(queryKey) as
+      | { pages?: { items?: ModelCarouselPage }[] }
+      | undefined;
+    return data?.pages?.[0]?.items ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readHiddenPreferences(ssg: Ssg) {
+  try {
+    const { queryKey } = ssg.hiddenPreferences.getHidden.queryOptions();
+    return (ssg.queryClient.getQueryData(queryKey) ?? null) as Parameters<
+      typeof expandHiddenPreferences
+    >[0];
+  } catch {
+    return null;
+  }
+}
+
+type ModelCarouselPage = (ModelCarouselImage & {
+  user: { id: number };
+  userId?: number;
+  poi?: boolean | null;
+  minor?: boolean | null;
+  tagIds?: number[];
+})[];
+
+/**
+ * What the model page's main image is decided from, for the static shell's page data: the model,
+ * the version the page shows, the first page of that version's carousel (as the page will read it
+ * from `trpcState`) with the level and addon filters it was asked at, and the viewer's hidden
+ * preferences. Any member is `null` when the page data has none.
+ */
+export type ModelDetailMainImage = {
+  model: ModelById | null;
+  version: ModelById['modelVersions'][number] | null;
+  browsingLevel: number | null;
+  filters: CarouselFilters | null;
+  images: ModelCarouselPage | null;
+  hiddenPreferences: Parameters<typeof expandHiddenPreferences>[0];
+  /**
+   * A prefetch ran but nothing was found under its key on reading it back (a failed query, or a
+   * read-back key that is not the stored one). Told apart from the conservative "none" outcomes.
+   */
+  readFailed: boolean;
+};
+
+/**
+ * Why the page data names the main image or does not: `sent`, or the reason there is none. A fixed
+ * set, the `outcome` label of `civitai_app_shell_main_image_total`.
+ */
+export type ModelDetailMainImageOutcome =
+  | 'sent'
+  | 'read_failed'
+  | 'no_carousel'
+  | 'not_shown'
+  | 'poi'
+  | 'gated'
+  | 'withheld'
+  | 'audio'
+  | 'hidden_setting'
+  | ModelCarouselPreload['outcome'];
+
+export type ModelDetailMainImageResult =
+  | { outcome: 'sent'; request: ImageRequest }
+  | { outcome: Exclude<ModelDetailMainImageOutcome, 'sent'> };
+
+/**
+ * The request (`src` and `srcset`) the model page's first carousel slide makes for THIS viewer, for
+ * the shell to preload (`sent`), or the reason there is none. Decided with the page's own functions;
+ * where the answer depends on what the server does not know about the viewer, there is none — so a
+ * POI model is left out, as the viewer's POI setting could make it a NotFound.
+ */
+export function modelDetailMainImageFor({
+  mainImage,
+  viewer,
+  canViewNsfw,
+  hiDpi,
+  modRetractedMedia,
+}: {
+  mainImage: ModelDetailMainImage;
+  viewer: Session['user'] | null | undefined;
+  canViewNsfw: boolean;
+  /** `features.hiDpiPreviews`. */
+  hiDpi: boolean | undefined;
+  /** `features.modRetractedMedia`. */
+  modRetractedMedia: boolean | undefined;
+}): ModelDetailMainImageResult {
+  const { model, version, images, filters, browsingLevel } = mainImage;
+  if (mainImage.readFailed || mainImage.hiddenPreferences == null) {
+    return { outcome: 'read_failed' };
+  }
+  if (!model || !version || !images || !filters || browsingLevel === null) {
+    return { outcome: 'no_carousel' };
+  }
+
+  const isModerator = !!viewer?.isModerator;
+  const isCreator = !!viewer && model.user.id === viewer.id;
+  const isOwner = isCreator || isModerator;
+  const hidden = expandHiddenPreferences(mainImage.hiddenPreferences);
+  const access = modelPageAccess({
+    model,
+    isOwner,
+    isModerator,
+    blockedUserIds: hidden.blockedUsers.map((u) => u.id),
+  });
+  if (access !== 'shown') return { outcome: 'not_shown' };
+  if (model.poi && !isCreator) return { outcome: 'poi' };
+  const { state } = decideGatedState({
+    ...modelPageGate(model, { isOwner }),
+    canViewNsfw,
+    signedIn: !!viewer,
+    // A shell renders the page only once its page data, session included, is adopted.
+    sessionLoading: false,
+    // Crawlers never get the shell; for one, `false` can only withhold a preload.
+    verifiedBot: false,
+  });
+  if (state !== 'page') return { outcome: 'gated' };
+  if (isModelWithheld(model)) return { outcome: 'withheld' };
+  if (getBaseModelMediaType(version.baseModel) === 'audio') return { outcome: 'audio' };
+
+  // The first slide the viewer's hidden preferences keep, which must not depend on their
+  // `disableHidden` browsing setting (not known here). It can only when they hide a tag.
+  const firstShown = (disableHidden: boolean) =>
+    filterPreferences({
+      type: 'images',
+      data: images as never,
+      hiddenPreferences: buildHiddenPreferencesState(hidden, {
+        isModerator,
+        disableHidden,
+        excludedTagIds: filters.excludedTagIds,
+        hiddenLoading: false,
+      }),
+      browsingLevel,
+      currentUser: (viewer ?? null) as never,
+      canViewNsfw,
+      poiDisabled: filters.disablePoi,
+      minorDisabled: filters.disableMinor,
+    }).items[0] as ModelCarouselPage[number] | undefined;
+  const first = firstShown(false);
+  if (first && disableHiddenChangesState(hidden) && firstShown(true)?.id !== first.id) {
+    return { outcome: 'hidden_setting' };
+  }
+
+  return modelCarouselPreloadRequest({
+    image: first,
+    hiDpi,
+    retractedMediaViewer: modRetractedMedia ? viewer : null,
+  });
 }
 
 /**
@@ -215,8 +412,9 @@ export async function resolveModelDetailPageData({
     // excludedTagIds/disablePoi/disableMinor all key the query — or the React
     // Query key won't line up and the client refetches. Fail-soft on any miss.
     // A taken-down model's images are withheld; its owner's carousel fetches them client-side.
-    const prefetchCarouselImages = () =>
-      ssg && model && modelVersionIdParsed && !isModelWithheld(model)
+    // Resolves to the input it prefetched with (for `pageData` to read the answer back), or `null`.
+    const prefetchCarouselImages = (carouselVersionId = modelVersionIdParsed) =>
+      ssg && model && carouselVersionId && !isModelWithheld(model)
         ? (async () => {
             // Mirror ModelCarousel: a minor model forces its carousel to SFW for
             // non-moderators, so SSR must resolve at that same forced level. Using
@@ -237,30 +435,27 @@ export async function resolveModelDetailPageData({
             );
             if (!filters) return null;
             const baseModel = model.modelVersions.find(
-              (v) => v.id === modelVersionIdParsed
+              (v) => v.id === carouselVersionId
             )?.baseModel;
+            const input = {
+              modelVersionId: carouselVersionId as number,
+              prioritizedUserIds: [model.user.id],
+              period: 'AllTime' as const,
+              sort: ImageSort.MostReactions,
+              limit: CAROUSEL_LIMIT,
+              pending: true,
+              include: [],
+              withMeta: false,
+              ...(baseModel &&
+                getBaseModelMediaType(baseModel) === 'audio' && {
+                  types: SHOWCASE_VISUAL_TYPES,
+                }),
+              ...filters,
+            };
             // Node's resolver, or the same query answered by feed-go behind
             // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
-            return prefetchImageInfiniteForSsr({
-              ssg,
-              req: ctx.req,
-              session,
-              input: {
-                modelVersionId: modelVersionIdParsed as number,
-                prioritizedUserIds: [model.user.id],
-                period: 'AllTime',
-                sort: ImageSort.MostReactions,
-                limit: CAROUSEL_LIMIT,
-                pending: true,
-                include: [],
-                withMeta: false,
-                ...(baseModel &&
-                  getBaseModelMediaType(baseModel) === 'audio' && {
-                    types: SHOWCASE_VISUAL_TYPES,
-                  }),
-                ...filters,
-              },
-            });
+            await prefetchImageInfiniteForSsr({ ssg, req: ctx.req, session, input });
+            return { input, filters };
           })()
             // Fail soft for the whole block (filters import, addons lookup), or a throw rejects the
             // caller's Promise.all.
@@ -311,9 +506,32 @@ export async function resolveModelDetailPageData({
       pageData ||
       resolveSsrPrefetchCohort({ ctx, session, features, route: MODEL_PAGE_ROUTE }) === 'skip'
     ) {
-      // The hero prefetch is skipped for the static shell's page data (`pageData`), which renders
-      // no HTML.
-      if (!pageData && features?.ssrModelShellHero) {
+      // The static shell's page data renders no HTML, but the shell renders the carousel as soon
+      // as it adopts the data: the carousel's images for the version the PAGE shows, so the page
+      // renders from them without asking again, and the page data can name the first slide's
+      // request for the shell to preload (`modelDetailMainImageFor`).
+      if (pageData) {
+        const version = model ? modelPageSelectedVersion(model, ctx.query, session) : null;
+        const [, carousel] = await Promise.all([
+          prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
+          version ? prefetchCarouselImages(version.id) : null,
+        ]);
+        const images = carousel ? readCarouselImages(ssg, carousel.input) : null;
+        const hiddenPreferences = readHiddenPreferences(ssg);
+        return {
+          ...pageResult(true),
+          mainImage: {
+            model,
+            version,
+            browsingLevel: carousel?.filters.browsingLevel ?? null,
+            filters: carousel?.filters ?? null,
+            images,
+            hiddenPreferences,
+            readFailed: (!!carousel && images === null) || hiddenPreferences === null,
+          } satisfies ModelDetailMainImage,
+        };
+      }
+      if (features?.ssrModelShellHero) {
         await Promise.all([
           prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
           prefetchCarouselImages(),

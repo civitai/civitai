@@ -48,6 +48,14 @@ import { notifyIfPublishHeld } from '~/utils/model-publish-toast';
 import { OwnerRatingControls } from '~/components/RatingReview/OwnerRatingControls';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { NotFound } from '~/components/AppLayout/NotFound';
+import {
+  isModelPageDeleted,
+  modelPageAccess,
+  modelPageGate,
+  modelPageVersionId,
+  modelPageVersions,
+  selectModelPageVersion,
+} from '~/components/Model/model-page-view';
 import { AssociatedModels } from '~/components/AssociatedModels/AssociatedModels';
 import {
   InteractiveTipBuzzButton,
@@ -295,9 +303,7 @@ export function ModelDetailsV2({
   const browsingSettingsAddons = useBrowsingSettingsAddons();
 
   const rawVersionId = router.query.modelVersionId;
-  const modelVersionId = Number(
-    (Array.isArray(rawVersionId) ? rawVersionId[0] : rawVersionId) ?? model?.modelVersions[0]?.id
-  );
+  const modelVersionId = modelPageVersionId(rawVersionId, model?.modelVersions);
 
   // PR2: per-visible-set membership for just this model (was the unbounded getEngagedModels).
   const { isEngaged: isModelEngaged, isKnown: isFavoriteKnown } = useEngagedModelMembership(
@@ -308,18 +314,13 @@ export function ModelDetailsV2({
   const isModerator = currentUser?.isModerator ?? false;
   const isCreator = model?.user.id === currentUser?.id;
   const isOwner = isCreator || isModerator;
-  const publishedVersions = useMemo(() => {
-    return !isOwner
-      ? model?.modelVersions.filter((v) => v.status === ModelStatus.Published) ?? []
-      : model?.modelVersions ?? [];
-  }, [isOwner, model?.modelVersions]);
-  // The querystring is the source of truth for which version is shown. Deriving it
-  // (rather than mirroring it into state) is what keeps an in-page link to a sibling
-  // version from being snapped back by a sync effect.
-  const selectedVersion =
-    publishedVersions.find((version) => version.id === modelVersionId) ??
-    publishedVersions[0] ??
-    null;
+  const publishedVersions = useMemo(
+    () => modelPageVersions(model?.modelVersions, { isOwner }),
+    [isOwner, model?.modelVersions]
+  );
+  // The querystring is the source of truth for which version is shown (derived, never mirrored
+  // into state).
+  const selectedVersion = selectModelPageVersion(publishedVersions, modelVersionId);
   const selectedEcosystemName = getBaseModelSeoName(selectedVersion?.baseModel);
   const tippedAmount = useBuzzTippingStore({ entityType: 'Model', entityId: model?.id ?? -1 });
   const buzzEarned =
@@ -662,18 +663,16 @@ export function ModelDetailsV2({
   if (loadingModel) return <PageLoader />;
 
   // Handle missing and deleted models
-  const modelDoesntExist = !model;
-  const modelDeleted = !!model && !!model.deletedAt && model.status === ModelStatus.Deleted;
-  const modelNotVisible =
-    model &&
-    !isOwner &&
-    !isModerator &&
-    // Check if published or has any model versions
-    (model.status !== ModelStatus.Published || !model.modelVersions.length);
+  if (!model) return <NotFound />;
+  const modelDeleted = isModelPageDeleted(model);
+  const access = modelPageAccess({
+    model,
+    isOwner,
+    isModerator,
+    blockedUserIds: blockedUsers.map((u) => u.id),
+  });
 
-  const isBlocked = blockedUsers.find((u) => u.id === model?.user.id);
-
-  if (modelDeleted && !isOwner && !isModerator)
+  if (access === 'removed')
     return (
       <>
         <Meta title="This resource has been removed by its owner" deIndex />
@@ -685,9 +684,7 @@ export function ModelDetailsV2({
       </>
     );
 
-  if (modelDoesntExist || ((modelDeleted || modelNotVisible || isBlocked) && !isModerator)) {
-    return <NotFound />;
-  }
+  if (access === 'notFound') return <NotFound />;
 
   if (
     model.poi &&
@@ -765,9 +762,7 @@ export function ModelDetailsV2({
 
   // One `<Gated>` (ad gating, rating gate and `<head>`) for the full page and for the shell.
   const gatedProps = {
-    contentNsfwLevel: model.nsfwLevel,
-    nsfw: model.nsfw && !model.hasSfwFace,
-    bypassRating: isOwner,
+    ...modelPageGate(model, { isOwner }),
     suppressAds: !published,
     meta: {
       title: buildModelPageTitle({

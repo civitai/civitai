@@ -36,6 +36,7 @@ import { BrowsingSettingsAddonsProvider } from '~/providers/BrowsingSettingsAddo
 import { Embla } from '~/components/EmblaCarousel/EmblaCarousel';
 import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
 import classes from './ModelCarousel.module.css';
+import { modelCarouselEdgeImageProps } from '~/components/Model/ModelCarousel/model-carousel-main-media';
 import {
   TrackShowcase,
   TrackShowcaseSkeleton,
@@ -304,16 +305,11 @@ function ModelCarouselContent({
                               >
                                 <ImagePreview
                                   image={image}
-                                  edgeImageProps={{
-                                    width: 800,
-                                    hiDpi: features.hiDpiPreviews,
-                                    sourceWidth: image.width,
-                                    // The first slide is on screen at first paint and is the
-                                    // model page's most common LCP element: fetch it eagerly
-                                    // and ahead of the page's other images. Only the first —
-                                    // every priority image competes for the same bandwidth.
-                                    priority: index === 0,
-                                  }}
+                                  edgeImageProps={modelCarouselEdgeImageProps(
+                                    image,
+                                    index,
+                                    features.hiDpiPreviews
+                                  )}
                                   aspectRatio={(image.width ?? 1) / (image.height ?? 1)}
                                   // radius="md"
                                   style={{ width: '100%' }}
