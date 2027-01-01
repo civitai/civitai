@@ -50,7 +50,7 @@ const resolveVariant = (modelId?: number): AceAudioVariant =>
   (modelId ? versionIdToVariant.get(modelId) : undefined) ?? 'turbo';
 
 const ACE_AUDIO_MIN_DURATION = 1;
-const ACE_AUDIO_MAX_DURATION = 190;
+const ACE_AUDIO_MAX_DURATION = 300;
 const ACE_AUDIO_DEFAULT_DURATION = 60;
 
 const ACE_AUDIO_MIN_BPM = 40;
