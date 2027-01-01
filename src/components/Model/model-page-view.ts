@@ -41,7 +41,6 @@ export function modelPageAccess({
   const modelNotVisible =
     !isOwner &&
     !isModerator &&
-    // Check if published or has any model versions
     (model.status !== ModelStatus.Published || !model.modelVersions.length);
   const isBlocked = blockedUserIds.includes(model.user.id);
 

@@ -20,8 +20,8 @@ import { getRegion } from '~/server/utils/region-blocking';
 
 /**
  * What every static shell's page-data endpoint (`/api/page-data/*`) shares: its cache rule and the
- * body the shell boot adopts, and the early flush of its headers. Each endpoint keeps its own session lookup, flag gate, preview and
- * ban handling, and page resolver (the raw-session and preview-gate ledgers read those in the route
+ * body the shell boot adopts. Each endpoint keeps its own session lookup, flag gate, preview and ban
+ * handling, and page resolver (the raw-session and preview-gate ledgers read those in the route
  * files themselves).
  */
 

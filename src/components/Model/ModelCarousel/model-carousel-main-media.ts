@@ -79,13 +79,11 @@ export function modelCarouselImageRequest({
   if (retractedMediaUrl(image, retractedMediaViewer)) return undefined;
   const edgeImageProps = modelCarouselEdgeImageProps(image, 0, hiDpi);
   const name = image.name ?? image.id.toString();
-  // `EdgeMedia2`.
   const anim = shouldAnimateByDefault({
     type: image.type,
     metadata: image.metadata,
     forceDisabled: !autoplayGifs,
   });
-  // `EdgeMedia`.
   if (getInferredMediaType(image.url, { name, type: image.type }) !== 'image') return undefined;
   const options = edgeMediaOptions({
     name,
@@ -94,7 +92,6 @@ export function modelCarouselImageRequest({
     type: image.type,
     anim,
   });
-  // `EdgeImage`.
   const { url, srcSet } = resolveEdgeImageUrl(image.url, options, edgeImageProps.hiDpi);
   return { url, srcSet };
 }

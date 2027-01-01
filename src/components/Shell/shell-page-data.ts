@@ -127,11 +127,10 @@ const PAGE_DATA_INIT: RequestInit = {
  * image downloads from then on rather than from when the page renders its `<img>`, after the
  * bundles, the hydration and the adoption. It reads the header only, the moment the response's
  * headers are in: never the body, which the app reads, and which is not complete until well after.
- * With a `SHELL_MAIN_IMAGE_SRCSET_HEADER` too, the preload also carries it as `imagesrcset`. A
- * srcset header that does not decode throws inside the callback, so it adds nothing at all — never
- * a preload without the srcset the `<img>` has. Anything else — another status, a network error, no header, an empty one or one that does not
- * decode — adds nothing. Only the URL the private page data names is used; the shell HTML carries
- * none.
+ * With a `SHELL_MAIN_IMAGE_SRCSET_HEADER` too, the preload also carries it as `imagesrcset`; a
+ * header that fails to decode adds nothing, never a preload without the `<img>`'s srcset. Any other
+ * status, a network error, or a missing or empty header also adds nothing. Only the URL the private
+ * page data names is used; the shell HTML carries none.
  */
 export function shellPageDataPrefetchScript(): string {
   const prefix = JSON.stringify(shellPageDataUrl('', ''));
