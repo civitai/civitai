@@ -32,8 +32,8 @@ import {
   serverCopySql,
 } from '~/server/services/image-url-ownership';
 import {
+  appRefusesExternalSources,
   appUsesScannedSourceRows,
-  readAppBlockSourceFlag,
 } from '~/server/services/blocks/source-scanned-rows';
 import { isTrustedOrchestratorUrl } from '~/server/services/orchestrator/trusted-blob-url';
 import { ORCHESTRATOR_PROXY_HOST } from '~/server/orchestrator/region-proxy';
@@ -1003,7 +1003,7 @@ export async function assertGenerationInputsUsable({
     if (cls === 'external' && EXTERNAL_COUNTED_ENTRIES.has(entry)) {
       refuseExternal ??= await isFlipt(FLIPT_FEATURE_FLAGS.GENERATION_INPUT_REFUSE_EXTERNAL_HOSTS);
       if (appBlock && !refuseExternal)
-        refuseExternalAppSource ??= await readAppBlockSourceFlag('refuse-external-sources');
+        refuseExternalAppSource ??= await appRefusesExternalSources(appBlockLog?.appBlockId);
       const refuseHere = refuseExternal || refuseExternalAppSource === true;
       recordExternalHost({
         url,
