@@ -177,6 +177,11 @@ export class CloudflarePurgeBusyError extends AggregateError {
 type PurgeHttpError = { statusCode?: unknown; response?: { body?: unknown } };
 const isRateLimited = (error: unknown) => (error as PurgeHttpError)?.statusCode === 429;
 
+/** Whether any batch of a failed `purgeUrlsOrThrow` was rate limited. */
+export const metRateLimit = (error: unknown) =>
+  error instanceof CloudflarePurgeBusyError ||
+  (error instanceof AggregateError && error.errors.some(isRateLimited));
+
 /** A refused batch's status and the start of Cloudflare's answer, which says why. */
 function refusal(error: unknown) {
   const { statusCode, response } = (error ?? {}) as PurgeHttpError;
@@ -193,14 +198,18 @@ const BLOB_ID = /^[0-9A-Z]{26}$/;
 const FILE_PATH = /^https?:\/\/([a-z0-9.-]+)(\/file\/[^?#]+)(?:[?#]|$)/i;
 
 /**
- * A deleted file's url as a purge prefix (`host/file/<bucket>/<name>`), or null unless it names one
- * complete file: a prefix that stops at a folder or a host purges everything under it.
+ * A deleted file's url as a purge prefix (`host/file/<bucket>/<name>`), or null unless its last
+ * segment is shaped like a file name: a prefix that stops at a folder or a host purges everything
+ * under it.
  */
 export function filePurgePrefix(url: string): string | null {
   const [, host, path] = FILE_PATH.exec(url) ?? [];
   if (!path) return null;
   const segments = path.split('/').slice(2);
-  if (segments.length < 2 || segments.some((part) => !part || /^(\.|%2e){1,2}$/i.test(part)))
+  if (
+    segments.length < 2 ||
+    segments.some((part) => !/^[\w.~%-]+$/.test(part) || /%(2f|5c)|^(\.|%2e){1,2}$/i.test(part))
+  )
     return null;
   const named =
     /[^.]\.[a-z0-9]+$/i.test(segments[segments.length - 1]) ||
@@ -210,25 +219,26 @@ export function filePurgePrefix(url: string): string | null {
 }
 
 /** Cloudflare allows far fewer prefix purges than url purges, per account. */
-const PREFIX_PURGE_INTERVAL_MS = 2_000;
-let nextPrefixPurgeAt = 0;
-async function prefixPurgeTurn() {
-  const at = Math.max(Date.now(), nextPrefixPurgeAt);
-  nextPrefixPurgeAt = at + PREFIX_PURGE_INTERVAL_MS;
+export const PACED_PURGE_INTERVAL_MS = 1_000;
+export const PURGE_TIMEOUT_MS = 5_000;
+let nextPacedPurgeAt = 0;
+async function pacedPurgeTurn() {
+  const at = Math.max(Date.now(), nextPacedPurgeAt);
+  nextPacedPurgeAt = at + PACED_PURGE_INTERVAL_MS;
   await sleep(at - Date.now());
 }
 
 /**
  * `purgeCache` for a caller that must know the purge happened. Every batch is attempted, in order,
  * and any failure throws once all have been tried; a 429 stops the rest, which would be refused too.
- * Throws `CloudflarePurgeBusyError` when only 429s failed. Not paced, so keep it to one image's urls
- * rather than a bulk list. `CF_ZONE_ID` is the civitai.com zone, which also serves the image host's
- * urls. With `filesByPath`, a url that names a stored file is purged by its path (`filePurgePrefix`);
- * `paced` spaces those requests out, for a caller that sends many.
+ * Throws `CloudflarePurgeBusyError` when only 429s failed. Unpaced by default, so keep it to one
+ * image's urls rather than a bulk list. `CF_ZONE_ID` is the civitai.com zone, which also serves the
+ * image host's urls. With `filesByPath`, a url that names a stored file is purged by its path
+ * (`filePurgePrefix`); `paced` spaces the requests out.
  */
 export async function purgeUrlsOrThrow(
   urls: string[],
-  { timeoutMs = 5_000, filesByPath = false, paced = false } = {}
+  { timeoutMs = PURGE_TIMEOUT_MS, filesByPath = false, paced = false } = {}
 ) {
   if (!env.CF_ZONE_ID || !client) return;
   const errors: unknown[] = [];
@@ -242,13 +252,12 @@ export async function purgeUrlsOrThrow(
   ];
   const unpurged: string[] = [];
   for (const [i, { batch, params }] of batches.entries()) {
-    if (paced && 'prefixes' in params) await prefixPurgeTurn();
+    if (paced) await pacedPurgeTurn();
     // The client takes no abort signal; a hung request must not hold the caller indefinitely.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        // The client's types predate `prefixes`.
-        client.zones.purgeCache(env.CF_ZONE_ID, params as { files: string[] }),
+        client.zones.purgeCache(env.CF_ZONE_ID, params),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('cloudflare purge timed out')), timeoutMs);
         }),

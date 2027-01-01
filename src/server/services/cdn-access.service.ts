@@ -212,7 +212,7 @@ type CdnCallOptions = {
   gate?: RetractionGate;
   /** Runs in the retraction's slot just before it is sent; throwing holds it back unsent. */
   beforeSend?: () => Promise<void>;
-  /** Labels the edge purge of the blobs a partial-failure answer names as deleted. */
+  /** What the answer's blob purge belongs to; only a `takedown`'s own urls are sent at once. */
   purgeAs?: PurgeBy;
 };
 
@@ -1043,7 +1043,8 @@ type UrlClaim = {
  * longest stretch between renewals: a `RETRACTION_SLOT_WAIT_MS` slot wait before the first, an
  * `IMAGE_CACHER_WAIT_MS` request plus backoff and the next slot wait between attempts, and after the
  * last the request, its persist (`CALL_ATTEMPTS` x `CALL_TIMEOUT_MS` plus backoff) and the CDN
- * purges (`purgeUrlsOrThrow`'s per-batch bound, for the image host urls and then the deleted blobs).
+ * purges (`purgeUrlsOrThrow`'s per-batch bound, for the image host urls and the deleted blobs, once per
+ * host if those cannot be queued).
  * Raise the claim TTL if those add up to more than it.
  */
 async function withUrlClaim<T>(
@@ -2217,14 +2218,14 @@ export function hardDeleteStep({
 
 /**
  * Purges a retracted url's edge copies: its image host urls and the deleted blobs, which the edge
- * caches past their own headers. The retraction is sent once; a failed purge is queued and resent by
- * `retryRetractedEdgePurges`. The rows are gone, so the image host urls are keyed by id only.
+ * caches past their own headers. The retraction is sent once; the blob purges, and an image host
+ * purge that fails, are queued for `retryRetractedEdgePurges`. The rows are gone, so the image host
+ * urls are keyed by id only.
  */
 async function purgeHardDeleteEdge(url: string, ids: number[], blobUrls: string[]) {
   const hostUrls = uniq(
     [null, ...ids].flatMap((id) => getImageEdgePurgeUrls({ url, id, name: null, type: null }))
   );
-  // Purged apart, so a refused blob url never costs the image host urls batched with it.
   const purged = await Promise.all([
     purgeRetractedEdge(url, hostUrls, 'hard-delete'),
     purgeRetractedBlobs(url, blobUrls, 'hard-delete'),

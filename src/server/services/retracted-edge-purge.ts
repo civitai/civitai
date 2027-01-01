@@ -2,9 +2,11 @@ import { Prisma } from '@prisma/client';
 import { groupBy, uniq } from 'lodash-es';
 import { env } from '~/env/server';
 import {
-  CloudflarePurgeBusyError,
   filePurgePrefix,
+  metRateLimit,
+  PACED_PURGE_INTERVAL_MS,
   PURGE_BATCH_SIZE,
+  PURGE_TIMEOUT_MS,
   purgeUrlsOrThrow,
   unpurgedUrls,
 } from '~/server/cloudflare/client';
@@ -13,7 +15,8 @@ import { logToAxiom, safeError } from '~/server/logging/client';
 
 /**
  * What a purge belongs to. `deleted-takedown` is a takedown of an image already deleted, as
- * `syncCdnAccess` tells the two apart. Stored in the queue, so an older version must cope with it.
+ * `syncCdnAccess` tells the two apart. Stored in the queue, so a version that does not know a value
+ * must still handle the row.
  */
 export type PurgeBy = 'takedown' | 'deleted-takedown' | 'hard-delete' | 'image-delete';
 
@@ -21,27 +24,31 @@ export type PurgeBy = 'takedown' | 'deleted-takedown' | 'hard-delete' | 'image-d
 const RETRY_FOR_HOURS = 48;
 const MIN_ATTEMPTS_TO_GIVE_UP = 5;
 const MAX_BACKOFF_MINUTES = 60;
-/** A queued purge waits this long first, so it is not resent into the window that just refused it. */
+/** The wait before resending a purge queued because it failed, and after a 429. */
 const FIRST_RETRY_MINUTES = 2;
 const CLAIM_MINUTES = 5;
 
 let lastBusyAt = 0;
 
-/** Whether any part of a purge failure was a 429. Remembered, so the queue holds off in the same run. */
+/** Whether a purge failure met a 429. Remembered, so the queue holds off in the same run. */
 export function noteEdgePurgeBusy(error: unknown) {
-  const parts = (error as { errors?: unknown[] } | null)?.errors ?? [];
-  const busy =
-    error instanceof CloudflarePurgeBusyError ||
-    parts.some((part) => (part as { statusCode?: unknown } | null)?.statusCode === 429);
+  const busy = metRateLimit(error);
   if (busy) lastBusyAt = Date.now();
   return busy;
 }
 
 /** Joined into one send, which goes out in requests of `PURGE_BATCH_SIZE`. */
 const MAX_URLS_PER_SEND = 500;
-/** Paced at one path request every two seconds, so about 40 seconds of a run. */
-const MAX_REQUESTS_PER_RUN = 20;
-/** From this many failed resends a row is sent alone, so one bad url cannot hold up the rest. */
+/** No send starts later than this after the job's run started, unless `MIN_RUN_MS` allows longer. */
+const RUN_ENDS_AFTER_MS = 50_000;
+/** What the queue gets when the steps before it took most of the run. */
+const MIN_RUN_MS = 10_000;
+/** What the pace allows in a whole run, whatever the setting says. */
+const MAX_URLS_PER_RUN = (RUN_ENDS_AFTER_MS / PACED_PURGE_INTERVAL_MS) * PURGE_BATCH_SIZE;
+/**
+ * A row with this many failed resends is sent alone, so one bad url cannot hold up the rest. Joined
+ * again once such a row of its host and tier is purged in the run.
+ */
 const SOLO_AFTER_ATTEMPTS = 3;
 
 /**
@@ -126,9 +133,9 @@ function onOtherHosts(urls: string[], hosts: string[]) {
 }
 
 /**
- * Purges a deleted public blob's urls by path, on the hosts they name and on the other configured
- * ones. A takedown's own urls go out at once; everything else is queued, one row per host, and sent
- * by `retryRetractedEdgePurges`. Never throws.
+ * Purges a deleted public blob's urls on the hosts they name and the other configured ones. A
+ * `takedown`'s own urls go out at once; the rest are queued, one row per host, for
+ * `retryRetractedEdgePurges`. Never throws.
  */
 export async function purgeRetractedBlobs(imageKey: string, urls: string[], by: PurgeBy) {
   if (!urls.length) return true;
@@ -137,7 +144,7 @@ export async function purgeRetractedBlobs(imageKey: string, urls: string[], by: 
     logToAxiom({
       type: 'error',
       name: 'public-blob-purge-no-path',
-      message: 'public blob urls that do not name one complete file; purged by exact url',
+      message: 'public blob urls purged by url',
       imageKey,
       payload: { urls: noPath },
     });
@@ -176,7 +183,7 @@ async function queueBlobPurges(imageKey: string, groups: string[][], by: PurgeBy
       type: 'error',
       name: `cdn-access-${by}-edge-purge-not-queued`,
       message: failedHosts.length
-        ? `${by} edge purge could not be queued and failed when sent once; left to the edge TTL`
+        ? `${by} edge purge could not be queued and failed when sent once`
         : `${by} edge purge could not be queued; sent once instead`,
       imageKey,
       error: safeError(queueError),
@@ -192,49 +199,53 @@ type QueuedPurge = {
   urls: string[];
   by: PurgeBy;
   host: string;
+  solo: boolean;
   expired: boolean;
 };
 
-const ROW_HOST = Prisma.raw(`lower(split_part(urls[1], '/', 3))`);
+const ROW_HOST = Prisma.raw(`COALESCE(lower(split_part(urls[1], '/', 3)), '')`);
 const ROW_SOLO = Prisma.raw(`attempts >= ${SOLO_AFTER_ATTEMPTS}`);
-
-/** Most urgent first. A group not listed here (written by a newer version) goes with the last. */
-const PURGE_TIERS: PurgeBy[][] = [
-  ['takedown'],
-  ['hard-delete'],
-  ['deleted-takedown', 'image-delete'],
-];
+/** Most urgent first. The last also takes any other `by` value. */
 const ROW_TIER = Prisma.raw(
-  `CASE ${PURGE_TIERS.slice(0, -1)
-    .map((tier, i) => `WHEN "by" IN (${tier.map((by) => `'${by}'`).join(', ')}) THEN ${i}`)
-    .join(' ')} ELSE ${PURGE_TIERS.length - 1} END`
+  `CASE "by" WHEN 'takedown' THEN 0 WHEN 'hard-delete' THEN 1 ELSE 2 END`
 );
+const TIERS = [0, 1, 2];
 
 /**
- * Claims the rows of one send: a tier's due rows on one host, oldest first. Hosts go in their
- * configured order, after any host not configured.
+ * Claims the rows of one send: a tier's due rows on one host, oldest first, and solo rows after all
+ * others. Hosts go in their configured order, after any host not configured. Solo rows are joined
+ * again on a host in `recovered`.
  */
-function claimNextRequest(tier: number, maxUrls: number, hosts: string[], skipHosts: string[]) {
+function claimNextSend(
+  tier: number,
+  maxUrls: number,
+  { hosts, failed, recovered }: { hosts: string[]; failed: string[]; recovered: string[] }
+) {
   return dbWrite.$queryRaw<QueuedPurge[]>`
-    WITH head AS (
-      SELECT ${ROW_HOST} AS host, ${ROW_SOLO} AS solo
+    WITH due AS MATERIALIZED (
+      SELECT id, "createdAt", cardinality(urls) AS n, ${ROW_HOST} AS host, ${ROW_SOLO} AS solo
       FROM "RetractedEdgePurgeRetry"
       WHERE "nextAttemptAt" <= now() AND ${ROW_TIER} = ${tier}::int
-        AND NOT (${ROW_HOST} = ANY(${skipHosts}::text[]))
-      ORDER BY array_position(${hosts}::text[], ${ROW_HOST}) NULLS FIRST, 1, 2, "createdAt", id
+    ),
+    head AS (
+      SELECT host, solo FROM due
+      WHERE NOT (host = ANY(${failed}::text[]))
+      ORDER BY solo, array_position(${hosts}::text[], host) NULLS FIRST, host, "createdAt", id
       LIMIT 1
     ),
-    locked AS (
-      SELECT id, "createdAt", cardinality(urls) AS n
-      FROM "RetractedEdgePurgeRetry"
-      WHERE "nextAttemptAt" <= now() AND ${ROW_TIER} = ${tier}::int
-        AND (${ROW_HOST}, ${ROW_SOLO}) = (SELECT host, solo FROM head)
+    picked AS (
+      SELECT due.* FROM due JOIN head USING (host, solo)
       ORDER BY "createdAt", id
       LIMIT ${MAX_URLS_PER_SEND}
-      FOR UPDATE SKIP LOCKED
+    ),
+    locked AS (
+      SELECT r.id, picked."createdAt", picked.n, picked.solo AND NOT (picked.host = ANY(${recovered}::text[])) AS alone
+      FROM "RetractedEdgePurgeRetry" r JOIN picked ON picked.id = r.id
+      WHERE r."nextAttemptAt" <= now()
+      FOR UPDATE OF r SKIP LOCKED
     ),
     sized AS (
-      SELECT id, sum(n) OVER w AS total, row_number() OVER w AS rn
+      SELECT id, alone, sum(n) OVER w AS total, row_number() OVER w AS rn
       FROM locked WINDOW w AS (ORDER BY "createdAt", id)
     )
     UPDATE "RetractedEdgePurgeRetry"
@@ -242,9 +253,9 @@ function claimNextRequest(tier: number, maxUrls: number, hosts: string[], skipHo
     WHERE id IN (
       SELECT id FROM sized
       -- The first row always goes, so one larger than the cap is not stuck.
-      WHERE rn = 1 OR (total <= ${maxUrls} AND NOT (SELECT solo FROM head))
+      WHERE rn = 1 OR (total <= ${maxUrls} AND NOT alone)
     )
-    RETURNING id, "imageKey", urls, "by", ${ROW_HOST} AS host,
+    RETURNING id, "imageKey", urls, "by", ${ROW_HOST} AS host, ${ROW_SOLO} AS solo,
       attempts + 1 >= ${Prisma.raw(String(MIN_ATTEMPTS_TO_GIVE_UP))}
         AND "createdAt" <= now() - interval '${Prisma.raw(
           String(RETRY_FOR_HOURS)
@@ -253,11 +264,11 @@ function claimNextRequest(tier: number, maxUrls: number, hosts: string[], skipHo
 }
 
 /**
- * Keeps a failed row with what is still unpurged, or gives it up. True when it was given up. A 429
- * says nothing about the row, so it costs no attempt.
+ * Keeps a failed row with what is still unpurged, or gives it up. True when it was given up. Not
+ * `charged` costs no attempt: a failure that says nothing about the row itself.
  */
-async function recordFailedResend(row: QueuedPurge, unpurged: string[], busy: boolean) {
-  if (busy) {
+async function recordFailedResend(row: QueuedPurge, unpurged: string[], charged: boolean) {
+  if (!charged) {
     await dbWrite.$executeRaw`
       UPDATE "RetractedEdgePurgeRetry"
       SET urls = ${unpurged}::text[],
@@ -269,7 +280,7 @@ async function recordFailedResend(row: QueuedPurge, unpurged: string[], busy: bo
     logToAxiom({
       type: 'error',
       name: `cdn-access-${row.by}-edge-purge-gave-up`,
-      message: `${row.by} edge purge still failing after ${RETRY_FOR_HOURS}h; left to the edge TTL`,
+      message: `${row.by} edge purge still failing after ${RETRY_FOR_HOURS}h; gave up`,
       imageKey: row.imageKey,
       payload: { host: row.host },
     });
@@ -291,18 +302,13 @@ async function recordFailedResend(row: QueuedPurge, unpurged: string[], busy: bo
  * a row outlives the retry window, as one that only meets 429s is never given up.
  */
 async function logBacklog() {
-  const [backlog] = await dbWrite.$queryRaw<
-    { waiting: number; oldestMinutes: number; overdue: number }[]
-  >`
+  const [backlog] = await dbWrite.$queryRaw<{ waiting: number; oldestMinutes: number }[]>`
     SELECT count(*)::int AS waiting,
-      COALESCE(floor(extract(epoch FROM now() - min("createdAt")) / 60), 0)::int AS "oldestMinutes",
-      (count(*) FILTER (
-        WHERE "createdAt" <= now() - interval '${Prisma.raw(String(RETRY_FOR_HOURS))} hours'
-      ))::int AS overdue
+      COALESCE(floor(extract(epoch FROM now() - min("createdAt")) / 60), 0)::int AS "oldestMinutes"
     FROM "RetractedEdgePurgeRetry"`;
   if (backlog.waiting)
     logToAxiom({
-      type: backlog.overdue ? 'error' : 'info',
+      type: backlog.oldestMinutes >= RETRY_FOR_HOURS * 60 ? 'error' : 'info',
       name: 'cdn-access-edge-purge-backlog',
       message: 'edge purges waiting in the queue',
       payload: backlog,
@@ -310,42 +316,78 @@ async function logBacklog() {
   return backlog;
 }
 
+let capLogged = false;
+function logCapAbovePace() {
+  const setting = env.EDGE_PURGE_QUEUE_MAX_URLS_PER_RUN;
+  if (capLogged || setting <= MAX_URLS_PER_RUN) return;
+  capLogged = true;
+  logToAxiom({
+    type: 'warning',
+    name: 'edge-purge-queue-cap-config',
+    message: 'EDGE_PURGE_QUEUE_MAX_URLS_PER_RUN is above what a run can send',
+    payload: { setting, max: MAX_URLS_PER_RUN },
+  });
+}
+
 /**
- * Sends queued edge purges, at most `maxUrls` urls a run, joining rows of one host.
- * Tiers go in order, and each later one keeps about a fifth of the run, so none can hold up another.
- * A failure ends that host's turn for the run. A 429 ends the run, and one since `busySince` (the
- * start of the caller's run) means nothing is sent at all.
+ * Sends queued edge purges, about `maxUrls` urls a run, joining rows of one host. Tiers go in order,
+ * and each later one keeps about a fifth of the run's urls and requests. A failure ends that host's
+ * turn for the run, or this turn of its tier for a solo row. A 429 ends the run, and one since
+ * `busySince` (the start of the caller's run) means nothing is sent at all.
  */
 export async function retryRetractedEdgePurges({
   maxUrls = env.EDGE_PURGE_QUEUE_MAX_URLS_PER_RUN,
   busySince = Infinity,
 } = {}) {
+  logCapAbovePace();
+  const now = Date.now();
+  const stopAt = Math.max(Math.min(busySince, now) + RUN_ENDS_AFTER_MS, now + MIN_RUN_MS);
+  const maxRequests = Math.floor((stopAt - now) / PACED_PURGE_INTERVAL_MS);
   const hosts = publicBlobPurgeHosts();
-  const totals = { purged: 0, failed: 0, gaveUp: 0, busy: lastBusyAt >= busySince };
   const failedHosts: string[] = [];
-  const share = Math.ceil((maxUrls - 1) / 5);
-  const tiers = PURGE_TIERS.map((_, tier) => tier);
+  const totals = { purged: 0, failed: 0, gaveUp: 0, busy: lastBusyAt >= busySince };
+  const fifth = (total: number) => Math.ceil((total - 1) / 5);
+  const left = { urls: maxUrls, requests: maxRequests };
   // A second pass gives what the later tiers left unused back to the earlier ones.
   const turns = [
-    ...tiers.map((tier) => ({ tier, keep: share * (tiers.length - 1 - tier) })),
-    ...tiers.map((tier) => ({ tier, keep: 0 })),
+    ...TIERS.map((tier) => ({ tier, later: TIERS.length - 1 - tier })),
+    ...TIERS.map((tier) => ({ tier, later: 0 })),
   ];
-  let left = maxUrls;
-  let requests = 0;
-  for (const { tier, keep } of turns) {
-    while (!totals.busy && left > keep && requests < MAX_REQUESTS_PER_RUN) {
-      const room = Math.min(left - keep, MAX_URLS_PER_SEND);
-      const rows = await claimNextRequest(tier, room, hosts, failedHosts);
+  for (const { tier, later } of turns) {
+    // What a row sent alone says of its host holds for its tier only.
+    const stopped: string[] = [];
+    const recovered: string[] = [];
+    const keep = { urls: fifth(maxUrls) * later, requests: fifth(maxRequests) * later };
+    while (
+      !totals.busy &&
+      left.urls > keep.urls &&
+      left.requests > keep.requests &&
+      Date.now() < stopAt
+    ) {
+      const room = Math.min(
+        left.urls - keep.urls,
+        (left.requests - keep.requests) * PURGE_BATCH_SIZE,
+        MAX_URLS_PER_SEND,
+        // Fewer requests a send near the end, so one that times out ends soon after `stopAt`.
+        Math.ceil((stopAt - Date.now()) / PURGE_TIMEOUT_MS) * PURGE_BATCH_SIZE
+      );
+      const rows = await claimNextSend(tier, room, {
+        hosts,
+        failed: [...failedHosts, ...stopped],
+        recovered,
+      });
       if (!rows.length) break;
       const count = Math.max(rows.flatMap((row) => row.urls).length, 1);
-      requests += Math.ceil(count / PURGE_BATCH_SIZE);
-      left -= count;
+      left.urls -= count;
+      left.requests -= Math.ceil(count / PURGE_BATCH_SIZE);
       const sent = await resend(rows);
       totals.purged += sent.purged;
       totals.failed += sent.failed;
       totals.gaveUp += sent.gaveUp;
       totals.busy = sent.busy;
-      if (sent.failed || sent.gaveUp) failedHosts.push(rows[0].host);
+      const [{ host, solo }] = rows;
+      if (sent.failed || sent.gaveUp) (solo ? stopped : failedHosts).push(host);
+      else if (solo) recovered.push(host);
     }
   }
   return { ...totals, ...(await logBacklog()) };
@@ -362,11 +404,13 @@ async function resend(rows: QueuedPurge[]) {
     result.busy = noteEdgePurgeBusy(error);
     unpurged = new Set(unpurgedUrls(error) ?? urls);
   }
+  // A 429, or a joined send of rows due to go alone, where any of them may be the refused one.
+  const charged = !result.busy && !(rows[0].solo && rows.length > 1);
   const done: number[] = [];
   for (const row of rows) {
     const still = row.urls.filter((url) => unpurged.has(url));
     if (!still.length) done.push(row.id);
-    else if (await recordFailedResend(row, still, result.busy)) result.gaveUp++;
+    else if (await recordFailedResend(row, still, charged)) result.gaveUp++;
     else result.failed++;
   }
   if (done.length)

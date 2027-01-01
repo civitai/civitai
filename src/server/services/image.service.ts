@@ -644,14 +644,11 @@ export async function purgeResizeCache({
 
     // Sent whenever the secret is configured, rather than only on a retracting call, so THIS
     // caller does not have to be redeployed in step with a change on the service side.
-    //
-    // What the service does with a missing header is not observable from this repo; the `!res.ok`
-    // branch below is the only thing that makes a rejection visible here.
     const headers: Record<string, string> = {};
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
     }
-    // Read from a retraction's answer; purged after the slot is freed.
+    // Read from a retraction's answer; handed to `purgeRetractedBlobs` after the slot is freed.
     let blobUrls: string[] = [];
 
     // 🔴 A retraction waits for the answer. The service does not stop a retraction when the caller

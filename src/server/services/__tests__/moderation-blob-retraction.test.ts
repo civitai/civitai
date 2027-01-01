@@ -861,6 +861,22 @@ describe('a retraction purges the blobs it deleted at the edge', () => {
       new Response(JSON.stringify({ publicBlobRetraction: WHOLE, ...body }), { status: 200 })
     );
   const purgedPaths = () => mockCfPurge.mock.calls.map((c) => c[1].prefixes);
+  // The queue cannot be written, so the purge goes out directly.
+  beforeEach(() => {
+    dbMock.dbWrite.$executeRaw.mockReset().mockRejectedValue(new Error('queue down'));
+  });
+
+  it('queues the deleted blobs as an image delete', async () => {
+    dbMock.dbWrite.$executeRaw.mockResolvedValue(1);
+    answer({ retracted: [{ variant: '450', url: BLOB }] });
+    await purgeResizeCache({ url: KEY, retractPublicBlobs: true });
+    const [strings, ...values] = dbMock.dbWrite.$executeRaw.mock.calls[0] as unknown as [
+      TemplateStringsArray,
+      ...never[]
+    ];
+    expect(Prisma.sql(strings, ...values).values).toEqual([KEY, [BLOB], 'image-delete']);
+    expect(purgedPaths()).toEqual([]);
+  });
 
   it('purges the deleted blobs the answer names', async () => {
     answer({ retracted: [{ variant: '450', url: BLOB }, { variant: 'tagged' }] });

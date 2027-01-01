@@ -10,9 +10,8 @@ vi.mock('cloudflare', () => ({
 
 // The client is built when the module loads, from these.
 envMock.set({ CF_ZONE_ID: 'zone', CF_API_TOKEN: 'token' });
-const { filePurgePrefix, purgeUrlsOrThrow, CloudflarePurgeBusyError, unpurgedUrls } = await import(
-  '~/server/cloudflare/client'
-);
+const { filePurgePrefix, metRateLimit, purgeUrlsOrThrow, CloudflarePurgeBusyError, unpurgedUrls } =
+  await import('~/server/cloudflare/client');
 
 /** The client's HTTP error: a status on `statusCode`. */
 const httpError = (statusCode: number) =>
@@ -65,6 +64,7 @@ describe('purgeUrlsOrThrow', () => {
     const error = await purgeUrlsOrThrow(urls).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(AggregateError);
     expect(error).not.toBeInstanceOf(CloudflarePurgeBusyError);
+    expect(metRateLimit(error)).toBe(true);
   });
 
   it('names only the failed batches as unpurged', async () => {
@@ -134,6 +134,8 @@ describe('purging files by path', () => {
     'https://blobs.example/file/public/%2e%2e/A.jpg',
     'https://blobs.example/file/public/.jpg',
     'https://blobs.example/file/public/A',
+    'https://blobs.example/file/public/a\\A.jpg',
+    'https://blobs.example/file/public/a%2FA.jpg',
     'https://blobs.example/other/public/A.jpg',
     '/file/public/A.jpg',
   ])('never sends %s as a path', async (url) => {
@@ -142,19 +144,19 @@ describe('purging files by path', () => {
     expect(params()).toEqual([{ files: [url] }]);
   });
 
-  it('starts at most one path request every two seconds when paced', async () => {
+  it('starts at most one request a second when paced', async () => {
     const startedAt: number[] = [];
     mockCfPurge.mockImplementation(async () => void startedAt.push(Date.now()));
     await settle(
       Promise.all(
-        ['A.jpg', 'B.jpg', 'C.jpg'].map((n) =>
+        ['A.jpg', 'B', 'C.jpg'].map((n) =>
           purgeUrlsOrThrow([file(n)], { filesByPath: true, paced: true })
         )
       )
     );
     expect(startedAt).toHaveLength(3);
-    expect(startedAt[1] - startedAt[0]).toBeGreaterThanOrEqual(2000);
-    expect(startedAt[2] - startedAt[1]).toBeGreaterThanOrEqual(2000);
+    expect(startedAt[1] - startedAt[0]).toBeGreaterThanOrEqual(1000);
+    expect(startedAt[2] - startedAt[1]).toBeGreaterThanOrEqual(1000);
   });
 
   it('reports what a busy answer left unpurged as full urls', async () => {

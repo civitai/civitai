@@ -4078,7 +4078,7 @@ describe('hard deletes', () => {
     expect(refused).toHaveLength(1);
     purged.length = 0;
 
-    // Not resent into the same rate-limit window it was just refused in.
+    // The refused urls are not resent into the window that refused them; the queued blob is sent.
     await retryRetractedEdgePurges();
     expect(purged).toEqual([[BLOB]]);
     purged.length = 0;
@@ -4784,6 +4784,187 @@ describe('edge purge retry', () => {
     expect((await queued()).map((r) => r.urls)).toEqual([[bad]]);
   });
 
+  it('keeps a share of the requests for deletions when many rows go alone', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", attempts)
+              SELECT 'k' || n, ARRAY['https://h' || n || '.example/1'], b, 3
+              FROM generate_series(1, 60) n, unnest(ARRAY['takedown', 'deleted-takedown']) b`;
+    await retryRetractedEdgePurges();
+    expect(purged).toHaveLength(50);
+    expect((await queued()).filter((r) => r.by === 'deleted-takedown')).toHaveLength(40);
+  });
+
+  it('gives the whole run to takedowns when nothing else waits', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
+              SELECT 'k' || n, ARRAY['https://a.example/' || n], 'takedown'
+              FROM generate_series(1, 30) n`;
+    await retryRetractedEdgePurges({ maxUrls: 20 });
+    expect(purged.flat()).toHaveLength(20);
+  });
+
+  it('sends takedowns, then hard deletes, then deletions, spaced out and by path', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
+              VALUES ('d', ARRAY['/d'], 'image-delete'), ('c', ARRAY['/c'], 'deleted-takedown'),
+                     ('b', ARRAY['/b'], 'hard-delete'), ('a', ARRAY['/a'], 'takedown')`;
+    await retryRetractedEdgePurges();
+    expect(purged.map((urls) => [...urls].sort())).toEqual([['/a'], ['/b'], ['/c', '/d']]);
+    for (const [, options] of purgeUrlsOrThrow.mock.calls as unknown as [string[], unknown][])
+      expect(options).toMatchObject({ filesByPath: true, paced: true });
+  });
+
+  it('ends 50 seconds into the job run, and always gets 10', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
+              SELECT 'k' || n, ARRAY['https://h' || n || '.example/1'], 'takedown'
+              FROM generate_series(1, 200) n`;
+    // A fresh module has met no busy answer yet.
+    vi.resetModules();
+    const fresh = await import('~/server/services/retracted-edge-purge');
+    await fresh.retryRetractedEdgePurges({ busySince: Date.now() - 30_000 });
+    expect(purged.length).toBeGreaterThanOrEqual(19);
+    expect(purged.length).toBeLessThanOrEqual(20);
+    purged.length = 0;
+    await fresh.retryRetractedEdgePurges({ busySince: Date.now() - 300_000 });
+    expect(purged).toHaveLength(10);
+  });
+
+  it('starts no send after that when the CDN is slow', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
+              SELECT 'k' || n, ARRAY['https://h' || n || '.example/1'], 'takedown'
+              FROM generate_series(1, 200) n`;
+    const start = Date.now();
+    let late = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => start + late);
+    purgeUrlsOrThrow.mockImplementation(async (urls: string[]) => {
+      late += 4_900;
+      purged.push(urls);
+    });
+    try {
+      await retryRetractedEdgePurges();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(purged).toHaveLength(11);
+  });
+
+  it('logs a cap above what a run can send, once', async () => {
+    setEnv({ EDGE_PURGE_QUEUE_MAX_URLS_PER_RUN: 9000 });
+    await retryRetractedEdgePurges();
+    await retryRetractedEdgePurges();
+    expect(logsOf('warning', 'edge-purge-queue-cap-config')).toMatchObject([
+      { payload: { setting: 9000, max: 5000 } },
+    ]);
+  });
+
+  it.each([
+    ['1 hour', 'info', 60],
+    ['49 hours', 'error', 49 * 60],
+  ])('logs how much waits and since when, %s old as %s', async (age, type, oldestMinutes) => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", "createdAt", "nextAttemptAt")
+              VALUES ('a', ARRAY['/a'], 'takedown', now() - ${age}::interval, now() + interval '1 hour')`;
+    await retryRetractedEdgePurges();
+    expect(logsOf(type, 'cdn-access-edge-purge-backlog')).toMatchObject([
+      { payload: { waiting: 1, oldestMinutes } },
+    ]);
+  });
+
+  it('keeps a young row however often it failed', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", attempts, "createdAt")
+              VALUES ('a', ARRAY['/a'], 'takedown', 20, now() - interval '47 hours')`;
+    purgeFails = 1;
+    expect(await retryRetractedEdgePurges()).toMatchObject({ failed: 1, gaveUp: 0 });
+    expect(await queued()).toHaveLength(1);
+  });
+
+  it('sends rows that never failed ahead of rows that go alone', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", attempts)
+              SELECT 'old' || n, ARRAY['https://a' || n || '.example/1'], 'takedown', 3
+              FROM generate_series(1, 30) n`;
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
+              VALUES ('new', ARRAY['https://z.example/1'], 'takedown')`;
+    await retryRetractedEdgePurges();
+    expect(purged[0]).toEqual(['https://z.example/1']);
+  });
+
+  it("joins a host's rows again once one that went alone is purged", async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", attempts)
+              SELECT 'k' || n, ARRAY['https://a.example/' || n], 'takedown', 4
+              FROM generate_series(1, 100) n`;
+    await retryRetractedEdgePurges();
+    expect(purged.map((urls) => urls.length)).toEqual([1, 99]);
+    expect(await queued()).toEqual([]);
+  });
+
+  it('never charges or gives up rows refused together after one that went alone is purged', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", attempts, "createdAt")
+              SELECT 'k' || n, ARRAY['https://a.example/' || n], 'takedown', 4,
+                now() - interval '49 hours' + n * interval '1 second'
+              FROM generate_series(1, 5) n`;
+    purgeUrlsOrThrow.mockImplementation(async (urls: string[]) => {
+      if (urls.includes('https://a.example/3')) throw new Error('refused');
+      purged.push(urls);
+    });
+    expect(await retryRetractedEdgePurges()).toMatchObject({ purged: 1, gaveUp: 0 });
+    expect((await queued()).map((r) => r.attempts)).toEqual([4, 4, 4, 4]);
+    for (let run = 0; run < 3; run++) {
+      await sql`UPDATE "RetractedEdgePurgeRetry" SET "nextAttemptAt" = now()`;
+      await retryRetractedEdgePurges();
+    }
+    expect(purged.flat().sort()).toEqual([1, 2, 4, 5].map((n) => `https://a.example/${n}`));
+    expect(errorLogs('cdn-access-takedown-edge-purge-gave-up')).toHaveLength(1);
+  });
+
+  it("does not hold up a host's later groups for one refused row", async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", attempts)
+              VALUES ('bad', ARRAY['https://a.example/bad'], 'hard-delete', 3),
+                     ('good', ARRAY['https://a.example/good'], 'image-delete', 0)`;
+    purgeUrlsOrThrow.mockImplementation(async (urls: string[]) => {
+      if (urls.includes('https://a.example/bad')) throw new Error('refused');
+      purged.push(urls);
+    });
+    await retryRetractedEdgePurges();
+    expect(purged).toEqual([['https://a.example/good']]);
+  });
+
+  it('sends a row alone in each group, whatever an earlier group of its host showed', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by", attempts)
+              VALUES ('a', ARRAY['https://a.example/1'], 'takedown', 3),
+                     ('b', ARRAY['https://a.example/bad'], 'hard-delete', 3),
+                     ('c', ARRAY['https://a.example/2'], 'hard-delete', 3)`;
+    purgeUrlsOrThrow.mockImplementation(async (urls: string[]) => {
+      if (urls.includes('https://a.example/bad')) throw new Error('refused');
+      purged.push(urls);
+    });
+    await retryRetractedEdgePurges();
+    expect((await queued()).map((r) => r.attempts)).toContain(4);
+    await retryRetractedEdgePurges();
+    expect(purged.flat()).toContain('https://a.example/2');
+  });
+
+  it('sends fewer urls at a time near the end of the run', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
+              SELECT 'k' || n, ARRAY['https://a.example/' || n], 'takedown'
+              FROM generate_series(1, 1000) n`;
+    vi.resetModules();
+    const fresh = await import('~/server/services/retracted-edge-purge');
+    await fresh.retryRetractedEdgePurges({ maxUrls: 5000, busySince: Date.now() - 300_000 });
+    expect(Math.max(...purged.map((urls) => urls.length))).toBe(200);
+  });
+
+  it('keeps its job lock when the trigger hangs up', () => {
+    expect(cdnAccessSync.options.keepLockOnDisconnect).toBe(true);
+  });
+
+  it('drains while the sync is switched off', async () => {
+    await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
+              VALUES ('a', ARRAY['/a'], 'image-delete')`;
+    isFlipt.mockImplementation(async () => false);
+    try {
+      expect(await cdnAccessSync.run({}).result).toMatchObject({ reason: 'flag-off' });
+    } finally {
+      isFlipt.mockImplementation(async () => true);
+    }
+    expect(purged).toEqual([['/a']]);
+  });
+
   it('sends nothing when an earlier purge of the same job run was refused as busy', async () => {
     await sql`INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
               VALUES ('a', ARRAY['/a'], 'takedown')`;
@@ -4856,13 +5037,15 @@ describe('the hosts to purge for a public blob', () => {
     await takeDown(1);
     await cdnAccessSync.run({}).result;
     for (const host of HOSTS) expect(purged).toContainEqual([on(host, u(1))]);
-    // The image host urls stay as they are, and nothing is left over.
+    // Its own url goes by path, without waiting its turn.
+    expect(purgeUrlsOrThrow).toHaveBeenCalledWith([on(HOSTS[0], u(1))], { filesByPath: true });
+    // The image host urls go by url, and the queue is empty.
     expect(purged).toHaveLength(HOSTS.length + 1);
     expect(await queued()).toEqual([]);
   });
 
   it.each(['takedown', 'deletion'])(
-    'purges what a partly failed %s deleted, which its retry no longer names',
+    'purges the urls in a partly failed %s answer',
     async (kindOf) => {
       fetchFake.mockImplementationOnce(async (input: string, init?: { method?: string }) => {
         calls.push({ method: init?.method ?? 'GET', path: input.replace(CACHER, '') });
@@ -4874,7 +5057,12 @@ describe('the hosts to purge for a public blob', () => {
       });
       if (kindOf === 'takedown') await takeDown(1);
       else await deleteByModerator(1, 1);
-      await cdnAccessSync.run({}).result;
+      await syncCdnAccess();
+      expect(purged.flat().includes(on(HOSTS[0], 'partial'))).toBe(kindOf === 'takedown');
+      expect(new Set((await queued()).map((r) => r.by))).toEqual(
+        new Set([kindOf === 'takedown' ? 'takedown' : 'deleted-takedown'])
+      );
+      await retryRetractedEdgePurges();
       expect(callsFor(u(1))).toEqual(['retract', 'retract']);
       for (const host of HOSTS) expect(purged.flat()).toContain(on(host, 'partial'));
     }
@@ -4905,6 +5093,45 @@ describe('the hosts to purge for a public blob', () => {
     );
   });
 
+  it.each([
+    ['a whole answer', 200],
+    ['a partly failed one', 503],
+  ])("queues a deleted image's retried retraction as a deletion, on %s", async (_, status) => {
+    combinedOk.add(GONE);
+    await sql`INSERT INTO "JobQueue" ("entityId", "entityType", type, data)
+              VALUES (7, 'Image', 'ImageCdnPersistRetry',
+                      ${JSON.stringify({ url: GONE, retract: true, purgeEdge: false })}::jsonb)`;
+    fetchFake.mockImplementationOnce(async (input: string, init?: { method?: string }) => {
+      calls.push({ method: init?.method ?? 'GET', path: input.replace(CACHER, '') });
+      const body = { ...FULL_RETRACTION, retracted: [{ variant: '450', url: on(HOSTS[0], 'x') }] };
+      return new Response(JSON.stringify(body), { status });
+    });
+    await retryTakedownPersists();
+    expect(purged).toEqual([]);
+    const rows = (await queued()).filter((r) => r.urls[0].endsWith(path('x')));
+    expect(rows.map((r) => r.by)).toEqual(HOSTS.map(() => 'deleted-takedown'));
+  });
+
+  it('sends nothing more in a run once a blob purge was refused as busy', async () => {
+    await takeDown(1);
+    const { CloudflarePurgeBusyError } = await import('~/server/cloudflare/client');
+    purgeUrlsOrThrow.mockImplementation(async (urls: string[]) => {
+      if (urls[0] === on(HOSTS[0], u(1))) throw new CloudflarePurgeBusyError([]);
+      purged.push(urls);
+    });
+    await cdnAccessSync.run({}).result;
+    expect(purged.flat().filter((url) => url.includes('/file/'))).toEqual([]);
+    expect(await queued()).toHaveLength(HOSTS.length);
+  });
+
+  it('purges by url, and logs, a url that names no file', async () => {
+    const { purgeRetractedBlobs } = await import('~/server/services/retracted-edge-purge');
+    const url = `https://${HOSTS[0]}/file/public/`;
+    await purgeRetractedBlobs('a', [url], 'takedown');
+    expect(purged).toEqual([[url]]);
+    expect(errorLogs('public-blob-purge-no-path')).toMatchObject([{ payload: { urls: [url] } }]);
+  });
+
   it('sends the other hosts once when they cannot be queued', async () => {
     const { purgeRetractedBlobs } = await import('~/server/services/retracted-edge-purge');
     await sql`ALTER TABLE "RetractedEdgePurgeRetry" RENAME TO "RetractedEdgePurgeRetryGone"`;
@@ -4915,6 +5142,24 @@ describe('the hosts to purge for a public blob', () => {
     }
     expect(purged.flat().sort()).toEqual(HOSTS.map((host) => on(host, 'a')).sort());
     expect(errorLogs('cdn-access-takedown-edge-purge-not-queued')).toHaveLength(1);
+  });
+
+  it('sends every host once when none can be queued, whichever fails', async () => {
+    const { purgeRetractedBlobs } = await import('~/server/services/retracted-edge-purge');
+    purgeUrlsOrThrow.mockImplementation(async (urls: string[]) => {
+      if (urls[0].includes(HOSTS[1])) throw new Error('refused');
+      purged.push(urls);
+    });
+    await sql`ALTER TABLE "RetractedEdgePurgeRetry" RENAME TO "RetractedEdgePurgeRetryGone"`;
+    try {
+      expect(await purgeRetractedBlobs('a', [on(HOSTS[0], 'a')], 'hard-delete')).toBe(false);
+    } finally {
+      await sql`ALTER TABLE "RetractedEdgePurgeRetryGone" RENAME TO "RetractedEdgePurgeRetry"`;
+    }
+    expect(purged.flat()).toEqual([on(HOSTS[0], 'a'), on(HOSTS[2], 'a')]);
+    expect(errorLogs('cdn-access-hard-delete-edge-purge-not-queued')).toMatchObject([
+      { payload: { failedHosts: [HOSTS[1]] } },
+    ]);
   });
 
   it.each([
