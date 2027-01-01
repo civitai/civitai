@@ -80,7 +80,9 @@
       <h3 class="truncate font-semibold text-white">{row.modelName}</h3>
       <p class="text-sm text-dark-2">
         {row.versionName}{row.versionName ? ' · ' : ''}{formatLabel(row.format)}
-        {#if row.state === 'ready' && row.estimatedSizeKB}
+        {#if row.state === 'ready' && row.sizeKB}
+          · {formatSize(row.sizeKB)}
+        {:else if row.state === 'ready' && row.estimatedSizeKB}
           · ≈ {formatSize(row.estimatedSizeKB)}
         {/if}
       </p>
