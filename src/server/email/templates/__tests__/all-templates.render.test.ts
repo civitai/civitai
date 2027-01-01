@@ -179,13 +179,13 @@ describe('the open-deposit digest', () => {
   it('names each late deposit to check and why, and says when the search was cut short', () => {
     for (const part of digest({
       items: [{ paymentId: '1000000005', status: 'finished', reason: 'other_address_owner' }],
-      complete: false,
+      problem: 'stopped early',
     })) {
       expect(part).toContain('1000000005');
       expect(part).toContain('a different member than the address owner');
       expect(part).toContain('stopped early');
     }
-    for (const part of digest({ items: [], complete: false, error: 'list unavailable' }))
+    for (const part of digest({ items: [], problem: 'list unavailable' }))
       expect(part).toContain('list unavailable');
   });
 });

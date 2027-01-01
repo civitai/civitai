@@ -32,7 +32,7 @@ const item = {
   held: false,
 };
 const ledger = { missing: [], lookupFailed: 0, failedIds: [], notChecked: 0 };
-const late = { items: [], complete: true };
+const late = { items: [], problem: null };
 const run = () => watchOpenNowpaymentsJob.run({}).result as Promise<Record<string, unknown>>;
 
 beforeEach(() => {
@@ -147,10 +147,10 @@ describe('watch-open-nowpayments job', () => {
       'late deposits to check',
       {
         items: [{ paymentId: '1000000005', status: 'finished', reason: 'excluded' }],
-        complete: true,
+        problem: null,
       },
     ],
-    ['a late-deposit search that stopped early', { items: [], complete: false }],
+    ['a late-deposit search that stopped early', { items: [], problem: 'stopped early' }],
   ])('mails the digest for %s, with nothing else to report', async (_name, news) => {
     watchOpenDeposits.mockResolvedValueOnce({
       checked: 0,

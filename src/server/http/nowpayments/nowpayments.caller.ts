@@ -222,19 +222,23 @@ class NOWPaymentsCaller extends HttpCaller {
     };
   }
 
-  async getListPayments(params: {
-    limit?: number;
-    page?: number;
-    sortBy?: string;
-    orderBy?: string;
-    dateFrom?: string;
-    dateTo?: string;
-    invoiceId?: number;
-  }): Promise<NOWPayments.PaymentsListResponse | null> {
+  async getListPayments(
+    params: {
+      limit?: number;
+      page?: number;
+      sortBy?: string;
+      orderBy?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      invoiceId?: number;
+    },
+    { timeout }: { timeout?: number } = {}
+  ): Promise<NOWPayments.PaymentsListResponse | null> {
     const token = await this.authenticate();
     const response = await this.getRaw(`/payment/`, {
       queryParams: params,
       headers: { Authorization: `Bearer ${token}` },
+      timeout,
     });
     if (response.status === 404) return null;
     if (!response.ok) {

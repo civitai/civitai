@@ -2,7 +2,10 @@ import * as z from 'zod';
 import { isDepositComplete } from '~/server/common/chain-config';
 import { dbRead } from '~/server/db/client';
 import { dbKV } from '~/server/db/db-helpers';
-import type { LateDepositReason } from '~/server/email/templates/openCryptoDepositDigest.email';
+import {
+  LATE_DEPOSIT_REASONS,
+  type LateDepositReason,
+} from '~/server/email/templates/openCryptoDepositDigest.email';
 import nowpaymentsCaller from '~/server/http/nowpayments/nowpayments.caller';
 import type { NOWPayments } from '~/server/http/nowpayments/nowpayments.schema';
 import { getTransactionByExternalId } from '~/server/services/buzz.service';
@@ -20,14 +23,19 @@ export const RECONCILE_LOOKBACK_HOURS = 72;
 export const isLateDeposit = (createdAt: Date) =>
   dayjs.utc(createdAt).isBefore(dayjs.utc().subtract(RECONCILE_LOOKBACK_HOURS, 'hour'));
 
+const ids = z.array(z.number().int().positive()).transform((values) => new Set(values));
+const date = z.iso.datetime().transform((value) => new Date(value));
+
 /**
- * `{ since, excluded }`: late deposits are credited only when NowPayments changed them after `since`
- * and their id is not in `excluded`. Without a valid record none are credited.
+ * Written by hand. Late deposits are credited only when NowPayments changed them after `since`.
+ * `excluded` ids are left for a person and listed in the digest; `dismissed` ones are not listed.
+ * The late job does nothing without this record.
  */
 export const LATE_DEPOSITS_KEY = 'nowpayments:late-deposits';
 const lateDepositsRecord = z.object({
-  since: z.iso.datetime().transform((value) => new Date(value)),
-  excluded: z.array(z.number().int().positive()),
+  since: date,
+  excluded: ids,
+  dismissed: ids.optional(),
 });
 
 /** Payment ids whose IPN never arrived, so no CryptoDeposit row exists to poll. Kept out of the repo. */
@@ -35,56 +43,135 @@ export const WATCH_PAYMENT_IDS_KEY = 'nowpayments:watch-payment-ids';
 /** Listed ids support has confirmed nobody paid by hand. */
 export const WATCH_CREDIT_OK_KEY = 'nowpayments:watch-payment-ids-credit-ok';
 
-const paymentIds = z.array(z.unknown()).transform((ids) => new Set(ids));
-
-/** Who may be credited. Throws when a list cannot be read, so nothing is credited on a guess. */
-export async function readLateDepositRules() {
-  const [stored, watched, creditOk] = await Promise.all([
-    dbKV.get<unknown>(LATE_DEPOSITS_KEY),
-    dbKV.get<unknown>(WATCH_PAYMENT_IDS_KEY),
-    dbKV.get<unknown>(WATCH_CREDIT_OK_KEY),
-  ]);
+/** The hand-written record, empty when unset. Throws when it cannot be read or is invalid. */
+export async function readLateDepositRecord() {
+  const stored = await dbKV.get<unknown>(LATE_DEPOSITS_KEY);
   const record = stored == null ? null : lateDepositsRecord.parse(stored);
-  const excluded = new Set(record?.excluded);
-  const watchedIds = paymentIds.parse(watched ?? []);
-  const creditOkIds = paymentIds.parse(creditOk ?? []);
   return {
     since: record?.since ?? null,
-    excluded,
-    isAwaitingOk: (id: number) => watchedIds.has(id) && !creditOkIds.has(id),
+    excluded: record?.excluded ?? new Set<number>(),
+    dismissed: record?.dismissed ?? new Set<number>(),
   };
 }
 
-const PAGE_SIZE = 100;
-const MAX_PAGES = 10;
+/** Who may be credited. Throws when a list cannot be read, so nothing is credited on a guess. */
+export async function readLateDepositRules() {
+  const [record, watched, creditOk] = await Promise.all([
+    readLateDepositRecord(),
+    dbKV.get<unknown>(WATCH_PAYMENT_IDS_KEY),
+    dbKV.get<unknown>(WATCH_CREDIT_OK_KEY),
+  ]);
+  const watchedIds = ids.parse(watched ?? []);
+  const creditOkIds = ids.parse(creditOk ?? []);
+  return {
+    ...record,
+    isAwaitingOk: (id: number) => watchedIds.has(id) && !creditOkIds.has(id),
+  };
+}
+type LateDepositRules = Awaited<ReturnType<typeof readLateDepositRules>>;
 
 /**
- * Payments NowPayments changed since `since`. Its date filter covers creation only, so this pages
- * newest change first. One that changes meanwhile moves to the first page, for the next run to read.
+ * Written only by the late job. `readTo` is when the last complete listing started; `unread` is the
+ * period a later run could not finish. `open` holds every payment found and not settled: an entry
+ * leaves it only when settled or dismissed, never by age.
  */
-async function listChangedSince(since: Date, listUntil: number) {
+export const LATE_PROGRESS_KEY = 'nowpayments:late-deposits-progress';
+const lateProgressRecord = z.object({
+  readTo: date.nullable(),
+  unread: z.object({ from: date, to: date }).nullable(),
+  open: z.array(
+    z.object({
+      paymentId: z.number().int().positive(),
+      status: z.string(),
+      reason: z.enum(LATE_DEPOSIT_REASONS),
+      checkedAt: date,
+    })
+  ),
+});
+export type LateProgress = z.infer<typeof lateProgressRecord>;
+
+export async function readLateProgress(): Promise<LateProgress> {
+  const stored = await dbKV.get<unknown>(LATE_PROGRESS_KEY);
+  return stored == null
+    ? { readTo: null, unread: null, open: [] }
+    : lateProgressRecord.parse(stored);
+}
+
+/** One write, so the point can never move without the list of what was found on the way. */
+export const saveLateProgress = (progress: LateProgress) => dbKV.set(LATE_PROGRESS_KEY, progress);
+
+/**
+ * Written only by the reconcile job, whole, on each run: the payments it refused because the order
+ * names a different member than the address owner. The late job copies them onto its open list.
+ */
+export const REFUSED_DEPOSITS_KEY = 'nowpayments:refused-deposits';
+const refusedRecord = z.array(
+  z.object({ paymentId: z.number().int().positive(), status: z.string() })
+);
+type RefusedDeposit = z.infer<typeof refusedRecord>[number];
+
+export const saveRefusedDeposits = (refused: RefusedDeposit[]) =>
+  dbKV.set(REFUSED_DEPOSITS_KEY, refused);
+export const readRefusedDeposits = async () =>
+  refusedRecord.parse((await dbKV.get<unknown>(REFUSED_DEPOSITS_KEY)) ?? []);
+
+const PAGE_SIZE = 500;
+/** One page sorted by last change can take most of the caller's default two minutes. */
+const PAGE_TIMEOUT_MS = 4 * 60 * 1000;
+
+/**
+ * Paid late deposits NowPayments changed since `since`, newest change first. Its date filter covers
+ * creation only. One that changes meanwhile moves to the first page, for the next run to read.
+ * `complete` is false when time or an error stopped it before `since`; `readBackTo` is how far it got.
+ */
+export async function listLateDeposits(since: Date, listUntil: number) {
+  const startedAt = new Date();
+  const dateTo = dayjs.utc(startedAt).subtract(RECONCILE_LOOKBACK_HOURS, 'hour').toISOString();
+  // The last minute is left to the webhook; the next run reads it again.
+  const settledBefore = dayjs.utc(startedAt).subtract(1, 'minute').toDate();
   const payments = new Map<number, NOWPayments.CreatePaymentResponse>();
-  for (let page = 0; page < MAX_PAGES && Date.now() < listUntil; page++) {
-    const result = await nowpaymentsCaller.getListPayments({
-      limit: PAGE_SIZE,
-      page,
-      sortBy: 'updated_at',
-      orderBy: 'desc',
-    });
-    if (!result) throw new Error(`NP API returned error on page ${page} (sortBy=updated_at)`);
+  let readBackTo = startedAt;
+  let pages = 0;
+  const result = (complete: boolean, error?: string) => ({
+    startedAt,
+    payments: [...payments.values()],
+    complete,
+    readBackTo,
+    pages,
+    error,
+  });
 
-    const { data } = result;
-    // Stopping at the first older payment is only right if the list really is newest first.
-    if (data.some((p, i) => i > 0 && p.updated_at > data[i - 1].updated_at))
-      throw new Error(`NP API page ${page} is not sorted by updated_at`);
-    for (const payment of data)
-      if (payment.updated_at >= since && !payments.has(Number(payment.payment_id)))
-        payments.set(Number(payment.payment_id), payment);
+  while (Date.now() < listUntil) {
+    try {
+      const page = await nowpaymentsCaller.getListPayments(
+        { limit: PAGE_SIZE, page: pages, sortBy: 'updated_at', orderBy: 'desc', dateTo },
+        { timeout: PAGE_TIMEOUT_MS }
+      );
+      if (!page) throw new Error(`NP API returned error on page ${pages} (sortBy=updated_at)`);
+      const { data } = page;
+      // Stopping at the first older payment is only right if the list really is newest first.
+      if (data.some((p, i) => i > 0 && p.updated_at > data[i - 1].updated_at))
+        throw new Error(`NP API page ${pages} is not sorted by updated_at`);
+      pages++;
 
-    if (data.length < PAGE_SIZE || data[data.length - 1].updated_at < since)
-      return { payments: [...payments.values()], complete: true };
+      for (const payment of data)
+        if (
+          payment.updated_at >= since &&
+          payment.updated_at <= settledBefore &&
+          isDepositComplete(payment.payment_status) &&
+          isLateDeposit(payment.created_at) &&
+          !payments.has(Number(payment.payment_id))
+        )
+          payments.set(Number(payment.payment_id), payment);
+
+      // Not `data.length < PAGE_SIZE`: a smaller cap on NowPayments' side would look like the end.
+      if (!data.length || data[data.length - 1].updated_at < since) return result(true);
+      readBackTo = data[data.length - 1].updated_at;
+    } catch (e) {
+      return result(false, e instanceof Error ? e.message : String(e));
+    }
   }
-  return { payments: [...payments.values()], complete: false };
+  return result(false);
 }
 
 /** The member who owns each payment's deposit address, by address. */
@@ -99,116 +186,49 @@ export async function getDepositAddressOwners(
   return new Map(wallets.map((w) => [w.wallet, w.userId]));
 }
 
-export type LateDeposit = {
-  payment: NOWPayments.CreatePaymentResponse;
-  /** Why it must not be credited automatically; null when it may be. */
-  reason: LateDepositReason | null;
-};
-
-/** A creditable deposit still unpaid after this long has been passed over by several runs. */
-const OVERDUE_MINUTES = 60;
-
 /**
- * Paid late deposits that NowPayments changed in the last `windowHours` and that nothing on our side
- * has settled. Reads only. `complete` is false when a limit or a failed lookup left some out.
- *
- * `forReport` adds what a person should see: deposits held for review, ones that could be credited
- * but have not been, excluded ones credited since, and newer payments to another member's address.
+ * Whether our own records already settle a payment. An excluded one credited anyway may have been
+ * paid twice, so it stays listed. Throws when the ledger cannot be read.
  */
-export async function findLateDeposits({
-  windowHours,
-  listUntil,
-  lookUpUntil,
-  forReport = false,
-}: {
-  windowHours: number;
-  /** Epoch ms after which no new NowPayments page is read. */
-  listUntil: number;
-  /** Epoch ms after which no new ledger lookup starts. */
-  lookUpUntil: number;
-  forReport?: boolean;
-}): Promise<{ deposits: LateDeposit[]; complete: boolean }> {
-  const rules = await readLateDepositRules();
-  const windowStart = dayjs.utc().subtract(windowHours, 'hour').toDate();
-  const since = rules.since && rules.since > windowStart ? rules.since : windowStart;
-  const listing = await listChangedSince(since, listUntil);
-  let { complete } = listing;
+export async function settledState(
+  paymentId: number,
+  { excluded }: Pick<LateDepositRules, 'excluded'>
+): Promise<'settled' | 'since_credited' | 'held' | null> {
+  const row = await dbRead.cryptoDeposit.findUnique({
+    where: { paymentId: BigInt(paymentId) },
+    select: { status: true, buzzCredited: true },
+  });
+  if (row?.status === HAND_PAID) return 'settled';
+  if (
+    (row?.status === 'finished' && row.buzzCredited != null) ||
+    (await getTransactionByExternalId(`np-deposit-${paymentId}`))
+  )
+    return excluded.has(paymentId) ? 'since_credited' : 'settled';
+  return row?.status === HELD ? 'held' : null;
+}
 
-  // The last minute is left to the webhook.
-  const settledBefore = dayjs.utc().subtract(1, 'minute').toDate();
-  const overdueBefore = dayjs.utc().subtract(OVERDUE_MINUTES, 'minute').toDate();
-  const paid = listing.payments.filter(
-    (p) =>
-      isDepositComplete(p.payment_status) &&
-      (forReport || isLateDeposit(p.created_at)) &&
-      p.updated_at <= settledBefore
-  );
-  if (!paid.length) return { deposits: [], complete };
+/** What to do with a paid late deposit: nothing more, credit it, or leave it for a person and why. */
+export async function assessLateDeposit(
+  payment: NOWPayments.CreatePaymentResponse,
+  rules: LateDepositRules
+): Promise<'settled' | 'credit' | LateDepositReason> {
+  const paymentId = Number(payment.payment_id);
+  const state = await settledState(paymentId, rules);
+  if (state) return state;
 
-  const [rows, owners] = await Promise.all([
-    dbRead.cryptoDeposit.findMany({
-      where: { paymentId: { in: paid.map((p) => BigInt(p.payment_id)) } },
-      select: { paymentId: true, status: true, buzzCredited: true },
-    }),
-    getDepositAddressOwners(paid),
-  ]);
-  const rowById = new Map(rows.map((r) => [Number(r.paymentId), r]));
-
-  const blockedBy = (payment: NOWPayments.CreatePaymentResponse): LateDepositReason | null => {
-    const paymentId = Number(payment.payment_id);
+  const reason = await (async (): Promise<LateDepositReason | null> => {
     const userId = userIdFromOrderId(payment.order_id);
-    const owner = owners.get(payment.pay_address);
     if (!userId) return 'no_member';
     if (rules.excluded.has(paymentId)) return 'excluded';
     if (rules.isAwaitingOk(paymentId)) return 'awaiting_ok';
+    const owner = (await getDepositAddressOwners([payment])).get(payment.pay_address);
     if (owner === undefined) return 'no_address_owner';
-    if (owner !== userId) return 'other_address_owner';
-    if (!rules.since) return 'not_started';
-    return null;
-  };
+    return owner === userId ? null : 'other_address_owner';
+  })();
+  if (!reason) return 'credit';
 
-  const deposits: LateDeposit[] = [];
-  for (const payment of paid) {
-    const paymentId = Number(payment.payment_id);
-    const late = isLateDeposit(payment.created_at);
-    const row = rowById.get(paymentId);
-    const settled = () => {
-      if (forReport && rules.excluded.has(paymentId))
-        deposits.push({ payment, reason: 'since_credited' });
-    };
-    if (row?.status === HAND_PAID || (row?.status === 'finished' && row.buzzCredited != null)) {
-      settled();
-      continue;
-    }
-    if (row?.status === HELD) {
-      if (forReport && late) deposits.push({ payment, reason: 'held' });
-      continue;
-    }
-
-    const reason = blockedBy(payment);
-    // The creation-date sweep handles newer payments; only the ones it refuses need a person.
-    if (!late && reason !== 'other_address_owner') continue;
-    if (Date.now() >= lookUpUntil) {
-      complete = false;
-      break;
-    }
-    try {
-      const credited =
-        (await getTransactionByExternalId(`np-deposit-${paymentId}`)) ??
-        (reason && payment.payin_hash
-          ? await getTransactionByExternalId(manualPayinCreditExternalId(payment.payin_hash))
-          : null);
-      if (credited) {
-        settled();
-        continue;
-      }
-    } catch {
-      complete = false;
-      continue;
-    }
-
-    if (reason || !forReport) deposits.push({ payment, reason });
-    else if (payment.updated_at <= overdueBefore) deposits.push({ payment, reason: 'overdue' });
-  }
-  return { deposits, complete };
+  const paidByHand =
+    payment.payin_hash &&
+    (await getTransactionByExternalId(manualPayinCreditExternalId(payment.payin_hash)));
+  return paidByHand ? 'settled' : reason;
 }

@@ -59,6 +59,13 @@ describe('HttpCaller against a server that never responds', () => {
     expect(server.requests() - requestsBefore).toBe(1);
   });
 
+  it('a GET may set its own timeout', async () => {
+    const caller = new TestCaller(server.url);
+    const started = Date.now();
+    await expect(caller.getRaw('/anything', { timeout: 50 })).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(250);
+  });
+
   it('POST, PUT and DELETE are bounded too', async () => {
     const caller = new TestCaller(server.url);
     const results = await Promise.all([
