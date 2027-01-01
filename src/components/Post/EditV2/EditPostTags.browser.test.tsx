@@ -1,26 +1,20 @@
 import { describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
-import type * as TrpcMod from '~/utils/trpc';
-
-vi.mock('~/utils/trpc', async (importOriginal) => {
-  const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
-  return { ...(await importOriginal<typeof TrpcMod>()), trpc: makeTrpcProxy() };
-});
-
-// eslint-disable-next-line import/first
 import { TagPicker } from '~/components/Post/EditV2/EditPostTags';
+import { trpc } from '~/utils/trpc';
 
 // The post editor's shape: the tag input shares a form with a field after it.
 function renderInForm() {
   const onAdd = vi.fn();
   const onSubmit = vi.fn((e: React.FormEvent) => e.preventDefault());
-  renderWithProviders(
+  const Editor = trpc.withTRPC(() => (
     <form onSubmit={onSubmit}>
       <TagPicker tags={[]} onAdd={onAdd} />
       <input aria-label="Next field" />
     </form>
-  );
+  ));
+  renderWithProviders(<Editor />);
   return { onAdd, onSubmit };
 }
 
