@@ -255,7 +255,7 @@ describe('botCacheRefusal: a self-declared crawler (User-Agent only, no edge hea
   });
 });
 
-describe('botCacheRefusal: query params (BOT_CACHE_QUERY_PARAMS)', () => {
+describe('botCacheRefusal: query params of a self-declared crawler (BOT_CACHE_QUERY_PARAMS)', () => {
   it.each<[string, string, string]>([
     ['the model version', '/models/4201/a?modelVersionId=9', MODEL_ROUTE],
     ['a comment deep link', '/models/4201/a?highlight=5&commentParentType=model', MODEL_ROUTE],
@@ -294,13 +294,22 @@ describe('botCacheRefusal: query params (BOT_CACHE_QUERY_PARAMS)', () => {
     ["another route's param", '/models/4201/a?postId=2', MODEL_ROUTE],
     ['a profile-tab param on the profile root', '/user/bob?sort=Newest', '/user/[username]'],
     ['an image filter on the article page', '/articles/4/a?postId=2', '/articles/[id]/[[...slug]]'],
-  ])('refuses %s with query-param', (_, url, pathname) => {
+    // A second literal `?` stays inside the first value: the check sees `modelVersionId` with the
+    // value `1?x=y`, and `b`, exactly as the key does (`botCacheUrl`).
+    ['a second ? hiding a param', '/models/4201/a?modelVersionId=1?x=y&b=2', MODEL_ROUTE],
+  ])('refuses %s with query-param; a verified crawler still qualifies', (_, url, pathname) => {
     // The same path with no query qualifies: the refusal is the query's.
     const bare = url.split('?')[0]!;
-    expect(refusal(eligible({ url: bare }), pathname), 'precondition').toBeNull();
     expect(refusal(selfDeclared({ url: bare }), pathname), 'precondition').toBeNull();
-    expect(refusal(eligible({ url }), pathname)).toBe('query-param');
     expect(refusal(selfDeclared({ url }), pathname)).toBe('query-param');
+    // Verified crawlers are keyed on their whole query, as before this cache took self-declared ones.
+    expect(refusal(eligible({ url }), pathname)).toBeNull();
+  });
+
+  it('a second ? inside an allowed value: refused with query-value, not read as a clean id', () => {
+    const url = '/models/4201/a?modelVersionId=1?x=y';
+    expect(refusal(selfDeclared({ url }))).toBe('query-value');
+    expect(refusal(eligible({ url }))).toBeNull();
   });
 
   it('an empty allowed value: a verified crawler qualifies (keyed as given), a self-declared one does not', () => {

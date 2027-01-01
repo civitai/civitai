@@ -140,7 +140,7 @@ vi.mock('~/server/page-data/image-detail', async (importOriginal) => ({
 
 import * as ImagePage from '~/pages/images/[imageId]';
 import { resetBotCacheFlagGateForTests } from '~/server/bot-cache/bot-cache';
-import { resetSelfDeclaredStoreBudgetForTests } from '~/server/bot-cache/bot-cache-origin';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { botCacheMiddleware } from '~/server/middleware/bot-cache.middleware';
 import { runMiddlewares } from '~/server/middleware/index';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
@@ -318,18 +318,18 @@ describe('a render that must not be stored', () => {
     expect((req as unknown as Record<string, unknown>)[BOT_CACHE_REQ_KEY]).toBe('images');
   });
 
-  it('a query param the page does not read: not marked, not cacheable, not stored', async () => {
+  it('a self-declared crawler with a query param the page does not read: not marked, not cacheable', async () => {
     // INSTRUMENT CHECK: an allowed param's render of the same page is cacheable.
     expectCacheable(
       (await render({ ...SELF_DECLARED_CRAWLER, url: '/images/1?postId=2' })).headers
     );
-    for (const variant of [CRAWLER_A, SELF_DECLARED_CRAWLER]) {
-      const req = makeReq('/images/1', { ...variant, url: '/images/1?utm_source=x' });
-      const res = makeRes();
-      await renderPage(IMAGE_PAGE, req, res);
-      expect((req as unknown as Record<string, unknown>)[BOT_CACHE_REQ_KEY]).toBeUndefined();
-      expectNotCacheable(res.getHeaders());
-    }
+    const req = makeReq('/images/1', { ...SELF_DECLARED_CRAWLER, url: '/images/1?utm_source=x' });
+    const res = makeRes();
+    await renderPage(IMAGE_PAGE, req, res);
+    expect((req as unknown as Record<string, unknown>)[BOT_CACHE_REQ_KEY]).toBeUndefined();
+    expectNotCacheable(res.getHeaders());
+    // A verified crawler's query is keyed as it comes.
+    expectCacheable((await render({ url: '/images/1?utm_source=x' })).headers);
   });
 
   it('a self-declared crawler on civitai.red: not cacheable', async () => {
@@ -407,7 +407,8 @@ describe('origin cache: a stored render is served to the next crawler', () => {
   const stored = new Map<string, unknown>();
 
   beforeEach(() => {
-    resetSelfDeclaredStoreBudgetForTests();
+    // The shared self-declared store budget counts on the cache cluster (`takeClusterWindowCount`).
+    installFakeCacheRedis();
     stored.clear();
     redisMock.redis.packed.set.mockReset();
     redisMock.redis.packed.set.mockImplementation(async (key: string, value: unknown) => {

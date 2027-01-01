@@ -28,10 +28,23 @@ export const BOT_CACHE_ROUTES = {
 export type BotCacheRoutePattern = keyof typeof BOT_CACHE_ROUTES;
 export type BotCacheRouteName = (typeof BOT_CACHE_ROUTES)[BotCacheRoutePattern];
 
+/**
+ * A request URL (`req.url`: path and query) as the cache sees it, parsed by the WHATWG URL parser:
+ * the query is everything after the FIRST `?`, so a second literal `?` stays inside a value. The
+ * one parse behind both the cache key (`botCacheKey`) and every query check in `botCacheRefusal`,
+ * so a check can never see less of the query than the key does. Next has already stripped a
+ * locale prefix from `req.url` at render; the proxy builds the same string from `nextUrl`.
+ */
+export function botCacheUrl(url: string | undefined) {
+  const { pathname, searchParams } = new URL(url ?? '/', 'http://localhost');
+  return { pathname, query: searchParams };
+}
+
 /*
  * The query params each cacheable page's server render reads: every one is part of the cache key,
- * so a request carrying any other (or one of these twice) is refused a cacheable render
- * (`botCacheRefusal`: `query-param`). It still gets an ordinary render; it is neither served from
+ * so a SELF-DECLARED crawler's request carrying any other (or one of these twice) is refused a
+ * cacheable render (`botCacheRefusal`: `query-param`). A verified crawler's query is keyed as it
+ * comes. It still gets an ordinary render; it is neither served from
  * nor stored in the cache, so junk params cannot fill it. Next's route params (`id`, `slug`,
  * `username`, …) are the path, not the query, and are not listed.
  *
@@ -46,8 +59,8 @@ export type BotCacheRouteName = (typeof BOT_CACHE_ROUTES)[BotCacheRoutePattern];
  * is spoofable, so without this one caller could mint an entry per free-text value. Each value
  * must be a short id (1-12 digits) or one enum-like word (a letter, then up to 23 letters or
  * digits: `Newest`, `AllTime`, `true`), and none of the free-text params below may appear at all.
- * A verified crawler is held to `BOT_CACHE_QUERY_PARAMS` alone. What is left (ids and words) is
- * still unbounded in number; the per-process store cap in `bot-cache-origin` bounds it.
+ * What is left (ids and words) is still unbounded in number; the cluster-wide store budget in
+ * `bot-cache-origin` bounds it.
  */
 export const SELF_DECLARED_QUERY_VALUE = /^(?:[0-9]{1,12}|[A-Za-z][A-Za-z0-9]{0,23})$/;
 

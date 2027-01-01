@@ -11,10 +11,12 @@ import {
 import type { BotCacheSource } from '~/server/bot-cache/bot-cache';
 import { botCacheSource } from '~/server/bot-cache/bot-cache';
 import type { BotCacheRoutePattern } from '~/server/bot-cache/bot-cache-routes';
+import { botCacheUrl } from '~/server/bot-cache/bot-cache-routes';
 import { env } from '~/env/server';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { withCommandDeadline } from '~/server/redis/command-deadline';
 import { shellBuildId, UNKNOWN_BUILD_ID } from '~/server/shell/shell-response';
+import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { createLogThrottle } from '~/server/utils/log-throttle';
 import {
   BOT_CACHE_LOOKUP_FAILED,
@@ -39,42 +41,26 @@ const MAX_CAPTURED_BYTES = 4 * 1024 * 1024;
 const BROTLI_QUALITY = 6;
 
 /*
- * Stores from a SELF-DECLARED crawler (a spoofable UA) are capped per process by a token bucket;
- * lookups, hits and a verified crawler's stores are not. This bounds what one caller can write.
- * Per process, at most BURST + RATE × TTL self-declared entries of at most
- * `BOT_CACHE_ORIGIN_MAX_STORED_BYTES` each are live at once: at 0.5/s and a 3600 s TTL that is
- * about 1,800 entries, ≈ 450 MB worst case (real entries are far smaller). The whole cache's bound
- * is that figure times the number of render processes. A store over the cap is skipped (the
- * render is still sent) and counted as `skip_rate_limited`.
+ * Stores from a SELF-DECLARED crawler (a spoofable UA) draw on ONE budget shared by every server:
+ * at most `SELF_DECLARED_STORES_PER_WINDOW` per `SELF_DECLARED_STORE_WINDOW_S` fixed window,
+ * counted on the cache cluster (`takeClusterWindowCount`). Lookups, hits and a verified crawler's
+ * stores never draw on it. Self-declared entries live at once are therefore bounded by
+ * (PER_WINDOW / WINDOW_S) × TTL × `BOT_CACHE_ORIGIN_MAX_STORED_BYTES`, whatever the number of
+ * servers. A store over the budget is skipped (the render is still sent) and counted as
+ * `skip_rate_limited`. FAILS CLOSED: if the budget cannot be counted, the store is skipped.
  */
-export const SELF_DECLARED_STORE_RATE_PER_S = 0.5;
-export const SELF_DECLARED_STORE_BURST = 5;
+export const SELF_DECLARED_STORE_WINDOW_S = 60;
+export const SELF_DECLARED_STORES_PER_WINDOW = 600;
 
-function createTokenBucket(ratePerS: number, burst: number) {
-  let tokens = burst;
-  let last = Date.now();
-  return () => {
-    const now = Date.now();
-    tokens = Math.min(burst, tokens + (Math.max(0, now - last) / 1000) * ratePerS);
-    last = now;
-    if (tokens < 1) return false;
-    tokens -= 1;
-    return true;
-  };
-}
-
-let takeSelfDeclaredStore = createTokenBucket(
-  SELF_DECLARED_STORE_RATE_PER_S,
-  SELF_DECLARED_STORE_BURST
-);
-
-/** Tests only: a full bucket again. */
-export const resetSelfDeclaredStoreBudgetForTests = () => {
-  takeSelfDeclaredStore = createTokenBucket(
-    SELF_DECLARED_STORE_RATE_PER_S,
-    SELF_DECLARED_STORE_BURST
+/** `true` when a self-declared store fits the shared budget; throws when it cannot be counted. */
+async function takeSelfDeclaredStore() {
+  const total = await takeClusterWindowCount(
+    'bot-cache.self-declared-store',
+    REDIS_KEYS.BOT_CACHE.SELF_DECLARED_STORES,
+    SELF_DECLARED_STORE_WINDOW_S
   );
-};
+  return Number.isFinite(total) && total <= SELF_DECLARED_STORES_PER_WINDOW;
+}
 
 /** The render's headers a hit sends again. Never `Set-Cookie`. */
 const REPLAYED_HEADERS = [
@@ -108,21 +94,20 @@ function compareEntries([ak, av]: [string, string], [bk, bv]: [string, string]) 
 export type BotCacheKey = `${typeof REDIS_KEYS.BOT_CACHE.HTML}:${string}`;
 
 /**
- * `pathname` must be the WHATWG-parsed path with no locale prefix: what `nextUrl.pathname` is in
- * the proxy, and what `new URL(req.url)` gives at render, where Next has already stripped it.
- * `null` without a real build id: every build would share the one fallback, and a page from one
+ * `url` is the request's path and query (`req.url`), read through `botCacheUrl`, the same parse
+ * `botCacheRefusal` checks. `null` without a real build id: every build would share the one fallback, and a page from one
  * build would be served after another is deployed.
  */
 export function botCacheKey(
   host: string,
-  pathname: string,
-  search: string,
+  url: string | undefined,
   userAgent: string | undefined,
   buildId: string = shellBuildId()
 ): BotCacheKey | null {
   if (!buildId || buildId === UNKNOWN_BUILD_ID) return null;
   const prefix = REDIS_KEYS.BOT_CACHE.HTML;
-  const query = new URLSearchParams([...new URLSearchParams(search)].sort(compareEntries));
+  const { pathname, query: raw } = botCacheUrl(url);
+  const query = new URLSearchParams([...raw].sort(compareEntries));
   // Some pages render a phone layout by user agent, and not all by the same test: the model page
   // reads `isMobileUserAgent` (phones and Android tablets), the profile `isPhoneUserAgent` (phones
   // only). The key splits on both, so no two user agents that any page renders differently share
@@ -205,9 +190,19 @@ export async function storeBotCacheRender(
   html: Buffer,
   source: BotCacheSource
 ) {
-  if (source === 'self_declared' && !takeSelfDeclaredStore()) {
-    recordBotCacheOrigin('skip_rate_limited', 'store', source);
-    return;
+  if (source === 'self_declared') {
+    let admitted: boolean;
+    try {
+      admitted = await takeSelfDeclaredStore();
+    } catch (error) {
+      recordBotCacheOrigin('error', 'store', source);
+      logBotCacheOriginFailure('store', error);
+      return;
+    }
+    if (!admitted) {
+      recordBotCacheOrigin('skip_rate_limited', 'store', source);
+      return;
+    }
   }
   try {
     const body = await brotliCompress(html, {
@@ -256,8 +251,7 @@ export function captureBotCacheRender(
   pattern: BotCacheRoutePattern
 ) {
   if (req.headers[BOT_CACHE_STATUS_HEADER] === BOT_CACHE_LOOKUP_FAILED) return;
-  const { pathname, search } = new URL(req.url ?? '/', 'http://localhost');
-  const key = botCacheKey(req.headers.host ?? '', pathname, search, req.headers['user-agent']);
+  const key = botCacheKey(req.headers.host ?? '', req.url, req.headers['user-agent']);
   if (!key) return;
   const source = botCacheSource(req);
   const chunks: Buffer[] = [];

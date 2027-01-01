@@ -29,7 +29,8 @@ function renderAs(status: 'miss' | typeof BOT_CACHE_LOOKUP_FAILED) {
 
 /**
  * Serves a stored crawler render (`~/server/bot-cache/bot-cache-origin`), to an edge-verified or a
- * self-declared crawler alike (`botCacheRefusal` decides; `botCacheSource` only labels the metric).
+ * self-declared crawler alike (`botCacheRefusal` decides; `botCacheSource` labels the metric and selects the store budget, and
+ * never changes the render).
  * The proxy runs before Next resolves the page, so a hit skips the session read, the settings
  * bootstrap, `getServerSideProps` and React. Only for a request `botCacheRefusal` allows: checked against the
  * path's likely pattern before the lookup, so other paths cost none, and against the pattern the
@@ -55,13 +56,7 @@ export const botCacheMiddleware = createMiddleware({
       source = botCacheSource(req as never);
 
       origin = await import('~/server/bot-cache/bot-cache-origin');
-      const { pathname, search } = request.nextUrl;
-      const key = origin.botCacheKey(
-        req.headers.host ?? '',
-        pathname,
-        search,
-        req.headers['user-agent']
-      );
+      const key = origin.botCacheKey(req.headers.host ?? '', req.url, req.headers['user-agent']);
       if (!key) return;
       let entry: BotCacheOrigin.BotCacheEntry | null;
       try {

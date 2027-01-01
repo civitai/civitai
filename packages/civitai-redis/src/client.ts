@@ -4015,9 +4015,18 @@ const REDIS_KEYS_UNPREFIXED = {
       request for the URL is not rendered again.
       Structure: packed { pattern, headers, body (brotli HTML) }, key =
       `botcache:v1:${buildId}:${device}:${host}:${path}?${sortedQuery}` (device m/t/d, query
-      limited to the route's allowlisted params), TTL `BOT_CACHE_ORIGIN_TTL_S` (default 300s).
+      limited to the route's allowlisted params for a self-declared crawler), TTL
+      `BOT_CACHE_ORIGIN_TTL_S` (default 300s).
      */
     HTML: 'botcache:v1',
+    /*
+      Use: the stores from self-declared crawlers in one fixed window, counted across every server,
+      for the bot cache's shared store budget (src/server/bot-cache/bot-cache-origin.ts). Losing it
+      only restarts the window's count.
+      Structure: integer, one key, SET NX EX + INCR through the shared fixed-window helper
+      (takeClusterWindowCount).
+     */
+    SELF_DECLARED_STORES: 'botcache:self-declared-stores',
   },
   SEMANTIC_SEARCH: {
     /*

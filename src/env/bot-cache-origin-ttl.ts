@@ -1,17 +1,25 @@
+import { envNumber } from '~/server/utils/shadow-sampler';
+
 /**
  * `BOT_CACHE_ORIGIN_TTL_S`: how long the bot HTML origin cache (`~/server/bot-cache/bot-cache-origin`)
- * keeps a stored render, in seconds. Import-free, so the env schema can use it.
+ * keeps a stored render, in seconds. `envNumber` is import-free, so the env schema may use it.
  *
- * Never fails: a typo in the value must not take the app boot down with it. Unset, empty or not a
- * whole number gives the default; a whole number outside the range is clamped into it.
+ * Never fails: a typo in the value must not take the app boot down with it. Unset, blank or not a
+ * finite number gives the default; anything else is truncated to whole seconds and clamped into
+ * the range.
  */
 export const BOT_CACHE_ORIGIN_TTL_DEFAULT_S = 300;
 export const BOT_CACHE_ORIGIN_TTL_MIN_S = 60;
 export const BOT_CACHE_ORIGIN_TTL_MAX_S = 3_600;
 
 export function parseBotCacheOriginTtl(raw: unknown): number {
-  const text = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : '';
-  if (!/^-?\d+$/.test(text)) return BOT_CACHE_ORIGIN_TTL_DEFAULT_S;
-  const seconds = Number(text);
-  return Math.min(BOT_CACHE_ORIGIN_TTL_MAX_S, Math.max(BOT_CACHE_ORIGIN_TTL_MIN_S, seconds));
+  const text = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw : undefined;
+  return Math.trunc(
+    envNumber(
+      text,
+      BOT_CACHE_ORIGIN_TTL_DEFAULT_S,
+      BOT_CACHE_ORIGIN_TTL_MIN_S,
+      BOT_CACHE_ORIGIN_TTL_MAX_S
+    )
+  );
 }

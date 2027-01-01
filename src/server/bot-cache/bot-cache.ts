@@ -15,6 +15,7 @@ import {
 } from '~/shared/constants/bot-cache.constants';
 import type { BotCacheRouteName, BotCacheRoutePattern } from '~/server/bot-cache/bot-cache-routes';
 import {
+  botCacheUrl,
   BOT_CACHE_QUERY_PARAMS,
   BOT_CACHE_ROUTES,
   SELF_DECLARED_FREE_TEXT_PARAMS,
@@ -47,7 +48,8 @@ export const CF_VERIFIED_BOT_HEADER = 'x-civ-cf-verified-bot';
 
 /**
  * Which kind of crawler a request `botCacheRefusal` allowed is: `verified` by the edge header, or
- * `self_declared` by its User-Agent alone. A metric label only; it never changes the render.
+ * `self_declared` by its User-Agent alone. It labels the metric and selects the store budget; it never
+ * changes the render.
  */
 export type BotCacheSource = 'verified' | 'self_declared';
 
@@ -88,34 +90,26 @@ function isGreenOnlyHost(host: string | undefined) {
   );
 }
 
-function carriesTokenParam(req: BotCacheRequest) {
-  const queryString = (req.url ?? '').split('?')[1];
+function carriesTokenParam(req: BotCacheRequest, query: URLSearchParams) {
   // `has`, not the shared helper alone: that treats an empty `?token=` as absent; this refuses it.
-  if (queryString && new URLSearchParams(queryString).has('token')) return true;
+  if (query.has('token')) return true;
   return requestCarriesQueryToken(req as never);
 }
 
-/**
- * A query param the page does not read, or one given twice: each would be a cache entry of its
- * own for the same page (`BOT_CACHE_QUERY_PARAMS`).
- */
-function carriesUncachedParam(req: BotCacheRequest, pattern: BotCacheRoutePattern) {
+/** A param the page does not read, or one given twice (`BOT_CACHE_QUERY_PARAMS`). */
+function carriesUncachedParam(query: URLSearchParams, pattern: BotCacheRoutePattern) {
   const allowed = BOT_CACHE_QUERY_PARAMS[pattern];
-  const queryString = (req.url ?? '').split('?')[1];
-  if (!queryString) return false;
   const seen = new Set<string>();
-  for (const name of new URLSearchParams(queryString).keys()) {
+  for (const name of query.keys()) {
     if (!allowed.includes(name) || seen.has(name)) return true;
     seen.add(name);
   }
   return false;
 }
 
-/** A query value a self-declared crawler may not key the cache on (`SELF_DECLARED_QUERY_VALUE`). */
-function carriesUnboundedValue(req: BotCacheRequest) {
-  const queryString = (req.url ?? '').split('?')[1];
-  if (!queryString) return false;
-  for (const [name, value] of new URLSearchParams(queryString)) {
+/** A value a self-declared crawler may not key the cache on (`SELF_DECLARED_QUERY_VALUE`). */
+function carriesUnboundedValue(query: URLSearchParams) {
+  for (const [name, value] of query) {
     if (SELF_DECLARED_FREE_TEXT_PARAMS.includes(name)) return true;
     if (!SELF_DECLARED_QUERY_VALUE.test(value)) return true;
   }
@@ -166,15 +160,21 @@ export function botCacheRefusal(
   if (isNextDataRequest(req as never)) return 'data-request';
   if (!isGreenOnlyHost(req.headers.host)) return 'host';
   if (req.headers.authorization !== undefined) return 'authorization';
-  if (carriesTokenParam(req)) return 'query-token';
-  if (carriesUncachedParam(req, pathname as BotCacheRoutePattern)) return 'query-param';
+  // The same parse as the cache key (`botCacheUrl`), so no check sees less of it than the key.
+  const { query } = botCacheUrl(req.url);
+  if (carriesTokenParam(req, query)) return 'query-token';
   if ((req.headers.cookie ?? '').trim() !== '') return 'cookie';
   const region = getRegion(req);
   if (isRegionBlocked(region) || isRegionRestricted(region)) return 'region';
 
   const source = crawlerSource(req);
   if (source !== 'verified' && source !== 'self_declared') return source;
-  if (source === 'self_declared' && carriesUnboundedValue(req)) return 'query-value';
+  // A self-declared crawler is a spoofable UA, so its query is held to what the page reads, in
+  // bounded values. A verified crawler's query is keyed as it comes.
+  if (source === 'self_declared') {
+    if (carriesUncachedParam(query, pathname as BotCacheRoutePattern)) return 'query-param';
+    if (carriesUnboundedValue(query)) return 'query-value';
+  }
 
   if (degraded) return 'degraded';
   if (!flagGate()) return 'kill-switch';
@@ -182,7 +182,8 @@ export function botCacheRefusal(
 }
 
 /**
- * Which crawler a request `botCacheRefusal` ALLOWED is, for a metric label. On any other request
+ * Which crawler a request `botCacheRefusal` ALLOWED is: labels the metric and selects the store
+ * budget; never changes the render. On any other request
  * the answer means nothing: it reads `self_declared` whenever the edge header does not verify.
  */
 export function botCacheSource(req: BotCacheRequest): BotCacheSource {

@@ -43,7 +43,16 @@ describe('BOT_CACHE_ORIGIN_TTL_S', () => {
     expect(field.parse(raw)).toBe(expected);
   });
 
-  it.each(['abc', '12.5', '5m', '1e3', '0x10', 'NaN', '300s'])(
+  it.each([
+    ['1800.9', 1800],
+    ['1e3', 1000],
+    ['12.5', 60],
+    ['0x10', 60],
+  ])('a number in another spelling is truncated and clamped: %j -> %i', (raw, expected) => {
+    expect(field.parse(raw)).toBe(expected);
+  });
+
+  it.each(['abc', '5m', 'NaN', 'Infinity', '300s'])(
     'garbage %j gives 300, without throwing',
     (raw) => {
       expect(() => field.parse(raw)).not.toThrow();
