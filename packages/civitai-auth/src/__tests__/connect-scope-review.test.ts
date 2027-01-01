@@ -23,7 +23,7 @@ describe('tokenScopeKeyByBit', () => {
   it('returns undefined for an unknown / non-single bit', () => {
     expect(tokenScopeKeyByBit(0n)).toBeUndefined(); // None sentinel
     expect(tokenScopeKeyByBit(TokenScope.Full)).toBeUndefined(); // aggregate, not a single bit
-    expect(tokenScopeKeyByBit(2n ** 36n)).toBeUndefined(); // undefined bit
+    expect(tokenScopeKeyByBit(2n ** 37n)).toBeUndefined(); // undefined bit
     expect(tokenScopeKeyByBit(2n ** 31n)).toBe('AppsRead');
     expect(tokenScopeKeyByBit(2n ** 32n)).toBe('AppDataRead');
     expect(tokenScopeKeyByBit(2n ** 33n)).toBe('RunnerMint');
@@ -47,11 +47,12 @@ describe('tokenScopeMaskToList', () => {
     ]);
   });
 
-  it('decodes bits 31 and 32 (AppsRead, AppDataRead) after the low bits', () => {
-    expect(tokenScopeMaskToList(6442450945n).map((s) => s.key)).toEqual([
+  it('decodes OAuth scope bits above the legacy 32-bit range', () => {
+    expect(tokenScopeMaskToList(75161927681n).map((s) => s.key)).toEqual([
       'UserRead',
       'AppsRead',
       'AppDataRead',
+      'CreatorReactionsRead',
     ]);
   });
 
@@ -183,7 +184,8 @@ describe('SENSITIVE_TOKEN_SCOPES (OAuth sensitive taxonomy)', () => {
     TokenScope.NotificationsWrite |
     TokenScope.VaultRead |
     TokenScope.VaultWrite |
-    TokenScope.AppDataRead;
+    TokenScope.AppDataRead |
+    TokenScope.CreatorReactionsRead;
 
   it('is EXACTLY the expected sensitive bitmask', () => {
     expect(SENSITIVE_TOKEN_SCOPES).toBe(EXPECTED_SENSITIVE);
@@ -209,6 +211,7 @@ describe('SENSITIVE_TOKEN_SCOPES (OAuth sensitive taxonomy)', () => {
       'VaultRead',
       'VaultWrite',
       'AppDataRead',
+      'CreatorReactionsRead',
     ]);
   });
 

@@ -125,6 +125,9 @@ export const TokenScope = {
   // see `DELEGATE_ONLY_SCOPES`.
   BlockDelegate: 1n << 35n, // 34359738368
 
+  // Opt-in and excluded from Full.
+  CreatorReactionsRead: 1n << 36n, // 68719476736
+
   // All scopes
   //
   // NOTE: `Full` is INTENTIONALLY frozen at (1n << 25n) - 1 = 33554431 — it is the
@@ -259,6 +262,7 @@ const TOKEN_SCOPE_LABEL_ENTRIES: readonly (readonly [bigint, string])[] = [
   [TokenScope.DownloadLink, 'Create download links for generation jobs'],
   [TokenScope.AppsRead, 'See the Apps available to you'],
   [TokenScope.AppDataRead, 'See your own data in Apps'],
+  [TokenScope.CreatorReactionsRead, 'See who reacted to your images'],
 ];
 
 /**
@@ -594,7 +598,8 @@ export const SENSITIVE_TOKEN_SCOPES: bigint =
   TokenScope.NotificationsWrite |
   TokenScope.VaultRead | // private: the user's PRIVATE model vault (what private models they've stored)
   TokenScope.VaultWrite |
-  TokenScope.AppDataRead; // private: the user's own data stored in Apps
+  TokenScope.AppDataRead | // private: the user's own data stored in Apps
+  TokenScope.CreatorReactionsRead; // private: reactions visible to the creator
 
 /**
  * True iff `bit` carries ANY sensitive scope bit (see {@link SENSITIVE_TOKEN_SCOPES}).

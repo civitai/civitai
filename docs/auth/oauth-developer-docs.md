@@ -396,6 +396,7 @@ every name. Token responses report `scope` as the bitmask.
 | NotificationsWrite | 4194304      | Manage notification preferences                 |
 | VaultRead          | 8388608      | View vault                                      |
 | VaultWrite         | 16777216     | Manage vault                                    |
+| CreatorReactionsRead | 68719476736 | See visible reactions on your own images |
 | **Full**           | **33554431** | All permissions                                 |
 
 > **Opt-in scopes are not in `Full`.** `AppBlocksSubmit` (33554432), `AppBlocksDevTunnel`

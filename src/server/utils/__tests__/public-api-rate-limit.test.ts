@@ -170,6 +170,23 @@ describe('checkPublicApiRateLimit', () => {
     expect(await checkPublicApiRateLimit({ req, family: 'articles' })).toEqual({ allowed: true });
   });
 
+  it.each([
+    [120, true],
+    [121, false],
+  ])(
+    'creator reactions request %i uses the authenticated Images API ceiling',
+    async (count, allowed) => {
+      mockRedis.incrBy.mockResolvedValue(count);
+      const res = await checkPublicApiRateLimit({
+        req: reqWith({}),
+        family: 'creator-image-reactions',
+        userId: 42,
+      });
+      expect(res.allowed).toBe(allowed);
+      expect(lastKey()).toContain('creator-image-reactions:user:42');
+    }
+  );
+
   // `/api/v1/images?withMeta=true` while generationDataRequiresLogin is on: 30 a minute signed
   // out, 120 a minute signed in or keyed.
   it.each([
