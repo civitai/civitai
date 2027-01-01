@@ -15,6 +15,9 @@ import {
   findLateDeposits,
   getDepositAddressOwners,
   isLateDeposit,
+  readLateDepositRules,
+  WATCH_CREDIT_OK_KEY,
+  WATCH_PAYMENT_IDS_KEY,
 } from '~/server/services/nowpayments-late-deposits';
 import {
   decideDepositCredit,
@@ -1043,10 +1046,19 @@ const LATE_DEPOSIT_WINDOW_HOURS = 24;
  * Credits paid deposits the creation-date sweep no longer lists, as findLateDeposits allows, and
  * reports the rest. Holds when the hand-grant scan is unsure: months of grants may precede the money.
  */
-export const creditLateDeposits = async ({ deadline }: { deadline: number }) => {
-  const { deposits, complete, recordError } = await findLateDeposits({
+export const creditLateDeposits = async ({
+  listUntil,
+  creditUntil,
+}: {
+  /** Epoch ms after which no new NowPayments page is read. */
+  listUntil: number;
+  /** Later than `listUntil`, so a slow listing still leaves time to credit what it found. */
+  creditUntil: number;
+}) => {
+  const { deposits, complete } = await findLateDeposits({
     windowHours: LATE_DEPOSIT_WINDOW_HOURS,
-    deadline,
+    listUntil,
+    lookUpUntil: creditUntil,
   });
   const reported = deposits.flatMap(({ payment, reason }) =>
     reason ? [{ paymentId: Number(payment.payment_id), reason }] : []
@@ -1055,7 +1067,7 @@ export const creditLateDeposits = async ({ deadline }: { deadline: number }) => 
     deposits.filter((d) => !d.reason),
     RECONCILE_PROCESS_CONCURRENCY,
     async ({ payment }) => {
-      if (Date.now() >= deadline) return 'deferred';
+      if (Date.now() >= creditUntil) return 'deferred';
       const paymentId = Number(payment.payment_id);
       try {
         const { transactionId, heldReason, failure } = await processDeposit(
@@ -1085,7 +1097,6 @@ export const creditLateDeposits = async ({ deadline }: { deadline: number }) => 
     held: count('held'),
     failed: count('failed'),
     complete: complete && !count('deferred'),
-    recordError,
     reported,
   };
 };
@@ -1100,10 +1111,25 @@ const MAX_SWEEP_UNVERIFIED = 25;
  * Re-fetches from the NP API for fresh data before each retry.
  */
 export const retryFailedDeposits = async () => {
+  // Null when unreadable: late deposits then wait for a run that can read it.
+  const excluded = await readLateDepositRules().then(
+    (rules) => rules.excluded,
+    async (e) => {
+      await log({
+        message: 'Retry sweep: late-deposit rules unreadable; late deposits skipped',
+        error: e instanceof Error ? e.message : String(e),
+      });
+      return null;
+    }
+  );
   // Owed deposits first, each status with its own cap, so unconfirmed claims never crowd them out.
   const sweep = (status: string, take: number) =>
     dbRead.cryptoDeposit.findMany({
-      where: { status, retryCount: { lt: MAX_BUZZ_RETRIES } },
+      where: {
+        status,
+        retryCount: { lt: MAX_BUZZ_RETRIES },
+        paymentId: { notIn: [...(excluded ?? [])].map(BigInt) },
+      },
       select: { paymentId: true, retryCount: true, status: true },
       orderBy: [{ retryCount: 'asc' }, { updatedAt: 'asc' }],
       take,
@@ -1171,10 +1197,12 @@ export const retryFailedDeposits = async () => {
         continue;
       }
 
+      const late = isLateDeposit(payment.created_at);
+      if (late && !excluded) continue;
       const event = eventFromPayment(payment);
 
       await processDeposit(numericId, payment.payment_status, event, undefined, {
-        holdWhenUnsure: isLateDeposit(payment.created_at),
+        holdWhenUnsure: late,
       });
 
       // Check if processDeposit succeeded (status should now be 'finished')
@@ -1267,10 +1295,7 @@ export const getOpenDepositReport = async () => {
   };
 };
 
-/** Payment ids whose IPN never arrived, so no CryptoDeposit row exists to poll. Kept out of the repo. */
-export const WATCH_PAYMENT_IDS_KEY = 'nowpayments:watch-payment-ids';
-/** Listed ids support has confirmed nobody paid by hand. */
-export const WATCH_CREDIT_OK_KEY = 'nowpayments:watch-payment-ids-credit-ok';
+export { WATCH_CREDIT_OK_KEY, WATCH_PAYMENT_IDS_KEY };
 
 const readPaymentIdList = async (key: string): Promise<number[]> => {
   let value: unknown;
@@ -1419,9 +1444,12 @@ const LATE_REPORT_BUDGET_MS = 5 * 60 * 1000;
 
 /** The late deposits nothing credits automatically, for the daily digest. Reads only. */
 const reportLateDeposits = async (): Promise<LateDepositDigest> => {
+  const until = Date.now() + LATE_REPORT_BUDGET_MS;
   const { deposits, complete } = await findLateDeposits({
     windowHours: LATE_REPORT_WINDOW_HOURS,
-    deadline: Date.now() + LATE_REPORT_BUDGET_MS,
+    listUntil: until,
+    lookUpUntil: until,
+    forReport: true,
   });
   return {
     items: deposits.flatMap(({ payment, reason }) =>
@@ -1517,7 +1545,7 @@ export const watchOpenDeposits = async () => {
   const late = await reportLateDeposits().catch(async (e): Promise<LateDepositDigest> => {
     const error = e instanceof Error ? e.message : String(e);
     await log({ message: 'Late deposit report failed', error });
-    return { items: [], complete: false };
+    return { items: [], complete: false, error };
   });
 
   const report = await getOpenDepositReport();

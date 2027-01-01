@@ -8,9 +8,10 @@ import { RECONCILE_LOOKBACK_HOURS } from '~/server/services/nowpayments-late-dep
 import { logToAxiom } from '~/server/logging/client';
 import dayjs from '~/shared/utils/dayjs';
 
-// The late-deposit phase starts nothing new after this much of the run: the lock below lasts 10
-// minutes, and one NowPayments page can take two.
-const LATE_PHASE_CUTOFF_MS = 5 * 60 * 1000;
+// How far into the run the late-deposit phase may start a page, then a credit: the lock below lasts
+// 10 minutes, and one NowPayments page can take two.
+const LATE_LIST_CUTOFF_MS = 5 * 60 * 1000;
+const LATE_CREDIT_CUTOFF_MS = 8 * 60 * 1000;
 
 export const reconcileNowpaymentsJob = createJob(
   'reconcile-nowpayments',
@@ -83,14 +84,16 @@ export const reconcileNowpaymentsJob = createJob(
     // Phase 3: Deposits on older addresses, which phase 1 does not list, found by when they changed.
     let late: Awaited<ReturnType<typeof creditLateDeposits>> | null = null;
     try {
-      late = await creditLateDeposits({ deadline: startedAt + LATE_PHASE_CUTOFF_MS });
+      late = await creditLateDeposits({
+        listUntil: startedAt + LATE_LIST_CUTOFF_MS,
+        creditUntil: startedAt + LATE_CREDIT_CUTOFF_MS,
+      });
       const attention =
-        late.reported.length > 0 || late.failed > 0 || !late.complete || !!late.recordError;
+        late.reported.length > 0 || late.held > 0 || late.failed > 0 || !late.complete;
       logToAxiom({
         name: 'reconcile-nowpayments-job',
         type: attention ? 'warning' : 'info',
         message: `Late deposits: ${late.credited} credited, ${late.held} held, ${late.failed} failed, ${late.reported.length} not credited${late.complete ? '' : ' (search incomplete)'}`,
-        error: late.recordError,
         payload: late,
       });
     } catch (e) {

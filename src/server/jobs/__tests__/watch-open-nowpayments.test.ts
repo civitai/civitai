@@ -142,11 +142,16 @@ describe('watch-open-nowpayments job', () => {
     );
   });
 
-  it('mails the digest for late deposits left uncredited, with nothing else to report', async () => {
-    const uncredited = {
-      items: [{ paymentId: '1000000005', status: 'finished', reason: 'excluded' }],
-      complete: true,
-    };
+  it.each([
+    [
+      'late deposits to check',
+      {
+        items: [{ paymentId: '1000000005', status: 'finished', reason: 'excluded' }],
+        complete: true,
+      },
+    ],
+    ['a late-deposit search that stopped early', { items: [], complete: false }],
+  ])('mails the digest for %s, with nothing else to report', async (_name, news) => {
     watchOpenDeposits.mockResolvedValueOnce({
       checked: 0,
       closed: 0,
@@ -155,14 +160,12 @@ describe('watch-open-nowpayments job', () => {
       digest: [],
       listed: [],
       ledger,
-      late: uncredited,
+      late: news,
     });
 
     await run();
 
-    expect(sendDigest).toHaveBeenCalledWith(
-      expect.objectContaining({ items: [], late: uncredited })
-    );
+    expect(sendDigest).toHaveBeenCalledWith(expect.objectContaining({ items: [], late: news }));
   });
 
   it('finishes when the digest cannot be sent', async () => {

@@ -19,7 +19,7 @@ export const watchOpenNowpaymentsJob = createJob(
       ledger.notChecked > 0 ||
       !!ledger.error ||
       !!ledger.warning;
-    if (digest.length || listed.length || ledgerNews || late.items.length) {
+    if (digest.length || listed.length || ledgerNews || late.items.length || !late.complete) {
       try {
         await openCryptoDepositDigestEmail.send({
           to: DIGEST_TO,

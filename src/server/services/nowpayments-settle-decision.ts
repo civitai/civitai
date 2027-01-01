@@ -126,7 +126,12 @@ export async function decideDepositCredit(input: {
     : overflowed.length
     ? 'hand_grant_scan_incomplete'
     : undefined;
-  if ((lateStatus || input.holdWhenUnsure) && uncertain)
+  // Anyone can tip a description citing a payment, so only a staff grant holds a deposit that has
+  // not already closed unpaid.
+  const holds =
+    lateStatus ||
+    (input.holdWhenUnsure && (overflowed.length > 0 || possible.some((m) => m.fromStaff)));
+  if (holds && uncertain)
     return { decision: 'held', reason: uncertain, matches: possible, unscanned: overflowed };
 
   return { decision: 'grant', possible, unscanned: overflowed };
