@@ -619,6 +619,115 @@ describe('createSessionClient — cache read on a dead Redis (queued command nev
   });
 });
 
+describe('createSessionClient — a cached record must match the requested id', () => {
+  type Client = ReturnType<typeof createSessionClient>;
+  const reads: [string, (client: Client) => Promise<SessionUser | null>][] = [
+    ['by token', (client) => client.getSessionUser('7')],
+    ['by user id', (client) => client.getSessionUserById(7)],
+  ];
+  const hubAnswers = (user: SessionUser) =>
+    stubFetch(async () => ({ ok: true, status: 200, json: async () => user }));
+
+  describe.each(reads)('read %s', (_name, read) => {
+    it('asks the hub when the cached record has another id, and counts it once', async () => {
+      h.store.set(key(7), richUser(8, 'other'));
+      const fetch = hubAnswers(richUser(7, 'fresh'));
+      const onIdMismatch = vi.fn();
+
+      expect(await read(createSessionClient({ onIdMismatch }))).toMatchObject({
+        id: 7,
+        username: 'fresh',
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(onIdMismatch.mock.calls).toEqual([[{ source: 'cache', moderator: false }]]);
+    });
+
+    it.each([
+      ['answers 503', async () => ({ ok: false, status: 503, json: async () => null })],
+      [
+        'cannot be reached',
+        async () => {
+          throw new Error('unreachable');
+        },
+      ],
+    ])('resolves to no user when the hub then %s', async (_case, impl) => {
+      h.store.set(key(7), richUser(8, 'other'));
+      const fetch = stubFetch(impl);
+
+      expect(await read(createSessionClient())).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['a number id', { ...richUser(7) }],
+      ['a numeric string id', { ...richUser(7), id: '7' }],
+      ['a moderator', { ...richUser(7), isModerator: true }],
+    ])('serves a matching record with %s from the cache', async (_case, record) => {
+      h.store.set(key(7), record);
+      const fetch = hubAnswers(richUser(7, 'fresh'));
+      const onIdMismatch = vi.fn();
+
+      expect(await read(createSessionClient({ onIdMismatch }))).toBe(record);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(onIdMismatch).not.toHaveBeenCalled();
+    });
+
+    it('asks the hub for a record without an id', async () => {
+      const { id: _id, ...record } = richUser(7, 'no-id');
+      h.store.set(key(7), record);
+      const fetch = hubAnswers(richUser(7, 'fresh'));
+
+      expect(await read(createSessionClient())).toMatchObject({ username: 'fresh' });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('shares one hub call between concurrent reads, and none once the entry is replaced', async () => {
+      h.store.set(key(7), richUser(8, 'other'));
+      const fetch = stubFetch(async () => {
+        h.store.set(key(7), richUser(7, 'fresh')); // the hub replaces the entry while answering
+        return { ok: true, status: 200, json: async () => richUser(7, 'fresh') };
+      });
+      const client = createSessionClient();
+
+      const users = await Promise.all([read(client), read(client), read(client)]);
+      expect(users.map((user) => user?.id)).toEqual([7, 7, 7]);
+      expect(await read(client)).toMatchObject({ id: 7 });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('still asks the hub when the callback throws, and reports a moderator record', async () => {
+      h.store.set(key(7), { ...richUser(8), isModerator: true });
+      hubAnswers(richUser(7, 'fresh'));
+      const onIdMismatch = vi.fn(() => {
+        throw new Error('metrics registry exploded');
+      });
+
+      expect(await read(createSessionClient({ onIdMismatch }))).toMatchObject({ id: 7 });
+      expect(onIdMismatch).toHaveBeenCalledWith({ source: 'cache', moderator: true });
+    });
+  });
+
+  it("a view-as token is served the viewed user's cached record", async () => {
+    h.verifyToken.mockResolvedValue({ sub: '7', iss: 'https://auth.test', impersonatedBy: 99 });
+    h.store.set(key(7), richUser(7, 'viewed'));
+    const fetch = hubAnswers(richUser(7, 'fresh'));
+
+    expect(await createSessionClient().getSessionUser('t')).toMatchObject({ username: 'viewed' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('after an account switch each token is served its own cached record', async () => {
+    h.store.set(key(7), richUser(7, 'first'));
+    h.store.set(key(8), richUser(8, 'second'));
+    const fetch = hubAnswers(richUser(7, 'fresh'));
+    const client = createSessionClient();
+
+    expect(await client.getSessionUser('7')).toMatchObject({ username: 'first' });
+    expect(await client.getSessionUser('8')).toMatchObject({ username: 'second' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe('createSessionClient — a memorialized account', () => {
   const memorialized = (id: number) => ({ ...richUser(id), memorialized: true } as SessionUser);
   const impersonating = () =>
