@@ -67,7 +67,7 @@ export type LedgerCheckReport = {
   warning?: string;
 };
 
-/** Why a paid deposit on an older address is not credited yet. */
+/** Why a paid deposit, late or held, is not credited yet. */
 const LATE_REASON_LABEL = {
   excluded: 'on the list of payments to review by hand',
   member_asked: 'on the list of payments to review by hand, and the member has asked for it',
@@ -87,7 +87,7 @@ export const LATE_DEPOSIT_REASONS = Object.keys(LATE_REASON_LABEL) as LateDeposi
 
 export type LateDepositDigestItem = {
   paymentId: string;
-  /** NowPayments' status. */
+  /** NowPayments' status, or `held` when only our own row lists it. */
   status: string;
   reason: LateDepositReason;
 };
@@ -98,7 +98,7 @@ export type LateDepositDigest = {
   problem: string | null;
 };
 
-const LATE_NOTE = 'Late deposits not credited:';
+const LATE_NOTE = 'Late or held deposits not credited:';
 
 const lateLine = (i: LateDepositDigestItem) =>
   `Payment ${i.paymentId}: ${LATE_REASON_LABEL[i.reason]} (${i.status})`;
@@ -157,7 +157,7 @@ export const digestSubject = ({
   `NP open-payment digest: ${items.length} crypto deposit${
     items.length === 1 ? '' : 's'
   } still open${listed?.length ? `, ${listed.length} listed` : ''}${
-    late?.items.length ? `, ${late.items.length} late and not credited` : ''
+    late?.items.length ? `, ${late.items.length} late or held, not credited` : ''
   }${ledger?.missing.length ? `, ${ledger.missing.length} credited but not in the ledger` : ''}`;
 
 export const openCryptoDepositDigestEmail = createEmail({

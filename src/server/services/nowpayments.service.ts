@@ -1629,9 +1629,13 @@ const lateProblem = ({ readTo, unread, unidentifiedAt }: LateProgress) => {
   return problems.length ? problems.join(' ') : null;
 };
 
-/** What the late job could not settle and what members asked for, without what is settled by now. */
+/**
+ * What the late job could not settle, what members asked for, and every deposit held since the start
+ * time, late or not; without what is settled by now.
+ */
 const reportLateDeposits = async (): Promise<LateDepositDigest> => {
-  if (!(await readLateDepositRecord()).since) return { items: [], problem: null };
+  const { since } = await readLateDepositRecord();
+  if (!since) return { items: [], problem: null };
   // Reads the watch lists too: a bad entry there stops the job, and this is where a person sees why.
   const rules = await readLateDepositRules();
   const progress = await readLateProgress();
@@ -1640,6 +1644,14 @@ const reportLateDeposits = async (): Promise<LateDepositDigest> => {
   for (const entry of progress.open) entries.set(entry.paymentId, entry);
   for (const entry of await readMemberAsked())
     entries.set(entry.paymentId, { ...entry, reason: 'member_asked' });
+  // Read from our own rows: the late job lists no payment NowPayments last changed before the start.
+  const held = await dbRead.cryptoDeposit.findMany({
+    where: { status: HELD, updatedAt: { gte: since } },
+    select: { paymentId: true, status: true },
+  });
+  for (const { paymentId, status } of held)
+    if (!entries.has(Number(paymentId)))
+      entries.set(Number(paymentId), { paymentId: Number(paymentId), status, reason: 'held' });
   const open = [...entries.values()].filter((entry) => !rules.dismissed.has(entry.paymentId));
   const items = await mapWithConcurrency(
     open,

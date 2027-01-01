@@ -2198,6 +2198,32 @@ describe('late deposits, paid long after their address was created', () => {
     expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
   });
 
+  it('digests a deposit held since the start time once, unless dismissed', async () => {
+    rules({ sinceHours: 48, dismissed: [803] });
+    const row = (paymentId: bigint, hoursAgo: number) => ({
+      paymentId,
+      status: 'held',
+      payAmount: 20,
+      createdAt: ago(200 * HOUR),
+      updatedAt: ago(hoursAgo * HOUR),
+    });
+    const table = [row(801n, 1), row(802n, 49), row(803n, 1), row(804n, 1)];
+    serveDepositTable(() => table);
+    mockDbRead.cryptoDeposit.findUnique.mockImplementation(
+      async ({ where }: any) => table.find((r) => r.paymentId === where.paymentId) ?? null
+    );
+    store(LATE_PROGRESS_KEY, {
+      readTo: ago(HOUR),
+      unread: null,
+      open: [{ paymentId: 804, status: 'finished', reason: 'failed', checkedAt: ago(HOUR) }],
+    });
+
+    expect((await watchOpenDeposits()).late.items).toEqual([
+      { paymentId: '804', status: 'finished', reason: 'held' },
+      { paymentId: '801', status: 'held', reason: 'held' },
+    ]);
+  });
+
   it('warns in the digest when no run has completed lately, or ever', async () => {
     expect((await watchOpenDeposits()).late.problem).toContain('not completed a run yet');
 

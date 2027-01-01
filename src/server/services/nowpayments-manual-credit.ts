@@ -20,7 +20,7 @@ const SCAN_PAGE_SIZE = 200;
 const SCAN_MAX_PAGES = 20;
 // A scan that refuses or holds when it cannot finish reads deeper: an unread page could hold the grant.
 const DEEP_SCAN_MAX_PAGES = 100;
-// A member's own check waits on a deep scan.
+// When a deep scan stops reading new pages: the webhook and a member's own check wait on it.
 const DEEP_SCAN_BUDGET_MS = 60_000;
 
 export type ManualCredit = {
@@ -252,7 +252,8 @@ export async function findHandGrantsForDeposit(
   const since = handGrantScanStart(
     ctx.paymentCreatedAt ?? dayjs.utc().subtract(SCAN_FALLBACK_DAYS, 'day').toDate()
   );
-  // Failing closed would strand every deposit of an account with that many refunds a day.
+  // What was not read. The caller decides whether to hold on it: always holding would strand every
+  // deposit of an account with that many refunds a day.
   const overflowed: string[] = [];
   const maxPages = ctx.deep ? DEEP_SCAN_MAX_PAGES : SCAN_MAX_PAGES;
   const budget = ctx.deep

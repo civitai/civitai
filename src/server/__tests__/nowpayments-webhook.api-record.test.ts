@@ -88,10 +88,16 @@ vi.mock('~/server/services/notification.service', () => ({ createNotification })
 vi.mock('~/utils/signal-client', () => ({ signalClient: { send: signalSend } }));
 
 const handler = (await import('~/pages/api/webhooks/nowpayments')).default;
-const { LATE_DEPOSITS_KEY } = await import('~/server/services/nowpayments-late-deposits');
+const { LATE_DEPOSITS_KEY, LATE_PROGRESS_KEY } = await import(
+  '~/server/services/nowpayments-late-deposits'
+);
 const { retryFailedDeposits, getDepositHistory, reconcileDeposits, watchOpenDeposits } =
   await import('~/server/services/nowpayments.service');
 const { notifyStuckCryptoDepositsJob } = await import('~/server/jobs/notify-stuck-crypto-deposits');
+const { watchOpenNowpaymentsJob } = await import('~/server/jobs/watch-open-nowpayments');
+const { openCryptoDepositDigestEmail } = await import(
+  '~/server/email/templates/openCryptoDepositDigest.email'
+);
 
 /** NowPayments' /estimate, at USD prices implied by real $20 deposits; it 404s on anything else. */
 const USD_PER_UNIT: Record<string, number> = {
@@ -185,6 +191,7 @@ const seed = (row: Row) =>
   deposits.set(row.paymentId, {
     retryCount: 0,
     createdAt: new Date(),
+    updatedAt: new Date(),
     stuckNotifiedAt: null,
     ...row,
   });
@@ -759,6 +766,41 @@ describe('nowpayments webhook: a payment on an address older than 72 hours', () 
       await deliver(ipn());
       expect(grantBuzzPurchase).not.toHaveBeenCalled();
       expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+    });
+
+    it('emails a person about a held one the late job would never list', async () => {
+      const send = vi.spyOn(openCryptoDepositDigestEmail, 'send').mockResolvedValue(undefined);
+      const progress = { readTo: new Date().toISOString(), unread: null, open: [] };
+      const value = { since: ago(DAY).toISOString(), excluded: [] };
+      const findKey = async ({ where: { key } }: { where: { key: string } }) =>
+        key === LATE_DEPOSITS_KEY
+          ? { key, value }
+          : key === LATE_PROGRESS_KEY
+          ? { key, value: progress }
+          : null;
+      dbMock.dbRead.keyValue.findUnique.mockImplementation(findKey);
+      dbMock.dbWrite.keyValue.findUnique.mockImplementation(findKey);
+      dbMock.dbRead.keyValue.findMany.mockResolvedValue([]);
+      caller.getPaymentStatus.mockResolvedValue(
+        apiPayment({ created_at: ago(90 * DAY), updated_at: ago(2 * DAY) })
+      );
+
+      await watchOpenNowpaymentsJob.run({}).result;
+      expect(send).not.toHaveBeenCalled();
+
+      possibleStaffGrant();
+      await deliver(ipn());
+      await watchOpenNowpaymentsJob.run({}).result;
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0][0]).toMatchObject({
+        items: [],
+        listed: [],
+        late: {
+          items: [{ paymentId: String(PAYMENT_ID), reason: 'held', status: 'held' }],
+          problem: null,
+        },
+      });
+      send.mockRestore();
     });
 
     it.each([
