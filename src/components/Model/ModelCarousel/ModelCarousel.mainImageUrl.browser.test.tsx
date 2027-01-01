@@ -85,13 +85,13 @@ async function firstPicture() {
 }
 
 const LAYOUTS = [
-  { name: 'desktop', viewport: [1100, 800], width: 1000, initialMobile: false },
-  { name: 'phone', viewport: [390, 844], width: 390, initialMobile: true },
+  { name: 'desktop', viewportWidth: 1100, viewportHeight: 800, width: 1000, initialMobile: false },
+  { name: 'phone', viewportWidth: 390, viewportHeight: 844, width: 390, initialMobile: true },
 ] as const;
 
 describe.each(LAYOUTS)('model carousel first slide request — $name', (layout) => {
   test('the src the page data names, and no srcset', async () => {
-    await page.viewport(...layout.viewport);
+    await page.viewport(layout.viewportWidth, layout.viewportHeight);
     renderCarousel(layout);
     const img = await firstPicture();
     expect(img.getAttribute('src')).toBe(firstSlideSrc(LOCATION));
@@ -99,7 +99,7 @@ describe.each(LAYOUTS)('model carousel first slide request — $name', (layout) 
   });
 
   test('under hiDpiPreviews: the src and the srcset the page data names', async () => {
-    await page.viewport(...layout.viewport);
+    await page.viewport(layout.viewportWidth, layout.viewportHeight);
     renderCarousel({ ...layout, flags: { hiDpiPreviews: true } });
     const img = await firstPicture();
     expect(img.getAttribute('src')).toBe(firstSlideSrc(LOCATION));
@@ -107,7 +107,7 @@ describe.each(LAYOUTS)('model carousel first slide request — $name', (layout) 
   });
 
   test('an image the viewer hid: the next one is the first slide', async () => {
-    await page.viewport(...layout.viewport);
+    await page.viewport(layout.viewportWidth, layout.viewportHeight);
     renderCarousel({
       ...layout,
       hidden: { ...NOTHING_HIDDEN, hiddenImages: [{ id: CAROUSEL_IMAGES[0].id, hidden: true }] },
