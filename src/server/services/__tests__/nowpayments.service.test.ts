@@ -1422,7 +1422,7 @@ describe('late deposits, paid long after their address was created', () => {
       stored.has(key) ? JSON.parse(stored.get(key)!) : defaultValue
     );
     mockKvSet.mockReset().mockImplementation(async (key, value) => void store(key, value));
-    mockDbWrite.keyValue.findMany.mockImplementation(async ({ where }: any) =>
+    mockDbRead.keyValue.findMany.mockImplementation(async ({ where }: any) =>
       [...stored]
         .filter(([key]) => key.startsWith(where.key.startsWith))
         .map(([key, value]) => ({ key, value: JSON.parse(value) }))

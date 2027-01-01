@@ -111,6 +111,7 @@ export async function decideDepositCredit(input: {
       payinHash,
       expectedBuzz: input.expectedBuzz,
       paymentCreatedAt: input.paymentCreatedAt ?? row?.createdAt,
+      deep: input.holdWhenUnsure,
     }
   );
   if (handPaid.length) return { decision: 'already_granted', via: 'hand_paid', matches: handPaid };

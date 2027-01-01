@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { isDepositComplete } from '~/server/common/chain-config';
-import { dbRead, dbWrite } from '~/server/db/client';
+import { dbRead } from '~/server/db/client';
 import { dbKV } from '~/server/db/db-helpers';
 import {
   LATE_DEPOSIT_REASONS,
@@ -126,7 +126,7 @@ export const saveMemberAsked = (paymentId: number, status: string) =>
   dbKV.set(`${MEMBER_ASKED_KEY_PREFIX}${paymentId}`, { status });
 
 export async function readMemberAsked() {
-  const records = await dbWrite.keyValue.findMany({
+  const records = await dbRead.keyValue.findMany({
     where: { key: { startsWith: MEMBER_ASKED_KEY_PREFIX } },
   });
   return records.map(({ key, value }) => ({

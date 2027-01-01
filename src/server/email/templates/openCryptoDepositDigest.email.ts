@@ -146,15 +146,24 @@ const summary = ({ counts }: OpenCryptoDepositDigestData) =>
 const listedLine = (i: ListedPaymentDigestItem) =>
   `Payment ${i.paymentId}: ${LISTED_STATE_LABEL[i.state]}${i.status ? ` (${i.status})` : ''}`;
 
+/** Arrives as a Freshdesk ticket; its reader finds it by the words before the colon. */
+export const digestSubject = ({
+  items,
+  listed,
+  ledger,
+  late,
+}: Pick<OpenCryptoDepositDigestData, 'items' | 'listed' | 'ledger' | 'late'>) =>
+  `NP open-payment digest: ${items.length} crypto deposit${
+    items.length === 1 ? '' : 's'
+  } still open${listed?.length ? `, ${listed.length} listed` : ''}${
+    late?.items.length ? `, ${late.items.length} late and not credited` : ''
+  }${ledger?.missing.length ? `, ${ledger.missing.length} credited but not in the ledger` : ''}`;
+
 export const openCryptoDepositDigestEmail = createEmail({
   template: 'openCryptoDepositDigest',
   mailClass: 'transactional',
   header: ({ to, items, listed, ledger, late }: OpenCryptoDepositDigestData) => ({
-    subject: `NP open-payment digest: ${items.length} crypto deposit${
-      items.length === 1 ? '' : 's'
-    } still open${listed?.length ? `, ${listed.length} listed` : ''}${
-      late?.items.length ? `, ${late.items.length} late and not credited` : ''
-    }${ledger?.missing.length ? `, ${ledger.missing.length} credited but not in the ledger` : ''}`,
+    subject: digestSubject({ items, listed, ledger, late }),
     to,
     from: 'Civitai Support <hello@civitai.com>',
   }),

@@ -684,12 +684,18 @@ describe('automatic deposit credit (webhook, reconcile, sweep, reprocess)', () =
     });
   });
 
-  const ipn = async () => {
+  const ipn = async (options?: { holdWhenUnsure: boolean }) => {
     const { processDeposit, eventFromPayment } = await import(
       '~/server/services/nowpayments.service'
     );
     const { payment } = await lookupPayment(PAYMENT_ID);
-    return processDeposit(PAYMENT_ID, payment.payment_status, eventFromPayment(payment));
+    return processDeposit(
+      PAYMENT_ID,
+      payment.payment_status,
+      eventFromPayment(payment),
+      undefined,
+      options
+    );
   };
   const flagged = () =>
     vi
@@ -738,6 +744,25 @@ describe('automatic deposit credit (webhook, reconcile, sweep, reprocess)', () =
 
     expect(deposits()).toEqual([]);
     expect(row?.status).toBe('held');
+  });
+
+  describe('held when the scan is unsure, as late deposits are', () => {
+    const late = () => ipn({ holdWhenUnsure: true });
+    const flood = (pages: number) =>
+      (scan.flood = { accountType: 'yellow', type: 'Reward', pages });
+
+    it('credits on an account with thousands of rewards, reading them all', async () => {
+      flood(30);
+      await late();
+      expect(deposits()).toHaveLength(1);
+    });
+
+    it('holds when there is more than even the deep scan reads', async () => {
+      flood(101);
+      await late();
+      expect(deposits()).toEqual([]);
+      expect(row?.status).toBe('held');
+    });
   });
 
   it('keeps a held deposit uncredited when NowPayments redelivers it', async () => {

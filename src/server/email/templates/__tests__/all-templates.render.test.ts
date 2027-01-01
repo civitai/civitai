@@ -1,20 +1,18 @@
 import { readdirSync } from 'fs';
 import { decode } from 'he';
 import path from 'path';
-import { describe, expect, it, vi } from 'vitest';
-import { sendEmail } from '~/server/email/client';
+import { describe, expect, it } from 'vitest';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import {
   openCryptoDepositDigestEmail,
   type LateDepositDigest,
+  digestSubject,
 } from '~/server/email/templates/openCryptoDepositDigest.email';
 
 // A production-shaped origin, so the logo's https URL is checked as it ships, not as
 // http://localhost. getBaseUrl reads NEXTAUTH_URL when it is called; setEnv is per-file.
 setEnv({ NEXTAUTH_URL: 'https://civitai.com' });
 const ORIGIN = 'https://civitai.com';
-
-vi.mock('~/server/email/client', () => ({ sendEmail: vi.fn() }));
 
 type Template = {
   template?: unknown;
@@ -179,15 +177,8 @@ describe('the open-deposit digest', () => {
     return [html, text];
   };
 
-  it('keeps the subject its support reader finds the ticket by', async () => {
-    await openCryptoDepositDigestEmail.send({
-      to: 'staff@example.com',
-      items: [],
-      counts: { open: 0, oldestOpenDays: 0, held: 0, finishedUncredited: 0 },
-    });
-    expect(sendEmail).toHaveBeenCalledWith(
-      expect.objectContaining({ subject: expect.stringContaining('NP open-payment digest') })
-    );
+  it('keeps the subject its support reader finds the ticket by', () => {
+    expect(digestSubject({ items: [] })).toMatch(/^NP open-payment digest: /);
   });
 
   it('names each late deposit to check and why, and says when the search was cut short', () => {
