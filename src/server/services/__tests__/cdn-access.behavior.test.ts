@@ -4032,6 +4032,7 @@ describe('hard deletes', () => {
     partialAnswer();
     await hardDelete(1);
     await retractHardDeletes();
+    await retryRetractedEdgePurges();
     expect(purged.flat()).toContain(BLOB);
   });
 
@@ -4039,6 +4040,7 @@ describe('hard deletes', () => {
     retractAnswer();
     await hardDelete(1);
     await retractHardDeletes();
+    await retryRetractedEdgePurges();
     expect(purged.flat()).toEqual(
       expect.arrayContaining([...getImageEdgePurgeUrls({ url: u(1), id: 1 }), BLOB])
     );
@@ -4078,7 +4080,8 @@ describe('hard deletes', () => {
 
     // Not resent into the same rate-limit window it was just refused in.
     await retryRetractedEdgePurges();
-    expect(purged).toEqual([]);
+    expect(purged).toEqual([[BLOB]]);
+    purged.length = 0;
 
     await sql`UPDATE "RetractedEdgePurgeRetry" SET "nextAttemptAt" = now()`;
     await retryRetractedEdgePurges();
@@ -4111,6 +4114,7 @@ describe('hard deletes', () => {
     await hardDelete(1);
     purgeFails = 1;
     await retractHardDeletes();
+    await retryRetractedEdgePurges();
     expect(purged.flat()).toContain(BLOB);
   });
 
@@ -4280,6 +4284,7 @@ describe('hard deletes', () => {
     retractBody = { ...shortOf({ failed: 1 }), retracted: [{ variant: '450', url: BLOB }] };
     await hardDelete(1);
     await retractHardDeletes();
+    await retryRetractedEdgePurges();
     expect(purged.flat()).toContain(BLOB);
     expect(await owed(u(1))).toMatchObject({ owed: true });
   });
@@ -4593,6 +4598,7 @@ describe('takedown retractions purge the blobs they deleted', () => {
                       ${JSON.stringify({ url: GONE, retract: true, purgeEdge: false })}::jsonb)`;
     partialAnswer();
     await retryTakedownPersists();
+    await retryRetractedEdgePurges();
     expect(purged.flat()).toContain(BLOB);
   });
 
@@ -4614,6 +4620,7 @@ describe('takedown retractions purge the blobs they deleted', () => {
                       ${JSON.stringify({ url: GONE, retract: true, purgeEdge: false })}::jsonb)`;
     retractAnswer();
     expect(await retryTakedownPersists()).toMatchObject({ sent: 1 });
+    await retryRetractedEdgePurges();
     expect(purged).toEqual([[BLOB]]);
     expect(await retryRows()).toEqual([]);
   });
@@ -4854,6 +4861,25 @@ describe('the hosts to purge for a public blob', () => {
     expect(await queued()).toEqual([]);
   });
 
+  it.each(['takedown', 'deletion'])(
+    'purges what a partly failed %s deleted, which its retry no longer names',
+    async (kindOf) => {
+      fetchFake.mockImplementationOnce(async (input: string, init?: { method?: string }) => {
+        calls.push({ method: init?.method ?? 'GET', path: input.replace(CACHER, '') });
+        const body = {
+          publicBlobRetraction: { ...FULL_RETRACTION.publicBlobRetraction, failed: 1 },
+          retracted: [{ variant: '450', url: on(HOSTS[0], 'partial') }],
+        };
+        return new Response(JSON.stringify(body), { status: 503 });
+      });
+      if (kindOf === 'takedown') await takeDown(1);
+      else await deleteByModerator(1, 1);
+      await cdnAccessSync.run({}).result;
+      expect(callsFor(u(1))).toEqual(['retract', 'retract']);
+      for (const host of HOSTS) expect(purged.flat()).toContain(on(host, 'partial'));
+    }
+  );
+
   it('keeps only the failing host queued', async () => {
     await takeDown(1);
     purgeUrlsOrThrow.mockImplementation(async (urls: string[]) => {
@@ -4907,6 +4933,32 @@ describe('the hosts to purge for a public blob', () => {
       expected.flatMap((host) => ['a', 'b'].map((key) => on(host, key))).sort()
     );
     expect(errorLogs('public-blob-purge-hosts-config')).toHaveLength(1);
+  });
+
+  it.each([
+    ['set', HOSTS.join(','), HOSTS],
+    ['missing', undefined, [HOSTS[0]]],
+    ['malformed', 'https://two.example/', [HOSTS[0]]],
+  ])('queues and purges a deletion with the list %s', async (_, value, expected) => {
+    setEnv({ PUBLIC_BLOB_PURGE_HOSTS: value });
+    await deleteByModerator(1, 1);
+    await syncCdnAccess();
+    expect(purged.flat()).not.toContain(on(HOSTS[0], u(1)));
+    expect((await queued()).map((r) => r.urls)).toEqual(expected.map((host) => [on(host, u(1))]));
+    await retryRetractedEdgePurges();
+    for (const host of expected) expect(purged).toContainEqual([on(host, u(1))]);
+    expect(await queued()).toEqual([]);
+  });
+
+  it('sends a deletion at once when it cannot be queued', async () => {
+    const { purgeRetractedBlobs } = await import('~/server/services/retracted-edge-purge');
+    await sql`ALTER TABLE "RetractedEdgePurgeRetry" RENAME TO "RetractedEdgePurgeRetryGone"`;
+    try {
+      await purgeRetractedBlobs('a', [on(HOSTS[0], 'a')], 'hard-delete');
+    } finally {
+      await sql`ALTER TABLE "RetractedEdgePurgeRetryGone" RENAME TO "RetractedEdgePurgeRetry"`;
+    }
+    expect(purged.flat().sort()).toEqual(HOSTS.map((host) => on(host, 'a')).sort());
   });
 
   // Takedowns before deletions, a share kept for deletions: the order of civitai/civitai#13100.

@@ -912,7 +912,7 @@ describe('a retraction purges the blobs it deleted at the edge', () => {
     expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('confirmed');
     expect(
       mockLogToAxiom.mock.calls.filter(
-        (c) => c[0]?.name === 'cdn-access-image-delete-edge-purge-failed'
+        (c) => c[0]?.name === 'cdn-access-image-delete-edge-purge-not-queued'
       )
     ).toHaveLength(1);
   });

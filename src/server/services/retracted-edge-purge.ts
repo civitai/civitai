@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { uniq } from 'lodash-es';
+import { groupBy, uniq } from 'lodash-es';
 import { env } from '~/env/server';
 import {
   CloudflarePurgeBusyError,
@@ -39,7 +39,7 @@ export function noteEdgePurgeBusy(error: unknown) {
 
 /** Joined into one send, which goes out in requests of `PURGE_BATCH_SIZE`. */
 const MAX_URLS_PER_SEND = 500;
-/** At one path request every two seconds, about 40 seconds of a run. */
+/** Paced at one path request every two seconds, so about 40 seconds of a run. */
 const MAX_REQUESTS_PER_RUN = 20;
 /** From this many failed resends a row is sent alone, so one bad url cannot hold up the rest. */
 const SOLO_AFTER_ATTEMPTS = 3;
@@ -112,21 +112,23 @@ function publicBlobPurgeHosts() {
   return hosts;
 }
 
+const hostOf = (url: string) => /^https?:\/\/([^/?#]+)/i.exec(url)?.[1].toLowerCase() ?? '';
+
 /** `urls` on every configured host they are not already on, grouped by host. */
 function onOtherHosts(urls: string[], hosts: string[]) {
   return hosts
-    .map((host) => ({
-      host,
-      urls: uniq(urls.map((url) => url.replace(/^(https?:\/\/)[^/]+/i, `$1${host}`))).filter(
+    .map((host) =>
+      uniq(urls.map((url) => url.replace(/^(https?:\/\/)[^/?#]+/i, `$1${host}`))).filter(
         (url) => !urls.includes(url)
-      ),
-    }))
-    .filter((group) => group.urls.length);
+      )
+    )
+    .filter((group) => group.length);
 }
 
 /**
- * Purges a deleted public blob's urls by path, and queues the same paths on the other configured hosts, one
- * row per host. Never throws.
+ * Purges a deleted public blob's urls by path, on the hosts they name and on the other configured
+ * ones. A takedown's own urls go out at once; everything else is queued, one row per host, and sent
+ * by `retryRetractedEdgePurges`. Never throws.
  */
 export async function purgeRetractedBlobs(imageKey: string, urls: string[], by: PurgeBy) {
   if (!urls.length) return true;
@@ -139,38 +141,48 @@ export async function purgeRetractedBlobs(imageKey: string, urls: string[], by: 
       imageKey,
       payload: { urls: noPath },
     });
+  const others = onOtherHosts(urls, publicBlobPurgeHosts());
+  if (by !== 'takedown')
+    return queueBlobPurges(
+      imageKey,
+      [...Object.values(groupBy(uniq(urls), hostOf)), ...others],
+      by
+    );
   const [purged] = await Promise.all([
     purgeRetractedEdge(imageKey, urls, by, { filesByPath: true }),
-    queueOtherHosts(imageKey, urls, by),
+    queueBlobPurges(imageKey, others, by),
   ]);
   return purged;
 }
 
-async function queueOtherHosts(imageKey: string, urls: string[], by: PurgeBy) {
-  const groups = onOtherHosts(urls, publicBlobPurgeHosts());
-  if (!groups.length) return;
+/** One row per group, due now. Sent once directly when they cannot be queued. */
+async function queueBlobPurges(imageKey: string, groups: string[][], by: PurgeBy) {
+  if (!groups.length) return true;
   try {
     await dbWrite.$executeRaw`
       INSERT INTO "RetractedEdgePurgeRetry" ("imageKey", urls, "by")
       VALUES ${Prisma.join(
-        groups.map((group) => Prisma.sql`(${imageKey}, ${group.urls}::text[], ${by})`)
+        groups.map((urls) => Prisma.sql`(${imageKey}, ${urls}::text[], ${by})`)
       )}`;
+    return true;
   } catch (queueError) {
-    const failed: string[] = [];
-    for (const group of groups)
-      await purgeUrlsOrThrow(group.urls, { filesByPath: true }).catch(() =>
-        failed.push(group.host)
-      );
+    const failedHosts: string[] = [];
+    for (const urls of groups)
+      await purgeUrlsOrThrow(urls, { filesByPath: true }).catch((error: unknown) => {
+        noteEdgePurgeBusy(error);
+        failedHosts.push(hostOf(urls[0]));
+      });
     logToAxiom({
       type: 'error',
       name: `cdn-access-${by}-edge-purge-not-queued`,
-      message: failed.length
+      message: failedHosts.length
         ? `${by} edge purge could not be queued and failed when sent once; left to the edge TTL`
         : `${by} edge purge could not be queued; sent once instead`,
       imageKey,
       error: safeError(queueError),
-      payload: { failedHosts: failed },
+      payload: { failedHosts },
     });
+    return !failedHosts.length;
   }
 }
 
@@ -345,7 +357,7 @@ async function resend(rows: QueuedPurge[]) {
   const result = { purged: 0, failed: 0, gaveUp: 0, busy: false };
   let unpurged = new Set<string>();
   try {
-    await purgeUrlsOrThrow(urls, { filesByPath: true });
+    await purgeUrlsOrThrow(urls, { filesByPath: true, paced: true });
   } catch (error) {
     result.busy = noteEdgePurgeBusy(error);
     unpurged = new Set(unpurgedUrls(error) ?? urls);

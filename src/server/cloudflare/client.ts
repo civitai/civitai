@@ -188,6 +188,8 @@ function refusal(error: unknown) {
 /** The urls a `purgeUrlsOrThrow` failure left unpurged: its failed batches and any it never sent. */
 export const unpurgedUrls = (error: unknown) => (error as { unpurged?: string[] } | null)?.unpurged;
 
+/** A stored file with no extension is named by its blob id alone. */
+const BLOB_ID = /^[0-9A-Z]{26}$/;
 const FILE_PATH = /^https?:\/\/([a-z0-9.-]+)(\/file\/[^?#]+)(?:[?#]|$)/i;
 
 /**
@@ -200,7 +202,10 @@ export function filePurgePrefix(url: string): string | null {
   const segments = path.split('/').slice(2);
   if (segments.length < 2 || segments.some((part) => !part || /^(\.|%2e){1,2}$/i.test(part)))
     return null;
-  if (!/[^.]\.[a-z0-9]+$/i.test(segments[segments.length - 1])) return null;
+  const named =
+    /[^.]\.[a-z0-9]+$/i.test(segments[segments.length - 1]) ||
+    (segments.length === 2 && BLOB_ID.test(segments[1]));
+  if (!named) return null;
   return `${host.toLowerCase()}${path}`;
 }
 
@@ -218,12 +223,12 @@ async function prefixPurgeTurn() {
  * and any failure throws once all have been tried; a 429 stops the rest, which would be refused too.
  * Throws `CloudflarePurgeBusyError` when only 429s failed. Not paced, so keep it to one image's urls
  * rather than a bulk list. `CF_ZONE_ID` is the civitai.com zone, which also serves the image host's
- * urls. With `filesByPath`, a url that names a stored file is purged by its path (`filePurgePrefix`),
- * and those requests are paced.
+ * urls. With `filesByPath`, a url that names a stored file is purged by its path (`filePurgePrefix`);
+ * `paced` spaces those requests out, for a caller that sends many.
  */
 export async function purgeUrlsOrThrow(
   urls: string[],
-  { timeoutMs = 5_000, filesByPath = false } = {}
+  { timeoutMs = 5_000, filesByPath = false, paced = false } = {}
 ) {
   if (!env.CF_ZONE_ID || !client) return;
   const errors: unknown[] = [];
@@ -237,7 +242,7 @@ export async function purgeUrlsOrThrow(
   ];
   const unpurged: string[] = [];
   for (const [i, { batch, params }] of batches.entries()) {
-    if ('prefixes' in params) await prefixPurgeTurn();
+    if (paced && 'prefixes' in params) await prefixPurgeTurn();
     // The client takes no abort signal; a hung request must not hold the caller indefinitely.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

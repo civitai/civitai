@@ -107,7 +107,18 @@ describe('purging files by path', () => {
     ]);
   });
 
+  const ID = '0123456789ABCDEFGHJKMNPQRS';
+  it('sends a file named by its blob id alone as a path', async () => {
+    await settle(purgeUrlsOrThrow([file(ID)], { filesByPath: true }));
+    expect(params()).toEqual([{ prefixes: [`blobs.example/file/public/${ID}`] }]);
+  });
+
   it.each([
+    file(ID.slice(1)),
+    file(`${ID}0`),
+    file(ID.replace('A', 'a')),
+    file(`${ID}/`),
+    file(`folder/${ID}`),
     'https://blobs.example',
     'https://blobs.example/',
     'https://blobs.example/file',
@@ -131,12 +142,14 @@ describe('purging files by path', () => {
     expect(params()).toEqual([{ files: [url] }]);
   });
 
-  it('starts at most one path request every two seconds', async () => {
+  it('starts at most one path request every two seconds when paced', async () => {
     const startedAt: number[] = [];
     mockCfPurge.mockImplementation(async () => void startedAt.push(Date.now()));
     await settle(
       Promise.all(
-        ['A.jpg', 'B.jpg', 'C.jpg'].map((n) => purgeUrlsOrThrow([file(n)], { filesByPath: true }))
+        ['A.jpg', 'B.jpg', 'C.jpg'].map((n) =>
+          purgeUrlsOrThrow([file(n)], { filesByPath: true, paced: true })
+        )
       )
     );
     expect(startedAt).toHaveLength(3);

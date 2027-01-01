@@ -1505,8 +1505,8 @@ export const serverSchema = z
     // first. Parsed leniently where it is used, so a bad value never fails boot or costs the good ones.
     PUBLIC_BLOB_PURGE_HOSTS: z.string().optional(),
     // Per run, the most urls the edge purge queue sends, over all hosts. Anything but a positive
-    // integer falls back to 1000 rather than failing boot.
-    EDGE_PURGE_QUEUE_MAX_URLS_PER_RUN: z.coerce.number().int().positive().catch(1000),
+    // integer falls back to 1500 rather than failing boot.
+    EDGE_PURGE_QUEUE_MAX_URLS_PER_RUN: z.coerce.number().int().positive().catch(1500),
 
     // Color environment domains (server-only; delivered to client via AppProvider).
     // SERVER_DOMAIN_<COLOR> is the canonical host used for all outbound URLs.
