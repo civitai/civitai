@@ -122,3 +122,41 @@ describe('article sidebar accordion', () => {
     expect(list.getBoundingClientRect().height).toBeLessThan(300);
   });
 });
+
+const contents = () =>
+  Array.from(document.querySelectorAll('[aria-label="Table of contents"] li'), (li) =>
+    li.textContent?.trim()
+  );
+
+const articleWithSidebar = (articleId: number, headings: string[]) => (
+  <div>
+    <article>
+      {headings.map((heading) => (
+        <h2 key={heading} id={heading}>
+          {heading}
+        </h2>
+      ))}
+    </article>
+    <Sidebar articleId={articleId} attachments={[] as never} creator={{} as never} />
+  </div>
+);
+
+describe('article sidebar contents', () => {
+  // The page can keep one sidebar mounted when the next article is already cached. Do not pass a key
+  // here: the remount has to come from `Sidebar` itself.
+  test('lists the open article headings as the article changes in place', async () => {
+    await page.viewport(1000, 800);
+    const screen = await renderWithProviders(articleWithSidebar(1, ['Alpha']));
+    await vi.waitFor(() => expect(contents()).toEqual(['Alpha']));
+
+    for (const [articleId, headings] of [
+      [2, ['Bravo']],
+      [1, ['Alpha']],
+      [3, []],
+      [1, ['Alpha']],
+    ] as const) {
+      await screen.rerender(articleWithSidebar(articleId, [...headings]));
+      await vi.waitFor(() => expect(contents()).toEqual(headings));
+    }
+  });
+});

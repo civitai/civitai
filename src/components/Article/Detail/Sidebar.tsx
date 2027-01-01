@@ -18,7 +18,12 @@ import { useIsMobile } from '~/hooks/useIsMobile';
 import type { ArticleGetById } from '~/server/services/article.service';
 import utilClasses from '~/libs/helpers.module.scss';
 
-export function Sidebar({ articleId, attachments, creator, hiddenNotice }: Props) {
+export function Sidebar(props: Props) {
+  // The contents are read once per mount, and a cached article can swap in without a remount.
+  return <SidebarBody key={props.articleId} {...props} />;
+}
+
+function SidebarBody({ articleId, attachments, creator, hiddenNotice }: Props) {
   const { nestedHeadings } = useHeadingsData();
   const theme = useMantineTheme();
   const colorScheme = useComputedColorScheme('dark');
