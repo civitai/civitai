@@ -47,6 +47,7 @@ const BaseModelIndicator: Partial<Record<string, React.ReactNode | string>> = {
   ZImageTurbo: 'ZIT',
   Qwen: 'QW',
   Anima: 'ANI',
+  'Anima Turbo': 'ANI',
   'Krea 2': 'KR2',
   'Krea 2 Turbo': 'KR2',
   'MiniMax H3': 'MH3',
