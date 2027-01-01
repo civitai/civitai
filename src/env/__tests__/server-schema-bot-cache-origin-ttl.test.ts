@@ -19,9 +19,8 @@ describe('BOT_CACHE_ORIGIN_TTL_S', () => {
   it.each([
     ['60', 60],
     ['300', 300],
-    ['3600', 3600],
     [' 1800 ', 1800],
-    ['21600', 21600],
+    ['3600', 3600],
   ])('passes a valid value through: %j -> %i', (raw, expected) => {
     expect(field.parse(raw)).toBe(expected);
   });
@@ -36,10 +35,11 @@ describe('BOT_CACHE_ORIGIN_TTL_S', () => {
   });
 
   it.each([
-    ['21601', 21600],
-    ['86400', 21600],
-    ['999999999', 21600],
-  ])('clamps above the maximum down to 21600: %j -> %i', (raw, expected) => {
+    ['3601', 3600],
+    ['21600', 3600],
+    ['86400', 3600],
+    ['999999999', 3600],
+  ])('clamps above the maximum down to 3600: %j -> %i', (raw, expected) => {
     expect(field.parse(raw)).toBe(expected);
   });
 
@@ -55,8 +55,8 @@ describe('BOT_CACHE_ORIGIN_TTL_S', () => {
     // A key absent from the object, not an explicit `undefined`: zod may treat the two apart.
     const shape = z.object({ BOT_CACHE_ORIGIN_TTL_S: field });
     expect(shape.parse({})).toEqual({ BOT_CACHE_ORIGIN_TTL_S: 300 });
-    expect(shape.parse({ BOT_CACHE_ORIGIN_TTL_S: '7200' })).toEqual({
-      BOT_CACHE_ORIGIN_TTL_S: 7200,
+    expect(shape.parse({ BOT_CACHE_ORIGIN_TTL_S: '1200' })).toEqual({
+      BOT_CACHE_ORIGIN_TTL_S: 1200,
     });
   });
 });

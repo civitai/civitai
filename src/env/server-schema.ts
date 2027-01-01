@@ -537,7 +537,7 @@ export const serverSchema = z
     // empty: no request is treated as one (`~/server/bot-cache/bot-cache`).
     CF_VERIFIED_BOT_HEADER_SECRET: z.string().optional(),
     // Seconds the bot HTML origin cache keeps a stored render: a whole number, clamped to
-    // [60, 21600]. Unset, empty or invalid gives 300, never a failed boot (bot-cache-origin-ttl.ts).
+    // [60, 3600]. Unset, empty or invalid gives 300, never a failed boot (bot-cache-origin-ttl.ts).
     BOT_CACHE_ORIGIN_TTL_S: z.preprocess(parseBotCacheOriginTtl, z.number().int()),
     JOB_TOKEN: z.string(),
     WEBHOOK_URL: z.url().optional(),

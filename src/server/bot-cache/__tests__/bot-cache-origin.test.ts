@@ -178,6 +178,15 @@ describe('botCacheKey', () => {
     );
   });
 
+  it('keys allowed params sorted, and an empty value as given', () => {
+    expect(
+      botCacheKey('civitai.com', '/images/1', '?postId=2&modelId=1&sort=Newest', undefined)
+    ).toBe('botcache:v1:build-a:d:civitai.com:/images/1?modelId=1&postId=2&sort=Newest');
+    expect(botCacheKey('civitai.com', '/models/1', '?modelVersionId=', undefined)).toBe(
+      'botcache:v1:build-a:d:civitai.com:/models/1?modelVersionId='
+    );
+  });
+
   it('keeps the smartphone crawler apart from the desktop one', () => {
     const phone =
       'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X) Chrome/142.0 Mobile Safari/537.36 (compatible; Googlebot/2.1)';
@@ -295,6 +304,23 @@ describe('never served to a request botCacheRefusal refuses, though its entry ex
     const response = await serve(selfDeclared(url, headers));
     expectRendered(response);
     expect(response.headers.get('x-civ-bot-cache')).toBeNull();
+    expect(redisMock.redis.packed.get).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, string]>([
+    ['an unknown param', 'https://civitai.com/images/1?x=1'],
+    ['an allowed param given twice', 'https://civitai.com/images/1?postId=2&postId=3'],
+  ])('a request carrying %s: no lookup, though an entry exists under its key', async (_, url) => {
+    await seed(url);
+    // INSTRUMENT CHECK: an allowed param's entry is served by the same path.
+    await seed('https://civitai.com/images/1?postId=2');
+    await expectServed(await serve(selfDeclared('https://civitai.com/images/1?postId=2')));
+    redisMock.redis.packed.get.mockClear();
+    for (const request of [crawler(url), selfDeclared(url)]) {
+      const response = await serve(request);
+      expectRendered(response);
+      expect(response.headers.get('x-civ-bot-cache')).toBeNull();
+    }
     expect(redisMock.redis.packed.get).not.toHaveBeenCalled();
   });
 

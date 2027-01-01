@@ -7,7 +7,7 @@
  */
 export const BOT_CACHE_ORIGIN_TTL_DEFAULT_S = 300;
 export const BOT_CACHE_ORIGIN_TTL_MIN_S = 60;
-export const BOT_CACHE_ORIGIN_TTL_MAX_S = 21_600;
+export const BOT_CACHE_ORIGIN_TTL_MAX_S = 3_600;
 
 export function parseBotCacheOriginTtl(raw: unknown): number {
   const text = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : '';

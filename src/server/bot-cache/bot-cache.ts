@@ -14,7 +14,7 @@ import {
   BOT_CACHE_REQ_KEY,
 } from '~/shared/constants/bot-cache.constants';
 import type { BotCacheRouteName, BotCacheRoutePattern } from '~/server/bot-cache/bot-cache-routes';
-import { BOT_CACHE_ROUTES } from '~/server/bot-cache/bot-cache-routes';
+import { BOT_CACHE_QUERY_PARAMS, BOT_CACHE_ROUTES } from '~/server/bot-cache/bot-cache-routes';
 
 /**
  * Bot HTML cache: whether a crawler's full page render may be stored by the origin cache
@@ -29,6 +29,9 @@ import { BOT_CACHE_ROUTES } from '~/server/bot-cache/bot-cache-routes';
  * viewer-independent anonymous public page, so a forged crawler UA gains nothing it could not get
  * by fetching the page signed out. Every other condition holds for both, and the render does not
  * depend on which one asked.
+ *
+ * Only the query params the page's render reads (`BOT_CACHE_QUERY_PARAMS`), each at most once: a
+ * request carrying any other param would otherwise store a cache entry of its own per value.
  *
  * The response carries no edge-cache directive: the edge cannot scope a cache to crawlers, and a
  * shared copy of this render served to people would skip their consent banner.
@@ -57,6 +60,7 @@ export type BotCacheRefusal =
   | 'host'
   | 'authorization'
   | 'query-token'
+  | 'query-param'
   | 'cookie'
   | 'region'
   | 'no-bot-header'
@@ -89,6 +93,22 @@ function carriesTokenParam(req: BotCacheRequest) {
   // `has`, not the shared helper alone: that treats an empty `?token=` as absent; this refuses it.
   if (queryString && new URLSearchParams(queryString).has('token')) return true;
   return requestCarriesQueryToken(req as never);
+}
+
+/**
+ * A query param the page does not read, or one given twice: each would be a cache entry of its
+ * own for the same page (`BOT_CACHE_QUERY_PARAMS`).
+ */
+function carriesUncachedParam(req: BotCacheRequest, pattern: BotCacheRoutePattern) {
+  const allowed = BOT_CACHE_QUERY_PARAMS[pattern];
+  const queryString = (req.url ?? '').split('?')[1];
+  if (!queryString) return false;
+  const seen = new Set<string>();
+  for (const name of new URLSearchParams(queryString).keys()) {
+    if (!allowed.includes(name) || seen.has(name)) return true;
+    seen.add(name);
+  }
+  return false;
 }
 
 function headerValue(raw: string | string[] | undefined) {
@@ -136,6 +156,7 @@ export function botCacheRefusal(
   if (!isGreenOnlyHost(req.headers.host)) return 'host';
   if (req.headers.authorization !== undefined) return 'authorization';
   if (carriesTokenParam(req)) return 'query-token';
+  if (carriesUncachedParam(req, pathname as BotCacheRoutePattern)) return 'query-param';
   if ((req.headers.cookie ?? '').trim() !== '') return 'cookie';
   const region = getRegion(req);
   if (isRegionBlocked(region) || isRegionRestricted(region)) return 'region';

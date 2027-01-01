@@ -317,6 +317,20 @@ describe('a render that must not be stored', () => {
     expect((req as unknown as Record<string, unknown>)[BOT_CACHE_REQ_KEY]).toBe('images');
   });
 
+  it('a query param the page does not read: not marked, not cacheable, not stored', async () => {
+    // INSTRUMENT CHECK: an allowed param's render of the same page is cacheable.
+    expectCacheable(
+      (await render({ ...SELF_DECLARED_CRAWLER, url: '/images/1?postId=2' })).headers
+    );
+    for (const variant of [CRAWLER_A, SELF_DECLARED_CRAWLER]) {
+      const req = makeReq('/images/1', { ...variant, url: '/images/1?utm_source=x' });
+      const res = makeRes();
+      await renderPage(IMAGE_PAGE, req, res);
+      expect((req as unknown as Record<string, unknown>)[BOT_CACHE_REQ_KEY]).toBeUndefined();
+      expectNotCacheable(res.getHeaders());
+    }
+  });
+
   it('a self-declared crawler on civitai.red: not cacheable', async () => {
     expectCacheable((await render(SELF_DECLARED_CRAWLER)).headers);
     const a = await render({

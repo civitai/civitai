@@ -28,6 +28,195 @@ export const BOT_CACHE_ROUTES = {
 export type BotCacheRoutePattern = keyof typeof BOT_CACHE_ROUTES;
 export type BotCacheRouteName = (typeof BOT_CACHE_ROUTES)[BotCacheRoutePattern];
 
+/*
+ * The query params each cacheable page's server render reads: every one is part of the cache key,
+ * so a request carrying any other (or one of these twice) is refused a cacheable render
+ * (`botCacheRefusal`: `query-param`). It still gets an ordinary render; it is neither served from
+ * nor stored in the cache, so junk params cannot fill it. Next's route params (`id`, `slug`,
+ * `username`, …) are the path, not the query, and are not listed.
+ *
+ * Fail-safe in one direction only: a param missing here costs a cached render for URLs that carry
+ * it, never a wrong page. A param listed here that the render does not read costs cache memory.
+ * Literal lists, not the schemas themselves: this module is read by the proxy on every request and
+ * imports nothing. Where each list comes from is noted beside it.
+ */
+
+/** Comment deep links: `CommentSectionContext` (`~/components/CommentsV3`). */
+const COMMENT_PARAMS = ['highlight', 'commentParentType', 'commentParentId'] as const;
+
+/** The profile layout's milestone share card: `ProfileLayout2` reads `milestone` on every tab. */
+const PROFILE_PARAMS = ['milestone'] as const;
+
+/** `imagesQueryParamSchema` (`~/components/Image/image-query-params`): the image feed filters. */
+const IMAGE_FEED_PARAMS = [
+  'baseModels',
+  'collectionId',
+  'collectionTagId',
+  'hubId',
+  'hideAutoResources',
+  'hideManualResources',
+  'followed',
+  'newCreators',
+  'fromPlatform',
+  'hidden',
+  'includeBaseModel',
+  'jumpTo',
+  'limit',
+  'modelId',
+  'modelVersionId',
+  'notPublished',
+  'publishedOnly',
+  'pendingReviewOnly',
+  'period',
+  'periodMode',
+  'postId',
+  'prioritizedUserIds',
+  'query',
+  'similarTo',
+  'reactions',
+  'scheduled',
+  'section',
+  'sort',
+  'tags',
+  'techniques',
+  'tools',
+  'types',
+  'userId',
+  'username',
+  'view',
+  'withMeta',
+  'requiringMeta',
+  'remixOfId',
+  'includePG13',
+  'poiOnly',
+  'minorOnly',
+  'disablePoi',
+  'disableMinor',
+  'remixesOnly',
+  'nonRemixesOnly',
+  'hideChallenges',
+] as const;
+
+/** `modelQueryParamSchema` (`~/components/Model/model.utils`, `useModelQueryParams`). */
+const MODEL_FEED_PARAMS = [
+  'period',
+  'periodMode',
+  'publishedFrom',
+  'publishedTo',
+  'sort',
+  'query',
+  'user',
+  'username',
+  'tagname',
+  'tag',
+  'favorites',
+  'hidden',
+  'archived',
+  'followed',
+  'newCreators',
+  'view',
+  'section',
+  'collectionId',
+  'excludedTagIds',
+  'excludedImageTagIds',
+  'baseModels',
+  'collectionTagId',
+  'earlyAccess',
+  'paidAccess',
+  'hidePaid',
+  'onSale',
+  'priceMin',
+  'priceMax',
+  'allowCommercialUse',
+  'allowDerivatives',
+  'allowNoCredit',
+  'types',
+  'checkpointType',
+  'supportsGeneration',
+  'downloadable',
+  'status',
+  'fileFormats',
+  'fromPlatform',
+  'availability',
+  'disablePoi',
+  'disableMinor',
+  'isFeatured',
+] as const;
+
+/** `postQueryParamSchema` (`~/components/Post/post.utils`, `usePostQueryParams`). */
+const POST_FEED_PARAMS = [
+  'tags',
+  'modelId',
+  'modelVersionId',
+  'username',
+  'view',
+  'period',
+  'sort',
+  'collectionId',
+  'section',
+  'followed',
+  'scheduled',
+  'jumpTo',
+] as const;
+
+/** `articleQueryParamSchema` (`~/components/Article/article.utils`, `useArticleQueryParams`). */
+const ARTICLE_FEED_PARAMS = [
+  'tags',
+  'view',
+  'period',
+  'sort',
+  'section',
+  'favorites',
+  'hidden',
+  'username',
+  'collectionId',
+  'followed',
+] as const;
+
+export const BOT_CACHE_QUERY_PARAMS: Record<BotCacheRoutePattern, readonly string[]> = {
+  // `modelVersionId`: `resolveModelDetailPageData` (`~/server/page-data/model-detail`) and the page
+  // pick the shown version from it. (`view` is moderator-only, so not in an anonymous render.)
+  '/models/[id]/[[...slug]]': ['modelVersionId', ...COMMENT_PARAMS],
+  // The detail view over a filtered feed (`ImageDetailPage` → `parseImageQueryParams`), the
+  // storyline chapter (`~/components/Storyline/storyline-mode.utils`), the text slide
+  // (`TEXT_SLIDE_PARAM`), `active` and `comments` (`ImageDetailProvider`), the sticker reveal and
+  // highlight (`STICKER_REVEAL_PARAM`, `STICKER_HIGHLIGHT_PARAM`, read by `ImageDetail2`).
+  '/images/[imageId]': [
+    ...IMAGE_FEED_PARAMS,
+    'storylineChapter',
+    'storylineVia',
+    'text',
+    'active',
+    'comments',
+    'stickers',
+    'placements',
+    ...COMMENT_PARAMS,
+  ],
+  // `PostDetail`: `text` (the linked text slide) and `dialog` / `returnUrl` (the back link).
+  '/posts/[postId]/[[...postSlug]]': ['text', 'dialog', 'returnUrl', ...COMMENT_PARAMS],
+  // The article page reads no query of its own for a 200 (`imageId` and a non-canonical slug
+  // redirect, and a redirect is never stored).
+  '/articles/[id]/[[...slug]]': [...COMMENT_PARAMS],
+  '/user/[username]': [...PROFILE_PARAMS],
+  // `page`: the follower / following list's page (`[list].tsx`).
+  '/user/[username]/[list]': [...PROFILE_PARAMS, 'page'],
+  '/user/[username]/3d-models': [...PROFILE_PARAMS],
+  '/user/[username]/achievements': [...PROFILE_PARAMS],
+  '/user/[username]/articles': [...PROFILE_PARAMS, ...ARTICLE_FEED_PARAMS],
+  // `useCollectionQueryParams` (`~/components/Collections/collection.utils`).
+  '/user/[username]/collections': [...PROFILE_PARAMS, 'collectionId', 'sort', 'userId'],
+  '/user/[username]/comics': [...PROFILE_PARAMS],
+  // `UserMediaInfinite` → `useImageQueryParams`.
+  '/user/[username]/images': [...PROFILE_PARAMS, ...IMAGE_FEED_PARAMS],
+  '/user/[username]/models': [...PROFILE_PARAMS, ...MODEL_FEED_PARAMS],
+  '/user/[username]/posts': [...PROFILE_PARAMS, ...POST_FEED_PARAMS],
+  '/user/[username]/shop': [...PROFILE_PARAMS],
+  // `view`: `sticker-book.tsx`.
+  '/user/[username]/sticker-book': [...PROFILE_PARAMS, 'view'],
+  '/user/[username]/storylines': [...PROFILE_PARAMS],
+  '/user/[username]/videos': [...PROFILE_PARAMS, ...IMAGE_FEED_PARAMS],
+};
+
 const staticSegments = (segments: string[]) => segments.filter((s) => !s.startsWith('[')).length;
 
 // Most static segments first, as Next prefers `/user/[username]/models` over `[list]`.

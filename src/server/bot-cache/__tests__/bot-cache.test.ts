@@ -255,6 +255,60 @@ describe('botCacheRefusal: a self-declared crawler (User-Agent only, no edge hea
   });
 });
 
+describe('botCacheRefusal: query params (BOT_CACHE_QUERY_PARAMS)', () => {
+  it.each<[string, string, string]>([
+    ['the model version', '/models/4201/a?modelVersionId=9', MODEL_ROUTE],
+    ['an empty model version (keyed as given)', '/models/4201/a?modelVersionId=', MODEL_ROUTE],
+    ['a comment deep link', '/models/4201/a?highlight=5&commentParentType=model', MODEL_ROUTE],
+    ['image feed filters', '/images/1?postId=2&modelId=3&sort=Newest', '/images/[imageId]'],
+    ['a storyline chapter', '/images/1?storylineChapter=4', '/images/[imageId]'],
+    ['a list page', '/user/bob/followers?page=2', '/user/[username]/[list]'],
+    [
+      'a model feed filter on the profile',
+      '/user/bob/models?sort=Newest',
+      '/user/[username]/models',
+    ],
+  ])('allows %s, for a verified and a self-declared crawler', (_, url, pathname) => {
+    expect(refusal(eligible({ url }), pathname)).toBeNull();
+    expect(refusal(selfDeclared({ url }), pathname)).toBeNull();
+  });
+
+  it.each<[string, string, string]>([
+    ['an unknown param', '/models/4201/a?x=1', MODEL_ROUTE],
+    [
+      'an unknown param beside an allowed one',
+      '/models/4201/a?modelVersionId=9&utm_source=y',
+      MODEL_ROUTE,
+    ],
+    ['a name that differs in case', '/models/4201/a?modelversionid=9', MODEL_ROUTE],
+    [
+      'an allowed param given twice',
+      '/models/4201/a?modelVersionId=9&modelVersionId=10',
+      MODEL_ROUTE,
+    ],
+    [
+      'an allowed param given twice, both empty',
+      '/models/4201/a?modelVersionId=&modelVersionId=',
+      MODEL_ROUTE,
+    ],
+    ['an empty name', '/models/4201/a?=x', MODEL_ROUTE],
+    ["another route's param", '/models/4201/a?postId=2', MODEL_ROUTE],
+    ['a profile-tab param on the profile root', '/user/bob?sort=Newest', '/user/[username]'],
+    ['an image filter on the article page', '/articles/4/a?postId=2', '/articles/[id]/[[...slug]]'],
+  ])('refuses %s with query-param', (_, url, pathname) => {
+    // The same path with no query qualifies: the refusal is the query's.
+    const bare = url.split('?')[0]!;
+    expect(refusal(eligible({ url: bare }), pathname), 'precondition').toBeNull();
+    expect(refusal(selfDeclared({ url: bare }), pathname), 'precondition').toBeNull();
+    expect(refusal(eligible({ url }), pathname)).toBe('query-param');
+    expect(refusal(selfDeclared({ url }), pathname)).toBe('query-param');
+  });
+
+  it('a token param keeps its own reason', () => {
+    expect(refusal(eligible({ url: '/models/4201/a?x=1&token=abc' }))).toBe('query-token');
+  });
+});
+
 describe('botCacheSource', () => {
   it('verified whenever the edge header verifies, whatever the User-Agent', () => {
     expect(botCacheSource(eligible() as never)).toBe('verified');
