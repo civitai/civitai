@@ -1470,7 +1470,7 @@ describe('late deposits, paid long after their address was created', () => {
   });
 
   it('does nothing until the record is set', async () => {
-    rules({ sinceHours: null });
+    rules({ sinceHours: null, watched: ['801'] });
     listed = [latePayment(801)];
 
     expect(await run()).toBeNull();
@@ -1493,6 +1493,7 @@ describe('late deposits, paid long after their address was created', () => {
     listed = [latePayment(801)];
 
     await expect(run()).rejects.toThrow();
+    expect(mockNowpaymentsCaller.getListPayments).not.toHaveBeenCalled();
     expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
   });
 
@@ -1858,6 +1859,15 @@ describe('late deposits, paid long after their address was created', () => {
     serveRows([{ paymentId: 801n, status: 'hand_paid', buzzCredited: null }]);
     expect(await asked()).toEqual([]);
 
+    serveRows([]);
+    await memberAsks(latePayment(801, { payin_hash: '0xpaid' }));
+    expect(await asked()).toEqual([['801', 'member_asked']]);
+    mockGetTransactionByExternalId.mockImplementation(async (id: string) =>
+      id === 'np-payin-0xpaid' ? { amount: 5000 } : null
+    );
+    expect(await asked()).toEqual([]);
+    mockGetTransactionByExternalId.mockResolvedValue(null);
+
     // Another member's skipped payment is not this member's to report.
     stored.delete(`${MEMBER_ASKED_KEY_PREFIX}801`);
     serveRows([]);
@@ -1965,6 +1975,48 @@ describe('late deposits, paid long after their address was created', () => {
     expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
   });
 
+  it('stops, saving nothing, when the record is removed while it lists', async () => {
+    rules({ excluded: [801] });
+    listed = [latePayment(801), latePayment(802)];
+    const list = mockNowpaymentsCaller.getListPayments.getMockImplementation()!;
+    mockNowpaymentsCaller.getListPayments.mockImplementation((params: any) => {
+      rules({ sinceHours: null });
+      return list(params);
+    });
+
+    expect(await run()).toBeNull();
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+    expect(progress()).toBeNull();
+  });
+
+  it('obeys a later start time set while it lists', async () => {
+    listed = [latePayment(801, { updated_at: ago(3 * HOUR) }), latePayment(802)];
+    const list = mockNowpaymentsCaller.getListPayments.getMockImplementation()!;
+    mockNowpaymentsCaller.getListPayments.mockImplementation((params: any) => {
+      rules({ sinceHours: 2 });
+      return list(params);
+    });
+
+    await run();
+    expect(grantedKeys()).toEqual(['np-deposit-802']);
+  });
+
+  it('reads past rows with no date or no usable id, and keeps what it can name', async () => {
+    const undated = latePayment(803, { updated_at: new Date(0) });
+    const unnamed = { ...latePayment(1), payment_id: '' };
+    const pages = [
+      [undated, unnamed],
+      [latePayment(801), undated],
+      [latePayment(802, { updated_at: ago(2 * HOUR) }), history],
+    ];
+    mockNowpaymentsCaller.getListPayments.mockImplementation(async ({ page }: any) => ({
+      data: pages[page],
+    }));
+
+    expect(await run()).toMatchObject({ credited: 2, pages: 3, unidentified: 1, unread: null });
+    expect(openReasons()).toEqual({ 803: 'unreadable' });
+  });
+
   it('keeps one that another path held after this run looked at it', async () => {
     mockDbWrite.cryptoDeposit.findUnique.mockResolvedValue({
       status: 'held',
@@ -2030,6 +2082,10 @@ describe('late deposits, paid long after their address was created', () => {
 
     store(LATE_PROGRESS_KEY, 'broken');
     expect((await watchOpenDeposits()).late.problem).toContain('could not be read');
+
+    stored.delete(LATE_PROGRESS_KEY);
+    store(WATCH_CREDIT_OK_KEY, ['801']);
+    expect((await watchOpenDeposits()).late.problem).toContain('could not be read');
   });
 });
 
@@ -2087,7 +2143,7 @@ describe('reconcileDeposits with in-flight payments', () => {
           makePayment({ payment_id: 711, pay_address: '0xOther' }),
           makePayment({ payment_id: 712, pay_address: '0xOther', payment_status: 'confirming' }),
           makePayment({ payment_id: 713 }),
-          makePayment({ payment_id: 714, order_id: 'deposit-714' }),
+          makePayment({ payment_id: 714, order_id: 'user:' }),
         ],
       });
       return reconcileDeposits({ dateFrom: '2026-03-01', dateTo: '2026-03-31' });

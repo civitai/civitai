@@ -109,6 +109,6 @@ describe('NOWPayments payment list', () => {
     expect(unreadable).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ payment_id: 2 }));
 
     vi.resetModules();
-    await expect(list()).rejects.toThrow();
+    await expect(list()).rejects.toThrow('pay_address');
   });
 });

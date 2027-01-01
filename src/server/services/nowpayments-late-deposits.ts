@@ -120,10 +120,13 @@ export const readRefusedDeposits = async () =>
  * time never overwrite each other. The digest lists each until it is settled or dismissed.
  */
 export const MEMBER_ASKED_KEY_PREFIX = 'nowpayments:member-asked:';
-const memberAskedRecord = z.object({ status: z.string() });
+const memberAskedRecord = z.object({ status: z.string(), payinHash: z.string().optional() });
 
-export const saveMemberAsked = (paymentId: number, status: string) =>
-  dbKV.set(`${MEMBER_ASKED_KEY_PREFIX}${paymentId}`, { status });
+export const saveMemberAsked = (payment: NOWPayments.CreatePaymentResponse) =>
+  dbKV.set(`${MEMBER_ASKED_KEY_PREFIX}${Number(payment.payment_id)}`, {
+    status: payment.payment_status,
+    payinHash: payment.payin_hash ?? undefined,
+  });
 
 export async function readMemberAsked() {
   const records = await dbRead.keyValue.findMany({
@@ -131,7 +134,8 @@ export async function readMemberAsked() {
   });
   return records.map(({ key, value }) => ({
     paymentId: Number(key.slice(MEMBER_ASKED_KEY_PREFIX.length)),
-    status: memberAskedRecord.safeParse(value).data?.status ?? 'unknown',
+    status: 'unknown',
+    ...memberAskedRecord.safeParse(value).data,
   }));
 }
 
@@ -158,11 +162,16 @@ export async function listLateDeposits(since: Date, listUntil: number) {
   const settledBefore = dayjs.utc(startedAt).subtract(1, 'minute').toDate();
   const payments = new Map<number, NOWPayments.CreatePaymentResponse>();
   const unreadable = new Map<number, string>();
+  let unidentified = 0;
   const keepUnreadable = (row: unknown) => {
-    const parsed = unreadableRow.parse(row);
+    const { data: parsed } = unreadableRow.safeParse(row);
+    if (!parsed) {
+      unidentified++;
+      return;
+    }
     const { payment_id, payment_status, updated_at } = parsed;
     const closedUnpaid = payment_status !== 'unknown' && !isDepositComplete(payment_status);
-    if (!closedUnpaid && !(updated_at && updated_at < since))
+    if (!closedUnpaid && !(updated_at?.getTime() && updated_at < since))
       unreadable.set(payment_id, payment_status);
   };
   let readBackTo = startedAt;
@@ -171,6 +180,7 @@ export async function listLateDeposits(since: Date, listUntil: number) {
     startedAt,
     payments: [...payments.values()],
     unreadable: [...unreadable].map(([paymentId, status]) => ({ paymentId, status })),
+    unidentified,
     complete,
     readBackTo,
     pages,
@@ -184,9 +194,14 @@ export async function listLateDeposits(since: Date, listUntil: number) {
         { timeout: PAGE_TIMEOUT_MS, onUnreadable: keepUnreadable }
       );
       if (!page) throw new Error(`NP API returned error on page ${pages} (sortBy=updated_at)`);
-      const { data } = page;
       // Years of payments lie before `since`, so an empty page is a fault, never the end.
-      if (!data.length) throw new Error(`NP API page ${pages} is empty`);
+      if (!page.data.length) throw new Error(`NP API page ${pages} is empty`);
+      // The schema lets through a null date, as 1970, and an id that is no number.
+      const data = page.data.filter((payment) => {
+        const usable = Number(payment.payment_id) > 0 && payment.updated_at.getTime() > 0;
+        if (!usable) keepUnreadable(payment);
+        return usable;
+      });
       // Stopping at the first older payment is only right if the list really is newest first.
       if (data.some((p, i) => i > 0 && p.updated_at > data[i - 1].updated_at))
         throw new Error(`NP API page ${pages} is not sorted by updated_at`);
@@ -203,8 +218,9 @@ export async function listLateDeposits(since: Date, listUntil: number) {
           payments.set(Number(payment.payment_id), payment);
 
       // Not `data.length < PAGE_SIZE`: a smaller cap on NowPayments' side would look like the end.
-      if (data[data.length - 1].updated_at < since) return result(true);
-      readBackTo = data[data.length - 1].updated_at;
+      const oldest = data.at(-1)?.updated_at;
+      if (oldest && oldest < since) return result(true);
+      readBackTo = oldest ?? readBackTo;
     } catch (e) {
       return result(false, e instanceof Error ? e.message : String(e));
     }
@@ -230,7 +246,8 @@ export async function getDepositAddressOwners(
  */
 export async function settledState(
   paymentId: number,
-  { excluded }: Pick<LateDepositRules, 'excluded'>
+  { excluded }: Pick<LateDepositRules, 'excluded'>,
+  payinHash?: string | null
 ): Promise<'settled' | 'since_credited' | 'held' | null> {
   const row = await dbRead.cryptoDeposit.findUnique({
     where: { paymentId: BigInt(paymentId) },
@@ -242,6 +259,8 @@ export async function settledState(
     (await getTransactionByExternalId(`np-deposit-${paymentId}`))
   )
     return excluded.has(paymentId) ? 'since_credited' : 'settled';
+  if (payinHash && (await getTransactionByExternalId(manualPayinCreditExternalId(payinHash))))
+    return 'settled';
   return row?.status === HELD ? 'held' : null;
 }
 
@@ -251,22 +270,14 @@ export async function assessLateDeposit(
   rules: LateDepositRules
 ): Promise<'settled' | 'credit' | LateDepositReason> {
   const paymentId = Number(payment.payment_id);
-  const state = await settledState(paymentId, rules);
+  const state = await settledState(paymentId, rules, payment.payin_hash);
   if (state) return state;
 
-  const reason = await (async (): Promise<LateDepositReason | null> => {
-    const userId = userIdFromOrderId(payment.order_id);
-    if (!userId) return 'no_member';
-    if (rules.excluded.has(paymentId)) return 'excluded';
-    if (rules.isAwaitingOk(paymentId)) return 'awaiting_ok';
-    const owner = (await getDepositAddressOwners([payment])).get(payment.pay_address);
-    if (owner === undefined) return 'no_address_owner';
-    return owner === userId ? null : 'other_address_owner';
-  })();
-  if (!reason) return 'credit';
-
-  const paidByHand =
-    payment.payin_hash &&
-    (await getTransactionByExternalId(manualPayinCreditExternalId(payment.payin_hash)));
-  return paidByHand ? 'settled' : reason;
+  const userId = userIdFromOrderId(payment.order_id);
+  if (!userId) return 'no_member';
+  if (rules.excluded.has(paymentId)) return 'excluded';
+  if (rules.isAwaitingOk(paymentId)) return 'awaiting_ok';
+  const owner = (await getDepositAddressOwners([payment])).get(payment.pay_address);
+  if (owner === undefined) return 'no_address_owner';
+  return owner === userId ? 'credit' : 'other_address_owner';
 }

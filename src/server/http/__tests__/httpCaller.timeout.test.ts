@@ -24,6 +24,12 @@ class TestCaller extends HttpCaller {
   }
 }
 
+class SlowCaller extends HttpCaller {
+  constructor(baseUrl: string) {
+    super(baseUrl, { timeout: 60_000 });
+  }
+}
+
 let server: Awaited<ReturnType<typeof startHungHttpServer>>;
 beforeAll(async () => {
   server = await startHungHttpServer();
@@ -60,10 +66,10 @@ describe('HttpCaller against a server that never responds', () => {
   });
 
   it('a GET may set its own timeout', async () => {
-    const caller = new TestCaller(server.url);
-    const started = Date.now();
-    await expect(caller.getRaw('/anything', { timeout: 50 })).rejects.toThrow();
-    expect(Date.now() - started).toBeLessThan(250);
+    // The caller's own timeout is far past the budget, so only the per-call one can end this.
+    const caller = new SlowCaller(server.url);
+    const call = caller.getRaw('/anything', { timeout: 50 }).catch((e: Error) => e.name);
+    expect(await settleOrHung(call, BUDGET_MS)).toBe('TimeoutError');
   });
 
   it('POST, PUT and DELETE are bounded too', async () => {

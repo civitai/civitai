@@ -20,6 +20,8 @@ const SCAN_PAGE_SIZE = 200;
 const SCAN_MAX_PAGES = 20;
 // A scan that refuses or holds when it cannot finish reads deeper: an unread page could hold the grant.
 const DEEP_SCAN_MAX_PAGES = 100;
+// A member's own check waits on a deep scan.
+const DEEP_SCAN_BUDGET_MS = 60_000;
 
 export type ManualCredit = {
   /** What `acknowledge` names: the ledger key, or date|sender|amount when the row has none. */
@@ -115,7 +117,7 @@ function readHandPaidFor(details: { entityId?: number } | null | undefined) {
 
 /** A time limit for a scan, and a count of what it read. */
 export type ScanBudget = {
-  /** Epoch ms after which no new page is read, and the scan throws. */
+  /** Epoch ms after which no new page is read: the scan throws, or is incomplete. */
   deadline: number;
   pages: number;
   /** Pages read for the longest pair; pairs are read together, so it sets the scan's duration. */
@@ -150,7 +152,11 @@ async function getCreditsSince(
           break;
         }
         if (budget) {
-          if (Date.now() >= budget.deadline) throw new Error('the scan ran out of time');
+          if (Date.now() >= budget.deadline) {
+            if (!overflowed) throw new Error('the scan ran out of time');
+            overflowed.push(`${accountType} ${TransactionType[type]}`);
+            break;
+          }
           budget.pages++;
           budget.longestPair = Math.max(budget.longestPair, page + 1);
         }
@@ -249,7 +255,10 @@ export async function findHandGrantsForDeposit(
   // Failing closed would strand every deposit of an account with that many refunds a day.
   const overflowed: string[] = [];
   const maxPages = ctx.deep ? DEEP_SCAN_MAX_PAGES : SCAN_MAX_PAGES;
-  const matches = await findManualCredits(userId, { ...ctx, since, maxPages }, overflowed);
+  const budget = ctx.deep
+    ? { deadline: Date.now() + DEEP_SCAN_BUDGET_MS, pages: 0, longestPair: 0 }
+    : undefined;
+  const matches = await findManualCredits(userId, { ...ctx, since, maxPages }, overflowed, budget);
   const handPaid = matches.filter((m) => m.handPaid === 'paid');
   const unreadable = matches.filter((m) => m.handPaid === 'unreadable');
   const covering = matches.filter((m) => m.strength === 'hard' && m.fromStaff && !m.handPaid);

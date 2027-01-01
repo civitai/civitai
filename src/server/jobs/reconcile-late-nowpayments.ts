@@ -10,7 +10,7 @@ const CREDIT_CUTOFF_MS = 40 * 60 * 1000;
 /** Credits deposits on addresses older than reconcile-nowpayments lists, found by when they changed. */
 export const reconcileLateNowpaymentsJob = createJob(
   'reconcile-late-nowpayments',
-  '25 * * * *', // Hourly
+  '25 * * * *',
   async () => {
     const startedAt = Date.now();
     const late = await creditLateDeposits({
@@ -21,7 +21,12 @@ export const reconcileLateNowpaymentsJob = createJob(
 
     logToAxiom({
       name: 'reconcile-late-nowpayments-job',
-      type: late.unread || late.notRechecked ? 'error' : late.failed ? 'warning' : 'info',
+      type:
+        late.unread || late.notRechecked || late.unidentified
+          ? 'error'
+          : late.failed
+          ? 'warning'
+          : 'info',
       message: `Late deposits: ${late.credited} credited, ${late.open} open (${late.held} held, ${
         late.failed
       } failed, ${late.notRechecked} not re-checked)${

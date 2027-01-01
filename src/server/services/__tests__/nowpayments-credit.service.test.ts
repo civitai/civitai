@@ -757,6 +757,19 @@ describe('automatic deposit credit (webhook, reconcile, sweep, reprocess)', () =
       expect(deposits()).toHaveLength(1);
     });
 
+    it('holds, rather than keep a member waiting, when the scan runs out of time', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-24T12:00:00Z') });
+      try {
+        flood(30);
+        scan.pageMs = 3_000;
+        await late();
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(deposits()).toEqual([]);
+      expect(row?.status).toBe('held');
+    });
+
     it('holds when there is more than even the deep scan reads', async () => {
       flood(101);
       await late();

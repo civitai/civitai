@@ -1013,7 +1013,7 @@ async function reconcileSinglePayment(
   }
 
   // Validate order_id format
-  if (!payment.order_id?.startsWith('user:')) {
+  if (!userIdFromOrderId(payment.order_id)) {
     return {
       paymentId,
       status: payment.payment_status,
@@ -1086,14 +1086,19 @@ export const creditLateDeposits = async ({
 }) => {
   const { since: startTime } = await readLateDepositRecord();
   if (!startTime) return null;
+  // Fails now, not after the listing, when a list cannot be read.
+  await readLateDepositRules();
   const progress = await readLateProgress();
 
   const overlapped = new Date((progress.readTo?.getTime() ?? 0) - LATE_OVERLAP_MS);
   const since = overlapped > startTime ? overlapped : startTime;
   const listing = await listLateDeposits(since, listUntil);
 
-  // Read after the listing, which can take many minutes, so an exclusion added meanwhile counts.
+  // Read again: a listing takes many minutes, and the record may have changed or been removed to
+  // stop this.
   const rules = await readLateDepositRules();
+  const { since: startNow } = rules;
+  if (!startNow) return null;
   const open = new Map(progress.open.map((entry) => [entry.paymentId, entry]));
   for (const { paymentId, status } of await readRefusedDeposits())
     if (!open.has(paymentId))
@@ -1151,7 +1156,9 @@ export const creditLateDeposits = async ({
       });
   };
 
-  const found = listing.payments.filter((p) => !rules.dismissed.has(Number(p.payment_id)));
+  const found = listing.payments.filter(
+    (p) => p.updated_at >= startNow && !rules.dismissed.has(Number(p.payment_id))
+  );
   await mapWithConcurrency(found, RECONCILE_PROCESS_CONCURRENCY, settleAndRecord);
 
   // Longest unchecked first, so a list too long for one run is still covered over several.
@@ -1201,6 +1208,7 @@ export const creditLateDeposits = async ({
     unread,
     pages: listing.pages,
     unreadable: countOpen('unreadable'),
+    unidentified: listing.unidentified,
     listError: listing.error,
   };
 };
@@ -1591,10 +1599,12 @@ const lateProblem = ({ readTo, unread }: LateProgress) => {
 
 /** What the late job could not settle and what members asked for, without what is settled by now. */
 const reportLateDeposits = async (): Promise<LateDepositDigest> => {
-  const rules = await readLateDepositRecord();
-  if (!rules.since) return { items: [], problem: null };
+  if (!(await readLateDepositRecord()).since) return { items: [], problem: null };
+  // Reads the watch lists too: a bad entry there stops the job, and this is where a person sees why.
+  const rules = await readLateDepositRules();
   const progress = await readLateProgress();
-  const entries = new Map<number, { paymentId: number; status: string; reason: LateDepositReason }>();
+  type Entry = { paymentId: number; status: string; reason: LateDepositReason; payinHash?: string };
+  const entries = new Map<number, Entry>();
   for (const entry of progress.open) entries.set(entry.paymentId, entry);
   for (const entry of await readMemberAsked())
     entries.set(entry.paymentId, { ...entry, reason: 'member_asked' });
@@ -1602,8 +1612,8 @@ const reportLateDeposits = async (): Promise<LateDepositDigest> => {
   const items = await mapWithConcurrency(
     open,
     RECONCILE_FETCH_CONCURRENCY,
-    async ({ paymentId, status, reason }) => {
-      const state = await settledState(paymentId, rules).catch(() => null);
+    async ({ paymentId, status, reason, payinHash }) => {
+      const state = await settledState(paymentId, rules, payinHash).catch(() => null);
       if (state === 'settled') return [];
       return [{ paymentId: String(paymentId), status, reason: state ?? reason }];
     }
@@ -1990,7 +2000,7 @@ export const reconcileUserDeposits = async (userId: number) => {
       if (skip) {
         // The member is told nothing, so the digest has someone follow up.
         if (policy.leaveAlone)
-          await saveMemberAsked(numericId, payment.payment_status).catch((e) =>
+          await saveMemberAsked(payment).catch((e) =>
             log({
               message: 'User reconciliation: skipped payment not saved for the digest',
               paymentId: numericId,
