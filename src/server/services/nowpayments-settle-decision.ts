@@ -62,6 +62,8 @@ export async function decideDepositCredit(input: {
   paymentCreatedAt: Date | null | undefined;
   row: { status: string; createdAt: Date } | null;
   lateStatus: string | undefined;
+  /** Hold, as for a late finish, when the hand-grant scan is unsure. */
+  holdWhenUnsure?: boolean;
   /** A moderator crediting by hand has already been through assessDepositCredit. */
   byModerator: boolean;
   /**
@@ -124,7 +126,7 @@ export async function decideDepositCredit(input: {
     : overflowed.length
     ? 'hand_grant_scan_incomplete'
     : undefined;
-  if (lateStatus && uncertain)
+  if ((lateStatus || input.holdWhenUnsure) && uncertain)
     return { decision: 'held', reason: uncertain, matches: possible, unscanned: overflowed };
 
   return { decision: 'grant', possible, unscanned: overflowed };

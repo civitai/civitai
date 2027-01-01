@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -99,6 +99,7 @@ import {
   processDeposit,
   getDepositHistory,
   reconcileDeposits,
+  creditLateDeposits,
   reconcileUserDeposits,
   retryFailedDeposits,
   watchOpenDeposits,
@@ -1341,6 +1342,215 @@ describe('in-flight and closing statuses on a deposit row', () => {
   });
 });
 
+const grantedKeys = () => mockGrantBuzzPurchase.mock.calls.map(([a]) => a.externalTransactionId);
+
+describe('late deposits, paid long after their address was created', () => {
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const ago = (ms: number) => new Date(Date.now() - ms);
+  const SINCE_HOURS = 12;
+
+  /** NowPayments' payments, served in pages by last change as its list does. */
+  let listed: NOWPayments.CreatePaymentResponse[];
+  const latePayment = (
+    payment_id: number,
+    overrides: Partial<NOWPayments.CreatePaymentResponse> = {}
+  ) =>
+    makePayment({
+      payment_id,
+      created_at: ago(90 * 24 * HOUR),
+      updated_at: ago(HOUR),
+      ...overrides,
+    });
+  const switchOn = (excluded: number[] = []) =>
+    mockKvGet.mockResolvedValue({ since: ago(SINCE_HOURS * HOUR).toISOString(), excluded });
+  const sweep = () => creditLateDeposits({ deadline: Date.now() + 5 * MINUTE });
+
+  beforeEach(() => {
+    resetDepositMocks();
+    listed = [];
+    mockNowpaymentsCaller.getListPayments.mockImplementation(
+      async ({ page, limit, sortBy }: any) => {
+        if (sortBy !== 'updated_at') return { data: [] };
+        const sorted = [...listed].sort((a, b) => b.updated_at.getTime() - a.updated_at.getTime());
+        return { data: sorted.slice(page * limit, (page + 1) * limit) };
+      }
+    );
+    mockDbRead.cryptoWallet.findMany.mockResolvedValue([{ wallet: '0xTestAddr', userId: 42 }]);
+    // The ledger takes each key once.
+    const ledger = new Set<string>();
+    mockGetTransactionByExternalId.mockImplementation(async (id: string) =>
+      ledger.has(id) ? { amount: 5000 } : null
+    );
+    mockGrantBuzzPurchase.mockImplementation(async ({ externalTransactionId: id }: any) => {
+      if (ledger.has(id)) throw new Error('Request would conflict with the transaction');
+      ledger.add(id);
+      return `tx_${id}`;
+    });
+    switchOn();
+  });
+  afterEach(() => {
+    mockKvGet.mockReset().mockImplementation(async (_key, defaultValue) => defaultValue);
+    mockDbRead.cryptoWallet.findMany.mockReset().mockResolvedValue([]);
+  });
+
+  it('credits one whose webhook never came, and a second run adds nothing', async () => {
+    listed = [latePayment(801)];
+
+    expect(await sweep()).toMatchObject({ credited: 1, reported: [], complete: true });
+    expect(await sweep()).toMatchObject({ credited: 0, reported: [] });
+    expect(grantedKeys()).toEqual(['np-deposit-801']);
+  });
+
+  it('credits it once when two runs overlap', async () => {
+    listed = [latePayment(801)];
+
+    const runs = await Promise.all([sweep(), sweep()]);
+
+    expect(runs.map((run) => run.credited).sort()).toEqual([0, 1]);
+    expect(runs.map((run) => run.failed)).toEqual([0, 0]);
+  });
+
+  it.each([
+    ['no record', undefined],
+    ['a record with no start time', { since: null, excluded: [] }],
+    [
+      'a record whose list holds something other than an id',
+      { since: '2026-01-01T00:00:00Z', excluded: ['x'] },
+    ],
+  ])('credits nothing with %s, and reports what it found', async (_name, stored) => {
+    mockKvGet.mockResolvedValue(stored);
+    listed = [latePayment(801)];
+
+    expect(await sweep()).toMatchObject({
+      credited: 0,
+      reported: [{ paymentId: 801, reason: 'not_started' }],
+    });
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('credits nothing when the record cannot be read', async () => {
+    mockKvGet.mockRejectedValue(new Error('db down'));
+    listed = [latePayment(801)];
+
+    await expect(sweep()).rejects.toThrow('db down');
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('reports an excluded payment that changes again, without crediting it', async () => {
+    switchOn([801]);
+    listed = [latePayment(801, { updated_at: ago(5 * MINUTE) }), latePayment(802)];
+
+    expect(await sweep()).toMatchObject({
+      credited: 1,
+      reported: [{ paymentId: 801, reason: 'excluded' }],
+    });
+    expect(grantedKeys()).toEqual(['np-deposit-802']);
+  });
+
+  it('leaves alone a payment last changed before the start time', async () => {
+    listed = [latePayment(801, { updated_at: ago((SINCE_HOURS + 1) * HOUR) }), latePayment(802)];
+
+    await sweep();
+
+    expect(grantedKeys()).toEqual(['np-deposit-802']);
+  });
+
+  it.each([
+    [
+      'belongs to a different member',
+      [{ wallet: '0xTestAddr', userId: 99 }],
+      'other_address_owner',
+    ],
+    ['has no owner on record', [], 'no_address_owner'],
+  ])('reports a payment whose address %s, without crediting it', async (_name, wallets, reason) => {
+    mockDbRead.cryptoWallet.findMany.mockResolvedValue(wallets);
+    listed = [latePayment(801)];
+
+    expect(await sweep()).toMatchObject({ credited: 0, reported: [{ paymentId: 801, reason }] });
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  const unsureScan = {
+    handPaid: [],
+    unreadable: [],
+    covering: [],
+    possible: [],
+    overflowed: ['yellow Reward'],
+  };
+
+  it('holds one when the hand-grant scan is incomplete', async () => {
+    vi.mocked(findHandGrantsForDeposit).mockResolvedValue(unsureScan);
+    listed = [latePayment(801)];
+
+    expect(await sweep()).toMatchObject({ credited: 0, held: 1 });
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('holds one on retry too, when the hand-grant scan is incomplete', async () => {
+    vi.mocked(findHandGrantsForDeposit).mockResolvedValue(unsureScan);
+    mockDbRead.cryptoDeposit.findMany.mockImplementation(async ({ where }: any) =>
+      where.status === 'buzz_failed'
+        ? [{ paymentId: 801n, retryCount: 0, status: 'buzz_failed' }]
+        : []
+    );
+    mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(latePayment(801));
+
+    await retryFailedDeposits();
+
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('reads on past the first page, and stops at the window', async () => {
+    const filler = (n: number, updated_at: Date) =>
+      Array.from({ length: n }, (_, i) =>
+        latePayment(10_000 + i, { payment_status: 'waiting', updated_at })
+      );
+    listed = [...filler(150, ago(HOUR)), latePayment(801, { updated_at: ago(2 * HOUR) })];
+    expect(await sweep()).toMatchObject({ credited: 1, complete: true });
+
+    mockNowpaymentsCaller.getListPayments.mockClear();
+    listed = filler(500, ago(48 * HOUR));
+    expect(await sweep()).toMatchObject({ credited: 0, complete: true });
+    expect(mockNowpaymentsCaller.getListPayments).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so when it runs out of pages or time before the end of the window', async () => {
+    listed = Array.from({ length: 1_100 }, (_, i) =>
+      latePayment(10_000 + i, { payment_status: 'waiting' })
+    );
+    expect(await sweep()).toMatchObject({ complete: false });
+
+    listed = [latePayment(801)];
+    expect(await creditLateDeposits({ deadline: Date.now() })).toMatchObject({
+      credited: 0,
+      complete: false,
+    });
+  });
+
+  it('credits nothing from a list that is not sorted by last change', async () => {
+    mockNowpaymentsCaller.getListPayments.mockResolvedValue({
+      data: [latePayment(801, { updated_at: ago(3 * HOUR) }), latePayment(802)],
+    });
+
+    await expect(sweep()).rejects.toThrow('not sorted');
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('lists for the daily digest the ones left uncredited, and credits none', async () => {
+    switchOn([801]);
+    listed = [latePayment(801), latePayment(802)];
+
+    const { late } = await watchOpenDeposits();
+
+    expect(late).toEqual({
+      items: [{ paymentId: '801', status: 'finished', reason: 'excluded' }],
+      complete: true,
+    });
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+});
+
 describe('reconcileDeposits with in-flight payments', () => {
   beforeEach(resetDepositMocks);
 
@@ -1377,6 +1587,25 @@ describe('reconcileDeposits with in-flight payments', () => {
     expect(created).toContainEqual([703, 'confirming']);
     expect(created.map(([id]: any) => id)).not.toContain(704);
     expect(created.map(([id]: any) => id)).not.toContain(705);
+  });
+
+  it("neither credits nor records a payment to another member's address", async () => {
+    mockDbRead.cryptoWallet.findMany.mockResolvedValue([
+      { wallet: '0xOther', userId: 99 },
+      { wallet: '0xTestAddr', userId: 42 },
+    ]);
+    mockNowpaymentsCaller.getListPayments.mockResolvedValueOnce({
+      data: [
+        makePayment({ payment_id: 711, pay_address: '0xOther' }),
+        makePayment({ payment_id: 712, pay_address: '0xOther', payment_status: 'confirming' }),
+        makePayment({ payment_id: 713 }),
+      ],
+    });
+
+    const result = await reconcileDeposits({ dateFrom: '2026-03-01', dateTo: '2026-03-31' });
+
+    expect(grantedKeys()).toEqual(['np-deposit-713']);
+    expect(result).toMatchObject({ newlyProcessed: 1, skipped: 1, recordedOpen: 0 });
   });
 
   it('leaves an in-flight row alone when it already holds that status', async () => {

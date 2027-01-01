@@ -63,12 +63,49 @@ export type LedgerCheckReport = {
   warning?: string;
 };
 
+/** Why a paid deposit on an older address is left for a person instead of credited. */
+export type LateDepositReason =
+  | 'not_started'
+  | 'excluded'
+  | 'no_member'
+  | 'no_address_owner'
+  | 'other_address_owner';
+
+const LATE_REASON_LABEL: Record<LateDepositReason, string> = {
+  not_started: 'automatic crediting of late deposits is not switched on',
+  excluded: 'on the list of payments to review by hand',
+  no_member: 'the order names no member',
+  no_address_owner: 'the deposit address has no owner on record',
+  other_address_owner: 'the order names a different member than the address owner',
+};
+
+export type LateDepositDigestItem = {
+  paymentId: string;
+  /** NowPayments' status. */
+  status: string;
+  reason: LateDepositReason;
+};
+
+export type LateDepositDigest = {
+  items: LateDepositDigestItem[];
+  /** False when the search stopped early, so the list may be missing some. */
+  complete: boolean;
+};
+
+const LATE_NOTE =
+  'Paid on an older deposit address and not credited. Each needs a person to check it:';
+const LATE_INCOMPLETE = 'The search for these stopped early, so some may be missing.';
+
+const lateLine = (i: LateDepositDigestItem) =>
+  `Payment ${i.paymentId}: ${LATE_REASON_LABEL[i.reason]} (${i.status})`;
+
 export type OpenCryptoDepositDigestData = {
   to: string;
   items: OpenDepositDigestItem[];
   /** Listed payment ids and where each stands; empty when none are listed. */
   listed?: ListedPaymentDigestItem[];
   ledger?: LedgerCheckReport;
+  late?: LateDepositDigest;
   counts: { open: number; oldestOpenDays: number; held: number; finishedUncredited: number };
 };
 
@@ -109,12 +146,12 @@ const listedLine = (i: ListedPaymentDigestItem) =>
 export const openCryptoDepositDigestEmail = createEmail({
   template: 'openCryptoDepositDigest',
   mailClass: 'transactional',
-  header: ({ to, items, listed, ledger }: OpenCryptoDepositDigestData) => ({
+  header: ({ to, items, listed, ledger, late }: OpenCryptoDepositDigestData) => ({
     subject: `NP open-payment digest: ${items.length} crypto deposit${
       items.length === 1 ? '' : 's'
     } still open${listed?.length ? `, ${listed.length} listed` : ''}${
-      ledger?.missing.length ? `, ${ledger.missing.length} credited but not in the ledger` : ''
-    }`,
+      late?.items.length ? `, ${late.items.length} late and not credited` : ''
+    }${ledger?.missing.length ? `, ${ledger.missing.length} credited but not in the ledger` : ''}`,
     to,
     from: 'Civitai Support <hello@civitai.com>',
   }),
@@ -152,6 +189,14 @@ export const openCryptoDepositDigestEmail = createEmail({
           ? `
       <p>Listed payment ids (no IPN row):</p>
       <ul>${data.listed.map((i) => `<li>${listedLine(i)}</li>`).join('')}</ul>`
+          : ''
+      }${
+        data.late?.items.length
+          ? `
+      <p>${LATE_NOTE}</p>
+      <ul>${data.late.items.map((i) => `<li>${lateLine(i)}</li>`).join('')}</ul>${
+              data.late.complete ? '' : `<p>${LATE_INCOMPLETE}</p>`
+            }`
           : ''
       }${
         data.ledger
@@ -194,6 +239,13 @@ export const openCryptoDepositDigestEmail = createEmail({
       ...lines,
       ...(data.listed?.length
         ? ['Listed payment ids (no IPN row):', ...data.listed.map((i) => `- ${listedLine(i)}`)]
+        : []),
+      ...(data.late?.items.length
+        ? [
+            LATE_NOTE,
+            ...data.late.items.map((i) => `- ${lateLine(i)}`),
+            ...(data.late.complete ? [] : [LATE_INCOMPLETE]),
+          ]
         : []),
       ...(data.ledger ? [ledgerSummary(data.ledger)] : []),
       ...(data.ledger?.missing.length

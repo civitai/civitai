@@ -1,19 +1,30 @@
 import { createJob } from './job';
-import { reconcileDeposits, retryFailedDeposits } from '~/server/services/nowpayments.service';
+import {
+  creditLateDeposits,
+  reconcileDeposits,
+  retryFailedDeposits,
+} from '~/server/services/nowpayments.service';
+import { RECONCILE_LOOKBACK_HOURS } from '~/server/services/nowpayments-late-deposits';
 import { logToAxiom } from '~/server/logging/client';
 import dayjs from '~/shared/utils/dayjs';
+
+// The late-deposit phase starts nothing new after this much of the run: the lock below lasts 10
+// minutes, and one NowPayments page can take two.
+const LATE_PHASE_CUTOFF_MS = 5 * 60 * 1000;
 
 export const reconcileNowpaymentsJob = createJob(
   'reconcile-nowpayments',
   '*/10 * * * *', // Every 10 minutes
   async () => {
+    const startedAt = Date.now();
+
     // Phase 1: Rolling-window reconciliation.
     // NP's list API filters by created_at only, so a moving cursor permanently
     // misses any payment that reaches finished/partially_paid after the cursor
     // passes its creation time. Re-sweep a wide fixed lookback every run instead;
     // processDeposit is idempotent, so re-processing settled deposits is a no-op.
     const now = dayjs.utc();
-    const dateFrom = now.subtract(72, 'hour').toISOString();
+    const dateFrom = now.subtract(RECONCILE_LOOKBACK_HOURS, 'hour').toISOString();
     const dateTo = now.subtract(1, 'minute').toISOString(); // Exclude present to avoid webhook race
 
     let results;
@@ -69,7 +80,30 @@ export const reconcileNowpaymentsJob = createJob(
       });
     }
 
+    // Phase 3: Deposits on older addresses, which phase 1 does not list, found by when they changed.
+    let late: Awaited<ReturnType<typeof creditLateDeposits>> | null = null;
+    try {
+      late = await creditLateDeposits({ deadline: startedAt + LATE_PHASE_CUTOFF_MS });
+      const attention =
+        late.reported.length > 0 || late.failed > 0 || !late.complete || !!late.recordError;
+      logToAxiom({
+        name: 'reconcile-nowpayments-job',
+        type: attention ? 'warning' : 'info',
+        message: `Late deposits: ${late.credited} credited, ${late.held} held, ${late.failed} failed, ${late.reported.length} not credited${late.complete ? '' : ' (search incomplete)'}`,
+        error: late.recordError,
+        payload: late,
+      });
+    } catch (e) {
+      logToAxiom({
+        name: 'reconcile-nowpayments-job',
+        type: 'error',
+        message: `Late deposit sweep error`,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+
     return {
+      late,
       dateFrom,
       dateTo,
       ...(results ?? { totalPayments: 0, completedPayments: 0, alreadyProcessed: 0, newlyProcessed: 0, failed: 0, skipped: 0 }),
