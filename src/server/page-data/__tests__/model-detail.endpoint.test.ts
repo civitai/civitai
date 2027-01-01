@@ -49,6 +49,8 @@ vi.hoisted(() => {
   vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
   vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.red');
   vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+  // A test-only country (`cf-ipcountry: ZZ`) restricted since 2020: it browses SFW only.
+  vi.stubEnv('REGION_RESTRICTION_CONFIG', 'ZZ:2020-01-01');
 });
 
 const h = vi.hoisted(() => ({
@@ -129,7 +131,16 @@ function start({
   cookie = '__Secure-civ-token=a.b.c; civ-shell-models=1',
   userAgent,
   host = 'civitai.com',
-}: { url?: string; method?: string; cookie?: string; userAgent?: string; host?: string } = {}) {
+  country,
+}: {
+  url?: string;
+  method?: string;
+  cookie?: string;
+  userAgent?: string;
+  host?: string;
+  /** `cf-ipcountry`, the header `getRegion` reads. */
+  country?: string;
+} = {}) {
   const [path, search] = url.split('?');
   const [, , , , id, ...slug] = path!.split('/');
   const query: Record<string, unknown> = { id, ...(slug.length ? { slug } : {}) };
@@ -144,6 +155,7 @@ function start({
   );
   const headers: Record<string, string> = { host, cookie };
   if (userAgent) headers['user-agent'] = userAgent;
+  if (country) headers['cf-ipcountry'] = country;
   const req = { method, url, query, headers, cookies };
   const res = fakeResponse();
   const done = handler(req as unknown as NextApiRequest, res as unknown as NextApiResponse);
@@ -487,8 +499,8 @@ describe('page-data main image preload', () => {
     const VIEWER = { ...SESSION.user, showNsfw: true, blurNsfw: true, browsingLevel: browsed };
     const settingsRead = (settings: Record<string, unknown> | undefined) =>
       h.contentSettings.mockImplementation(async () => settings);
-    const mainImageHeader = async (host = 'civitai.red') => {
-      const { headers } = await call({ host });
+    const mainImageHeader = async (host = 'civitai.red', country?: string) => {
+      const { headers } = await call({ host, country });
       return headerOf(headers, SHELL_MAIN_IMAGE_HEADER);
     };
 
@@ -539,6 +551,27 @@ describe('page-data main image preload', () => {
       settingsRead({ blurNsfw: false, showNsfw: true });
       withRatedFirst(R);
       expect(await mainImageHeader('civitai.com')).toBeUndefined();
+    });
+
+    it('in a restricted region (SFW only), blur off and R browsed: none', async () => {
+      h.session = { user: VIEWER };
+      settingsRead({ blurNsfw: false, showNsfw: true });
+      withRatedFirst(R);
+      expect(await mainImageHeader('civitai.red', 'ZZ')).toBeUndefined();
+    });
+
+    it('a moderator in that region is not restricted: the first slide is named', async () => {
+      h.session = { user: { ...VIEWER, isModerator: true } };
+      settingsRead({ blurNsfw: false, showNsfw: true });
+      withRatedFirst(R);
+      expect(await mainImageHeader('civitai.red', 'ZZ')).toBe(firstSlideSrc(LOCATION));
+    });
+
+    it('control: the same viewer outside the region is named', async () => {
+      h.session = { user: VIEWER };
+      settingsRead({ blurNsfw: false, showNsfw: true });
+      withRatedFirst(R);
+      expect(await mainImageHeader('civitai.red', 'US')).toBe(firstSlideSrc(LOCATION));
     });
 
     it('reads the settings once, and hands that read to the seeds the body is built from', async () => {
