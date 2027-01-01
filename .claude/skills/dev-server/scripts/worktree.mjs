@@ -11,7 +11,16 @@
  */
 
 import { execFileSync } from 'child_process';
-import { readdirSync, lstatSync, readFileSync, rmdirSync, rmSync, unlinkSync, existsSync, writeFileSync } from 'fs';
+import {
+  readdirSync,
+  lstatSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  unlinkSync,
+  existsSync,
+  writeFileSync,
+} from 'fs';
 import { isInside, samePath } from './paths.mjs';
 import { cacheDirsOf, dirSize } from './dev-cache-sweep.mjs';
 import { syncSkillEnv } from './skill-env.mjs';
@@ -52,6 +61,11 @@ export function listWorktrees(primary) {
       cur.detached = true;
     } else if (line.startsWith('locked')) {
       cur.locked = true;
+      cur.lockReason =
+        line
+          .slice('locked'.length)
+          .replace(/[\u0000-\u001f\u007f]/g, ' ')
+          .trim() || null;
     }
   }
   return trees;
@@ -174,6 +188,76 @@ export function describePrRows(rows, holdsTip = () => false) {
   return { merged: null, label: `PR ${num(rows[0])} closed WITHOUT merging` };
 }
 
+const PR_STATUS_BATCH_SIZE = 25;
+
+/** Resolve several local branches in a bounded number of GitHub requests. */
+export function prStatuses(branches, cwd, gh = spawnGh) {
+  const unique = [...new Set(branches.filter(Boolean))];
+  const statuses = new Map();
+  for (const branch of unique)
+    statuses.set(branch, { merged: null, label: 'PR state unknown (gh failed)' });
+
+  for (let offset = 0; offset < unique.length; offset += PR_STATUS_BATCH_SIZE) {
+    const batch = unique.slice(offset, offset + PR_STATUS_BATCH_SIZE);
+    const aliases = batch
+      .map(
+        (branch, index) =>
+          `p${index}: pullRequests(first: 20, states: [OPEN, MERGED, CLOSED], headRefName: ${JSON.stringify(branch)}) { ` +
+          'nodes { number state isDraft isCrossRepository headRefOid } }'
+      )
+      .join('\n');
+    const query =
+      'query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { ' +
+      aliases +
+      ' } }';
+    const raw = gh(
+      ['api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}', '-f', `query=${query}`],
+      cwd
+    );
+    if (raw === null) continue;
+
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      for (const branch of batch)
+        statuses.set(branch, {
+          merged: null,
+          label: 'PR state unknown (gh returned unparseable JSON)',
+        });
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || !parsed.data?.repository) {
+      for (const branch of batch)
+        statuses.set(branch, {
+          merged: null,
+          label: 'PR state unknown (gh returned unparseable JSON)',
+        });
+      continue;
+    }
+    if (parsed.errors?.length) {
+      for (const branch of batch)
+        statuses.set(branch, {
+          merged: null,
+          label: 'PR state unknown (GitHub query failed)',
+        });
+      continue;
+    }
+
+    for (let index = 0; index < batch.length; index++) {
+      const branch = batch[index];
+      const rows = parsed.data.repository[`p${index}`]?.nodes;
+      statuses.set(
+        branch,
+        Array.isArray(rows)
+          ? describePrRows(rows, tipIsIn(branch, cwd))
+          : { merged: null, label: 'PR state unknown (gh returned unparseable JSON)' }
+      );
+    }
+  }
+  return statuses;
+}
+
 function spawnGh(args, cwd) {
   try {
     return execFileSync('gh', args, {
@@ -193,6 +277,7 @@ function unpushedCount(branch, cwd) {
   return n === null ? null : Number(n);
 }
 
+// null means git status could not answer; it is not evidence that the tree is clean.
 function dirtyCount(worktreePath) {
   const out = gitQuiet(['status', '--porcelain'], worktreePath);
   if (out === null) return null;
@@ -302,23 +387,39 @@ export function primaryOf(trees, fallback) {
   return trees.length ? trees[0].path : resolve(fallback);
 }
 
-export async function inspect(primary, daemonRequest) {
+export async function inspect(
+  primary,
+  daemonRequest,
+  prStatusBatch = prStatuses,
+  statusCount = dirtyCount
+) {
   const trees = listWorktrees(primary);
   const primaryPath = primaryOf(trees, primary);
-  const [running, daemonRoot] = await Promise.all([fetchRunning(daemonRequest), daemonRequest('/')]);
+  const [running, daemonRoot] = await Promise.all([
+    fetchRunning(daemonRequest),
+    daemonRequest('/'),
+  ]);
+  const prByBranch = prStatusBatch(trees.map((t) => t.branch).filter(Boolean), primary);
   const rows = [];
   for (const t of trees) {
     const isPrimary = samePath(t.path, primaryPath);
     const sessions = sessionsIn(t.path, running);
-    const pr = t.branch ? prStatus(t.branch, primary) : { merged: null, label: 'detached' };
+    const pr = t.branch
+      ? (prByBranch.get(t.branch) ?? {
+          merged: null,
+          label: 'PR state unknown (batch omitted branch)',
+        })
+      : { merged: null, label: 'detached' };
     rows.push({
       path: t.path,
       branch: t.branch,
       detached: t.detached,
+      locked: t.locked,
+      lockReason: t.lockReason,
       isPrimary,
       mergedPr: pr.merged,
       prLabel: pr.label,
-      dirty: dirtyCount(t.path),
+      dirty: statusCount(t.path),
       unpushed: t.branch ? unpushedCount(t.branch, primary) : null,
       lastCommit: lastCommit(t.path),
       cacheBytes: cacheDirsOf(t.path).reduce((n, d) => n + dirSize(d), 0),
@@ -336,7 +437,12 @@ export async function inspect(primary, daemonRequest) {
 export function partitionStale(rows, daemon) {
   const candidates = rows.filter((r) => !r.isPrimary);
   const removable = candidates.filter(
-    (r) => r.mergedPr && !r.dirty && r.sessions.length === 0 && !daemonBlockReason(r.daemon)
+    (r) =>
+      r.mergedPr &&
+      r.dirty === 0 &&
+      !r.locked &&
+      r.sessions.length === 0 &&
+      !daemonBlockReason(r.daemon)
   );
   return {
     candidates,
@@ -352,8 +458,12 @@ export function partitionStale(rows, daemon) {
 /** Every reason this tree is in KEEP, in the order they are printed. */
 export function keepReasons(r, daemonUnasked) {
   const why = [];
-  if (r.sessions.length) why.push(`dev server ${r.sessions.map((s) => `${s.id}:${s.port}`).join(',')}`);
-  if (r.dirty) why.push(`${r.dirty} uncommitted`);
+  if (r.sessions.length)
+    why.push(`dev server ${r.sessions.map((s) => `${s.id}:${s.port}`).join(',')}`);
+  if (!Number.isInteger(r.dirty))
+    why.push('git status unavailable - cleanliness not verified');
+  else if (r.dirty > 0) why.push(`${r.dirty} uncommitted`);
+  if (r.locked) why.push(r.lockReason ? `worktree locked: ${r.lockReason}` : 'worktree locked');
   if (!r.mergedPr) why.push(r.prLabel);
   const daemonWhy = daemonBlockReason(r.daemon);
   if (daemonWhy) why.push(daemonUnasked ? 'daemon NOT ruled out (see above)' : daemonWhy);
@@ -362,7 +472,9 @@ export function keepReasons(r, daemonUnasked) {
 
 // Only worth a word once it is a real amount of disk.
 function cacheNote(r) {
-  return r.cacheBytes > 100 * 1024 ** 2 ? `  dev cache ${(r.cacheBytes / 1024 ** 3).toFixed(1)} GB` : '';
+  return r.cacheBytes > 100 * 1024 ** 2
+    ? `  dev cache ${(r.cacheBytes / 1024 ** 3).toFixed(1)} GB`
+    : '';
 }
 
 export async function cmdStale(primary, daemonRequest) {
@@ -378,7 +490,7 @@ export async function cmdStale(primary, daemonRequest) {
   }
 
   console.log(
-    `\nSAFE TO REMOVE (${removable.length}) - merged PR, clean tree, no dev server, not hosting the daemon\n`
+    `\nSAFE TO REMOVE (${removable.length}) - merged PR, clean, unlocked, no dev server, not hosting the daemon\n`
   );
   if (!removable.length) console.log('  (none)');
   for (const r of removable) {
@@ -402,7 +514,13 @@ export async function cmdStale(primary, daemonRequest) {
   console.log('\nRemove one with:  node .claude/skills/dev-server/cli.mjs wt rm <path>\n');
 }
 
-export async function cmdRemove(primary, targetArg, opts, daemonRequest) {
+export async function cmdRemove(
+  primary,
+  targetArg,
+  opts,
+  daemonRequest,
+  statusCount = dirtyCount
+) {
   const target = resolve(targetArg);
   const trees = listWorktrees(primary);
   const primaryPath = primaryOf(trees, primary);
@@ -411,6 +529,10 @@ export async function cmdRemove(primary, targetArg, opts, daemonRequest) {
 
   const entry = trees.find((t) => samePath(t.path, target));
   if (!entry) fail(`not a registered worktree: ${target}\nrun: git worktree list`);
+  if (entry.locked)
+    fail(
+      `worktree locked${entry.lockReason ? `: ${entry.lockReason}` : ''}\n--force does not override a lock; unlock it before removing`
+    );
 
   // Ahead of the session stops, not merely ahead of the delete. `--stop-server` stops OTHER agents'
   // dev servers in this tree, which is irreversible and cannot be undone by the refusal that would
@@ -439,6 +561,17 @@ export async function cmdRemove(primary, targetArg, opts, daemonRequest) {
   }
   if (daemonWhy) console.log(`[!] ${daemonWhy}\n    proceeding because --force was given.`);
 
+  // Check cleanliness before any optional server stop; unknown status is not a clean tree.
+  const dirty = statusCount(target);
+  if (!Number.isInteger(dirty)) {
+    fail(
+      `git status unavailable for ${target}; refusing to remove because cleanliness cannot be verified`
+    );
+  }
+  if (dirty > 0 && !opts.force) {
+    fail(`${dirty} uncommitted change(s) in ${target}\ninspect them, or re-run with --force`);
+  }
+
   const sessions = sessionsIn(target, await fetchRunning(daemonRequest));
   const live = sessions.filter((s) => s.status === 'running');
   if (live.length && !opts.stopServer) {
@@ -453,11 +586,6 @@ export async function cmdRemove(primary, targetArg, opts, daemonRequest) {
     // Both release the port — the difference is only which endpoint owns the reservation.
     await daemonRequest(s.stopPath, { method: s.id.startsWith('app:') ? 'POST' : 'DELETE' });
     console.log(`stopped ${s.id}`);
-  }
-
-  const dirty = dirtyCount(target);
-  if (dirty && !opts.force) {
-    fail(`${dirty} uncommitted change(s) in ${target}\ninspect them, or re-run with --force`);
   }
 
   const unpushed = entry.branch ? unpushedCount(entry.branch, primary) : null;
@@ -599,23 +727,33 @@ function worktreeRootSetting(env, envFile) {
   } catch {
     return '';
   }
-  const line = text.split(/\r?\n/).reverse().find((l) => /^\s*(?:export\s+)?WORKTREE_ROOT\s*=/.test(l));
+  const line = text
+    .split(/\r?\n/)
+    .reverse()
+    .find((l) => /^\s*(?:export\s+)?WORKTREE_ROOT\s*=/.test(l));
   return line ? unquote(line.slice(line.indexOf('=') + 1)) : '';
 }
 
-const isAbsoluteRoot = (p) => (process.platform === 'win32' ? /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(p) : isAbsolute(p));
+const isAbsoluteRoot = (p) =>
+  process.platform === 'win32' ? /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(p) : isAbsolute(p);
 
 // Where `wt new` puts trees. Only creation reads this: stale, rm and the daemon find trees through
 // `git worktree list`, so trees under an earlier root keep working after it changes. The primary's
 // skill .env is the source, so `wt new` from a worktree sees the same setting.
 export function worktreesRootOf(primary, env = process.env, envFile) {
   const file =
-    envFile ?? [resolve(primary, '.claude', 'skills', 'dev-server', '.env'), SKILL_ENV_FILE].find((f) => existsSync(f)) ?? SKILL_ENV_FILE;
+    envFile ??
+    [resolve(primary, '.claude', 'skills', 'dev-server', '.env'), SKILL_ENV_FILE].find((f) =>
+      existsSync(f)
+    ) ??
+    SKILL_ENV_FILE;
   const configured = worktreeRootSetting(env, file);
   if (!configured) return resolve(primary, '..', 'worktrees');
-  if (!isAbsoluteRoot(configured)) throw new Error(`WORKTREE_ROOT must be an absolute path, got: ${configured}`);
+  if (!isAbsoluteRoot(configured))
+    throw new Error(`WORKTREE_ROOT must be an absolute path, got: ${configured}`);
   const root = resolve(configured);
-  if (isInside(root, primary)) throw new Error(`WORKTREE_ROOT must be outside the primary checkout: ${root}`);
+  if (isInside(root, primary))
+    throw new Error(`WORKTREE_ROOT must be outside the primary checkout: ${root}`);
   return root;
 }
 
@@ -626,13 +764,16 @@ export function worktreesRootOf(primary, env = process.env, envFile) {
 export function parseNewArgs(tail) {
   const baseAt = tail.indexOf('--base');
   const base = baseAt === -1 ? undefined : tail[baseAt + 1];
-  const [name, branch] = tail.filter((a, i) => !a.startsWith('--') && (baseAt === -1 || i !== baseAt + 1));
+  const [name, branch] = tail.filter(
+    (a, i) => !a.startsWith('--') && (baseAt === -1 || i !== baseAt + 1)
+  );
   return { name, branch, base, noInstall: tail.includes('--no-install') };
 }
 
 export async function cmdCreate(primaryArg, name, branch, opts = {}) {
   const base = opts.base ?? 'origin/main';
-  if (!name || !branch) fail('Usage: wt new <name> <branch> [--base origin/<branch>] [--no-install]');
+  if (!name || !branch)
+    fail('Usage: wt new <name> <branch> [--base origin/<branch>] [--no-install]');
   // The second positional is the NEW branch name. `wt new x origin/main` would create refs/heads/origin/main,
   // which then shadows the remote-tracking ref for every bare `origin/main` in the clone.
   if (branch.startsWith('origin/') || branch.startsWith('refs/')) {
@@ -642,7 +783,8 @@ export async function cmdCreate(primaryArg, name, branch, opts = {}) {
     );
   }
   if (!/^[\w.-]+$/.test(name)) fail(`worktree name must be a plain directory name: ${name}`);
-  if (!base.startsWith('origin/')) fail(`--base must be a remote ref (origin/<branch>), got: ${base}`);
+  if (!base.startsWith('origin/'))
+    fail(`--base must be a remote ref (origin/<branch>), got: ${base}`);
 
   const primary = primaryOf(listWorktrees(primaryArg), primaryArg);
   let target;
@@ -653,7 +795,9 @@ export async function cmdCreate(primaryArg, name, branch, opts = {}) {
   }
   if (existsSync(target)) fail(`already exists: ${target}`);
   if (gitQuiet(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], primary) !== null) {
-    fail(`branch already exists: ${branch}\nPick a new name; to work on an existing branch, check it out deliberately.`);
+    fail(
+      `branch already exists: ${branch}\nPick a new name; to work on an existing branch, check it out deliberately.`
+    );
   }
 
   git(['fetch', 'origin', base.slice('origin/'.length)], primary);
@@ -661,10 +805,15 @@ export async function cmdCreate(primaryArg, name, branch, opts = {}) {
   git(['worktree', 'add', target, '-b', branch, '--no-track', `refs/remotes/${base}`], primary);
   console.log(`created ${target} on ${branch} from ${base}`);
 
-  if (existsSync(resolve(primary, '.gitmodules')) && gitQuiet(['config', '-f', '.gitmodules', `submodule.${SUBMODULE}.path`], primary)) {
+  if (
+    existsSync(resolve(primary, '.gitmodules')) &&
+    gitQuiet(['config', '-f', '.gitmodules', `submodule.${SUBMODULE}.path`], primary)
+  ) {
     gitQuiet(['submodule', 'sync', '--recursive'], primary);
     if (gitQuiet(['submodule', 'update', '--init', SUBMODULE], target) === null) {
-      console.warn(`warning: ${SUBMODULE} did not initialise — typecheck and some suites fail without it:\n  git -C "${target}" submodule update --init ${SUBMODULE}`);
+      console.warn(
+        `warning: ${SUBMODULE} did not initialise — typecheck and some suites fail without it:\n  git -C "${target}" submodule update --init ${SUBMODULE}`
+      );
     }
   }
 
@@ -682,16 +831,17 @@ export async function cmdCreate(primaryArg, name, branch, opts = {}) {
   // worktree.
   try {
     const env = syncSkillEnv(primary, target);
-    if (env.copied) console.log(`skill credentials: copied ${env.copied} (${env.names.join(', ')})`);
+    if (env.copied)
+      console.log(`skill credentials: copied ${env.copied} (${env.names.join(', ')})`);
     if (env.absent.length)
-    // A COUNT, not the names: 10 of 16 credential-taking skills have none configured in a
-    // typical environment, and a ten-name warning on every creation is one people learn to
-    // skip. `wt env` is where the list belongs, on demand.
-    if (env.absent.length)
-      console.log(
-        `skill credentials: ${env.absent.length} skill(s) have none anywhere; ` +
-          `list them with: node .claude/skills/dev-server/cli.mjs wt env`
-      );
+      // A COUNT, not the names: 10 of 16 credential-taking skills have none configured in a
+      // typical environment, and a ten-name warning on every creation is one people learn to
+      // skip. `wt env` is where the list belongs, on demand.
+      if (env.absent.length)
+        console.log(
+          `skill credentials: ${env.absent.length} skill(s) have none anywhere; ` +
+            `list them with: node .claude/skills/dev-server/cli.mjs wt env`
+        );
   } catch (error) {
     console.warn(`warning: could not copy skill credentials -- ${error.message}`);
   }
@@ -701,10 +851,20 @@ export async function cmdCreate(primaryArg, name, branch, opts = {}) {
   // dev database: carrying on would leave the tree with no DB at all or the wrong one.
   try {
     const appEnv = syncAppEnv(primary, target);
-    if (appEnv.copied.length) console.log(`env files: copied ${appEnv.copied.length} (${appEnv.copied.join(', ')})`);
-    if (appEnv.dbRouted.length) console.log(`env files: DATABASE_URL / DATABASE_REPLICA_URL set to the primary root .env's in ${appEnv.dbRouted.length} (${appEnv.dbRouted.join(', ')})`);
-    if (appEnv.blanked.length) console.log(`env files: CSAM_* emptied in ${appEnv.blanked.length} (${appEnv.blanked.join(', ')})`);
-    if (appEnv.noDir.length) console.log(`env files: skipped ${appEnv.noDir.length} whose app is not on this branch (${appEnv.noDir.join(', ')})`);
+    if (appEnv.copied.length)
+      console.log(`env files: copied ${appEnv.copied.length} (${appEnv.copied.join(', ')})`);
+    if (appEnv.dbRouted.length)
+      console.log(
+        `env files: DATABASE_URL / DATABASE_REPLICA_URL set to the primary root .env's in ${appEnv.dbRouted.length} (${appEnv.dbRouted.join(', ')})`
+      );
+    if (appEnv.blanked.length)
+      console.log(
+        `env files: CSAM_* emptied in ${appEnv.blanked.length} (${appEnv.blanked.join(', ')})`
+      );
+    if (appEnv.noDir.length)
+      console.log(
+        `env files: skipped ${appEnv.noDir.length} whose app is not on this branch (${appEnv.noDir.join(', ')})`
+      );
   } catch (error) {
     if (error.code === 'DEV_DB_MISSING')
       fail(
@@ -726,11 +886,16 @@ export async function cmdCreate(primaryArg, name, branch, opts = {}) {
         shell: process.platform === 'win32',
       });
     } catch (error) {
-      fail(`pnpm install failed in ${target} -- the worktree and its env files are in place; rerun it there.\n${error.message}`);
+      fail(
+        `pnpm install failed in ${target} -- the worktree and its env files are in place; rerun it there.\n${error.message}`
+      );
     }
   }
 
   const head = git(['status', '-sb'], target).split(/\r?\n/)[0];
-  if (head !== `## ${branch}`) fail(`expected "## ${branch}" with no upstream, got "${head}" — fix with: git -C "${target}" branch --unset-upstream`);
+  if (head !== `## ${branch}`)
+    fail(
+      `expected "## ${branch}" with no upstream, got "${head}" — fix with: git -C "${target}" branch --unset-upstream`
+    );
   console.log(`ok: ${head}`);
 }
