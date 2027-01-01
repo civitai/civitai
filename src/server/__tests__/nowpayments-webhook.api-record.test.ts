@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 
 /**
@@ -17,6 +18,7 @@ const {
   signalSend,
   createNotification,
   handGrants,
+  scan,
 } = vi.hoisted(() => ({
   caller: {
     validateWebhookEvent: vi.fn(),
@@ -29,7 +31,9 @@ const {
   signalSend: vi.fn(),
   createNotification: vi.fn(),
   // Tips into the user's yellow account; the only hand grants these tests need.
-  handGrants: [] as { description: string; fromAccountId: number }[],
+  handGrants: [] as { description: string; fromAccountId: number; date?: Date }[],
+  // Runs on each page the hand-grant scan reads; what it returns is the next page's cursor.
+  scan: { pages: 0, onPage: async (): Promise<string | null> => null },
 }));
 
 vi.mock('~/env/server', () => ({
@@ -53,22 +57,27 @@ vi.mock('~/server/services/buzz.service', () => ({
     getAccountTransactions: vi.fn(
       async (
         userId: number,
-        { accountType, query }: { accountType: string; query: { type: number } }
-      ) => ({
-        cursor: null,
-        transactions:
-          accountType === 'yellow' && query.type === TransactionType.Tip
-            ? handGrants.map((g) => ({
-                ...g,
-                type: 'Tip',
-                toAccountId: userId,
-                toAccountType: 'User',
-                fromAccountType: 'User',
-                amount: 9500,
-                date: new Date().toISOString(),
-              }))
-            : [],
-      })
+        { accountType, query }: { accountType: string; query: { type: number; start: Date } }
+      ) => {
+        if (++scan.pages > 500) return { cursor: null, transactions: [] };
+        return {
+          cursor: await scan.onPage(),
+          transactions:
+            accountType === 'yellow' && query.type === TransactionType.Tip
+              ? handGrants
+                  .filter((g) => (g.date ?? new Date()) >= query.start)
+                  .map((g) => ({
+                    ...g,
+                    type: 'Tip',
+                    toAccountId: userId,
+                    toAccountType: 'User',
+                    fromAccountType: 'User',
+                    amount: 9500,
+                    date: (g.date ?? new Date()).toISOString(),
+                  }))
+              : [],
+        };
+      }
     ),
   },
 }));
@@ -222,6 +231,8 @@ beforeEach(() => {
   dbMock.dbWrite.cryptoDeposit.findUnique.mockImplementation(findUnique);
   getTransactionByExternalId.mockReset().mockResolvedValue(null);
   handGrants.length = 0;
+  scan.pages = 0;
+  scan.onPage = async () => null;
   dbMock.dbRead.cryptoDeposit.findMany.mockImplementation(
     async ({ where, take }: { where: Row; take?: number }) =>
       [...deposits.values()]
@@ -711,6 +722,138 @@ describe('nowpayments webhook: a payment on an address older than 72 hours', () 
       expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
     }
   );
+
+  describe('when hand grants may already cover it', () => {
+    const possibleStaffGrant = () =>
+      void handGrants.push({ description: 'for your deposit', fromAccountId: 0 });
+    const neverEnding = () => {
+      handGrants.push({ description: 'thanks', fromAccountId: 77 });
+      scan.onPage = async () => new Date().toISOString();
+    };
+
+    it.each([
+      ['a staff grant may be for it', possibleStaffGrant],
+      ['the scan cannot finish', neverEnding],
+    ])('holds it when %s, as the other paths do', async (_name, unsure) => {
+      excluding(PAYMENT_ID + 1);
+      unsure();
+
+      expect((await deliver(ipn()))._status()).toBe(200);
+      expect((await deliver(ipn()))._status()).toBe(200);
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+    });
+
+    it.each([
+      ['no row yet', undefined],
+      ['a row created today', 'confirming'],
+    ])('finds a staff grant made weeks ago for one with %s', async (_name, before) => {
+      if (before) seed({ paymentId: ROW, userId: 42, status: before, payCurrency: 'btc' });
+      excluding(PAYMENT_ID + 1);
+      handGrants.push({
+        description: `Crypto deposit ${PAYMENT_ID} not credited`,
+        fromAccountId: 0,
+        date: ago(30 * DAY),
+      });
+
+      await deliver(ipn());
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+    });
+
+    it.each([
+      ['a newer payment', () => excluding(), DAY],
+      ['one delivered while no record exists', () => record(null), 90 * DAY],
+    ])('still credits %s', async (_name, setRecord, age) => {
+      setRecord();
+      possibleStaffGrant();
+      caller.getPaymentStatus.mockResolvedValue(apiPayment({ created_at: ago(age) }));
+
+      await deliver(ipn());
+      expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+    });
+
+    it('credits nothing when the scan fails, and leaves it to the retry sweep', async () => {
+      excluding(PAYMENT_ID + 1);
+      scan.onPage = async () => {
+        throw new Error('ledger down');
+      };
+
+      await deliver(ipn());
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+
+      scan.onPage = async () => null;
+      await retryFailedDeposits();
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+    });
+
+    it.each([
+      ['no row yet', null, 'unverified'],
+      ['an open row', 'confirming', 'buzz_failed'],
+    ])('saves one with %s for the retry sweep before it scans', async (_name, before, saved) => {
+      if (before) seed({ paymentId: ROW, userId: 42, status: before, payCurrency: 'btc' });
+      excluding(PAYMENT_ID + 1);
+      const during: unknown[] = [];
+      scan.onPage = async () => {
+        during.push(deposits.get(ROW)?.status);
+        return null;
+      };
+
+      await deliver(ipn());
+      expect(new Set(during)).toEqual(new Set([saved]));
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+    });
+
+    it('credits it once when the notice is repeated during a scan longer than the lock', async () => {
+      excluding(PAYMENT_ID + 1);
+      const locks = new Map<string, { value: string; until: number }>();
+      const live = (key: string) => {
+        const lock = locks.get(key);
+        return lock && lock.until > Date.now() ? lock : undefined;
+      };
+      redisMock.redis.set.mockImplementation(
+        async (key: string, value: string, { PX }: { PX: number }) => {
+          if (live(key)) return null;
+          locks.set(key, { value, until: Date.now() + PX });
+          return 'OK';
+        }
+      );
+      redisMock.redis.eval.mockImplementation(
+        async (script: string, { keys: [key], arguments: [value, ttl] }: any) => {
+          const lock = live(key);
+          if (lock?.value !== value) return 0;
+          if (script.includes('pexpire')) lock!.until = Date.now() + Number(ttl);
+          else locks.delete(key);
+          return 1;
+        }
+      );
+      vi.useFakeTimers();
+      try {
+        let finishScan!: () => void;
+        const scanning = new Promise<void>((resolve) => (finishScan = resolve));
+        scan.onPage = async () => {
+          await scanning;
+          return null;
+        };
+        const first = deliver(ipn());
+        await vi.advanceTimersByTimeAsync(90_000);
+        scan.onPage = async () => null;
+
+        await deliver(ipn());
+        expect(grantBuzzPurchase).not.toHaveBeenCalled();
+
+        finishScan();
+        await first;
+        expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+        expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+      } finally {
+        vi.useRealTimers();
+        redisMock.redis.set.mockImplementation(async () => 'OK');
+        redisMock.redis.eval.mockReset();
+      }
+    });
+  });
 });
 
 describe('nowpayments webhook: telling the user', () => {

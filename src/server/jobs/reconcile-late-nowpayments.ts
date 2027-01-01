@@ -7,7 +7,7 @@ import { logToAxiom } from '~/server/logging/client';
 const LIST_CUTOFF_MS = 25 * 60 * 1000;
 const CREDIT_CUTOFF_MS = 40 * 60 * 1000;
 
-/** Credits deposits on addresses older than reconcile-nowpayments lists, found by when they changed. */
+/** Credits payments created before the period reconcile-nowpayments lists, found by when they changed. */
 export const reconcileLateNowpaymentsJob = createJob(
   'reconcile-late-nowpayments',
   '25 * * * *',

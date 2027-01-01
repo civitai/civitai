@@ -31,7 +31,7 @@ vi.mock('~/server/services/nowpayments.service', () => ({
   recordUnverifiedDeposit: async () => undefined,
   readLateCreditPolicy: async () => ({
     leaveAlone: new Set(),
-    forPayment: () => ({ skip: false }),
+    forPayment: () => ({ skip: null, holdWhenUnsure: false }),
   }),
 }));
 
@@ -88,14 +88,18 @@ describe('nowpayments webhook endpoint', () => {
     await run('failed');
 
     expect(processDeposit).toHaveBeenCalledTimes(1);
-    expect(processDeposit).toHaveBeenCalledWith(12345, 'failed', expect.any(Object));
+    expect(processDeposit).toHaveBeenCalledWith(12345, 'failed', expect.any(Object), undefined, {
+      holdWhenUnsure: false,
+    });
   });
 
   it.each(['confirming', 'confirmed', 'sending', 'finished', 'partially_paid'])(
     'routes a %s event to processDeposit',
     async (status) => {
       await run(status);
-      expect(processDeposit).toHaveBeenCalledWith(12345, status, expect.any(Object));
+      expect(processDeposit).toHaveBeenCalledWith(12345, status, expect.any(Object), undefined, {
+        holdWhenUnsure: false,
+      });
     }
   );
 

@@ -145,9 +145,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
 
       const status = payment.payment_status;
+      let holdWhenUnsure = false;
       if (isDepositComplete(status)) {
         const policy = await readLateCreditPolicy();
-        if (policy.forPayment(payment).skip) {
+        const late = policy.forPayment(payment);
+        if (late.skip) {
           // Left to a person, so nothing is left to retry. The late job lists an excluded one that
           // changed after the record's start time.
           if (policy.leaveAlone) {
@@ -160,9 +162,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             `Payment ${event.payment_id} not credited: late-deposit record unreadable`
           );
         }
+        holdWhenUnsure = late.holdWhenUnsure;
+        if (holdWhenUnsure) {
+          // Without it the hand-grant scan starts at the row's creation, which may be just now.
+          verified.created_at = payment.created_at;
+          // The scan can take a minute: save an open deposit first, so a restart does not lose it.
+          await recordUnverifiedDeposit(verified);
+        }
       }
       if (ACTIONABLE_STATUSES.includes(status)) {
-        await processDeposit(event.payment_id, status, verified);
+        await processDeposit(event.payment_id, status, verified, undefined, { holdWhenUnsure });
       }
     }
   } catch (error: any) {

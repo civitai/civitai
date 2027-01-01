@@ -1513,19 +1513,20 @@ describe('late deposits, paid long after their address was created', () => {
   });
 
   it.each([
-    ['the record has no start time', LATE_DEPOSITS_KEY, { since: null, excluded: [] }],
+    ['the record has no start time', LATE_DEPOSITS_KEY, { since: null, excluded: [] }, ['since']],
     [
       'the record lists something other than an id',
       LATE_DEPOSITS_KEY,
       { since: '2026-01-01T00:00:00Z', excluded: ['x'] },
+      ['excluded', 0],
     ],
-    ['the watch list holds an id it cannot match', WATCH_PAYMENT_IDS_KEY, ['801']],
-    ['the stored progress is invalid', LATE_PROGRESS_KEY, { open: 'x' }],
-  ])('credits nothing when %s', async (_name, key, value) => {
+    ['the watch list holds an id it cannot match', WATCH_PAYMENT_IDS_KEY, ['801'], [0]],
+    ['the stored progress is invalid', LATE_PROGRESS_KEY, { open: 'x' }, ['readTo']],
+  ])('credits nothing when %s', async (_name, key, value, badPath) => {
     store(key, value);
     listed = [latePayment(801)];
 
-    await expect(run()).rejects.toThrow();
+    await expect(run()).rejects.toHaveProperty('issues.0.path', badPath);
     expect(mockNowpaymentsCaller.getListPayments).not.toHaveBeenCalled();
     expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
   });
