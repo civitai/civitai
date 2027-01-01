@@ -117,7 +117,7 @@ describe('getForYouShelf', () => {
   const rows = [1, 2, 3, 4, 5, 6, 7, 8].map((id) => ({ id, nsfwLevel: PG }));
   const shelf = (
     overrides: Partial<Parameters<typeof getForYouShelf>[0]> = {},
-    { cohort = true, lead = [8, 3, 5, 1, 7, 2, 4] }: { cohort?: boolean; lead?: number[] } = {}
+    { cohort = true, lead = [8, 3, 5, 1, 7, 2, 4, 6] }: { cohort?: boolean; lead?: number[] } = {}
   ) =>
     getForYouShelf(
       { user, fullCredential: true, browsingLevel: PG, options, ...overrides },
@@ -128,8 +128,8 @@ describe('getForYouShelf', () => {
       }
     );
 
-  it('serves up to six of the lead, in lead order', async () => {
-    expect((await shelf()).map((m) => m.id)).toEqual([8, 3, 5, 1, 7, 2]);
+  it('serves up to seven of the lead, in lead order', async () => {
+    expect((await shelf()).map((m) => m.id)).toEqual([8, 3, 5, 1, 7, 2, 4]);
   });
 
   it('is empty signed out', async () => {
