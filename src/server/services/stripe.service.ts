@@ -870,6 +870,9 @@ async function changePlanInPlace({
     );
   }
 
+  // Cleared only once the change has landed: a held upgrade that is never paid changes nothing.
+  const { clearGiftTierReverts } = await import('~/server/services/membership-gift.service');
+  await clearGiftTierReverts({ userId: user.id });
   await refreshSession(user.id, { caller: 'subscription' });
   return {
     sessionId: null,
