@@ -13,6 +13,7 @@ import {
   linkStorylineChapterSchema,
   moveStorylineChapterSchema,
   removeStorylineChapterSchema,
+  clearStorylineTitleLimitSchema,
   moderateStorylineTitleSchema,
   setCanonChapterSchema,
   setFirstChapterSchema,
@@ -56,6 +57,7 @@ import {
   insertStorylineChapter,
   joinStorylineEarlyAccess,
   linkStorylineChapter,
+  clearStorylineTitleLimit,
   moderateStorylineTitle,
   moveStorylineChapter,
   recordStorylineBranchChoice,
@@ -255,6 +257,10 @@ export const storylineRouter = router({
   moderateTitle: moderatorProcedure
     .input(moderateStorylineTitleSchema)
     .mutation(({ input, ctx }) => moderateStorylineTitle({ ...input, moderatorId: ctx.user.id })),
+
+  clearTitleLimit: moderatorProcedure
+    .input(clearStorylineTitleLimitSchema)
+    .mutation(({ input, ctx }) => clearStorylineTitleLimit({ ...input, moderatorId: ctx.user.id })),
 
   setTakedown: moderatorProcedure
     .input(setStorylineTakedownSchema)

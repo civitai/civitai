@@ -1,6 +1,7 @@
 import { dbWrite } from '~/server/db/client';
 import { registerTextScanProfile } from '~/server/services/text-scan/profiles';
 import type { TextScanSubject } from '~/server/services/text-scan/types';
+import { textScanTextHash } from '~/server/services/text-scan/prompt';
 
 /**
  * What the scan reads of a storyline. Nothing is declared: an owner cannot rate or flag a title,
@@ -14,6 +15,10 @@ export const storylineTextScanSubject = (s: {
   declared: {},
   fields: [{ heading: 'Title', text: s.title }],
 });
+
+/** The hash a lift or a clear stores for a title, and the scan compares its own with. */
+export const storylineTitleHash = (s: { userId: number; title: string }) =>
+  textScanTextHash(storylineTextScanSubject(s));
 
 registerTextScanProfile({
   entityType: 'Storyline',

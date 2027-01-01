@@ -1,4 +1,4 @@
-import { Anchor, Group, SegmentedControl, Stack, Text } from '@mantine/core';
+import { Anchor, Button, Group, SegmentedControl, Stack, Text } from '@mantine/core';
 import { IconBolt, IconCircleCheck, IconShieldHalf, IconUsers } from '@tabler/icons-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { StorylineContinueModeInput } from '~/components/Storyline/settings/StorylineContinueModeInput';
@@ -25,6 +25,8 @@ export function StorylineSettingsForm({
   status,
   maxNsfwLevel,
   limitedByTitle,
+  onClearTitleLimit,
+  clearingTitleLimit,
   whoCanContinue,
   space,
   chapterLevels,
@@ -40,6 +42,9 @@ export function StorylineSettingsForm({
   status: StorylineStatusValue;
   maxNsfwLevel: number;
   limitedByTitle?: boolean;
+  /** Given only to a moderator, while the title's limit is on. */
+  onClearTitleLimit?: () => void;
+  clearingTitleLimit?: boolean;
   /** `null` where the storyline does not report it yet. */
   whoCanContinue: StorylineWhoCanContinue | null;
   /** `null` while loading, or where the space cannot be read. */
@@ -115,6 +120,23 @@ export function StorylineSettingsForm({
             Chapters are limited to PG-13 because of this storyline&apos;s title. Edit the title to
             have it checked again.
           </Text>
+        )}
+        {onClearTitleLimit && (
+          <Group gap="xs" justify="space-between">
+            <Text size="xs" c="dimmed" className="min-w-0 flex-1">
+              Moderators: clear this PG-13 limit only if the title is not about anyone under 18. If
+              it is, or you can&apos;t tell, leave the limit on. An edited title is checked again.
+            </Text>
+            <Button
+              size="compact-xs"
+              variant="light"
+              disabled={disabled}
+              loading={clearingTitleLimit}
+              onClick={onClearTitleLimit}
+            >
+              Clear title limit
+            </Button>
+          </Group>
         )}
         {hidden > 0 && (
           <Text size="xs" c="yellow">

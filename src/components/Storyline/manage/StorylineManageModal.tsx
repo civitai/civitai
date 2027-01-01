@@ -12,7 +12,7 @@ import {
 } from '~/components/Storyline/storyline.data';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import { showErrorNotification } from '~/utils/notifications';
+import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
 const showError = (title: string) => (error: { message: string }) =>
@@ -33,7 +33,8 @@ export default function StorylineManageModal({ storylineId }: { storylineId: num
     {
       enabled: !!features.storylines,
       // An edited title is checked after the save returns, so the limit can lift while this is open.
-      refetchInterval: (query) => (query.state.data?.limitedByTitle ? 10_000 : false),
+      refetchInterval: (query) =>
+        query.state.data?.limitedByTitle || query.state.data?.canClearTitleLimit ? 10_000 : false,
     }
   );
   const isOwner = !!currentUser && storyline?.userId === currentUser.id;
@@ -46,6 +47,17 @@ export default function StorylineManageModal({ storylineId }: { storylineId: num
     onSuccess: () =>
       Promise.all([invalidate(), utils.placement.getStorylineSpace.invalidate({ storylineId })]),
     onError: showError("Couldn't save that"),
+  });
+  const clearTitleLimit = trpc.storyline.clearTitleLimit.useMutation({
+    onSuccess: () => {
+      showSuccessNotification({ message: 'Title limit cleared' });
+      return invalidate();
+    },
+    onError: (error) => {
+      showError("Couldn't clear the title limit")(error);
+      // Refused when the title has changed, so show the one it has now.
+      return invalidate();
+    },
   });
   const addCollaborator = trpc.storyline.addCollaborator.useMutation({
     onSuccess: invalidate,
@@ -110,6 +122,13 @@ export default function StorylineManageModal({ storylineId }: { storylineId: num
               status={storyline.status}
               maxNsfwLevel={storyline.ownerMaxNsfwLevel ?? storyline.maxNsfwLevel}
               limitedByTitle={storyline.limitedByTitle}
+              onClearTitleLimit={
+                storyline.canClearTitleLimit
+                  ? () =>
+                      clearTitleLimit.mutate({ id: storylineId, reviewedTitle: storyline.title })
+                  : undefined
+              }
+              clearingTitleLimit={clearTitleLimit.isPending}
               whoCanContinue={storyline.whoCanContinue}
               space={space.data}
               chapterLevels={chapterLevels}

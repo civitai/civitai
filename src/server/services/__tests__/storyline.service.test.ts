@@ -4893,6 +4893,9 @@ describe('a storyline the title scan holds as about a minor', () => {
       for (const manager of [asOwner, asModerator])
         expect(manager).toHaveProperty('limitedByTitle', minorByScan);
       expect(asReader).not.toHaveProperty('limitedByTitle');
+      expect(asModerator).toHaveProperty('canClearTitleLimit', minorByScan);
+      for (const other of [asOwner, asReader])
+        expect(other).not.toHaveProperty('canClearTitleLimit');
       r.storyline.findUnique.mockResolvedValue({
         ...storylineRow({ maxNsfwLevel: NsfwLevel.X, minorByScan }),
         collaborators: [
@@ -5019,6 +5022,12 @@ describe('the title scan’s minor finding, beyond the scan', () => {
         browsingLevel: NsfwLevel.PG,
       });
       expect(asOwner).toMatchObject({ maxNsfwLevel: own, limitedByTitle: limited });
+      const asModerator = await getStoryline({
+        id: 10,
+        viewer: { id: STRANGER, isModerator: true },
+        browsingLevel: NsfwLevel.PG,
+      });
+      expect(asModerator).toMatchObject({ limitedByTitle: limited, canClearTitleLimit: true });
     }
   );
 

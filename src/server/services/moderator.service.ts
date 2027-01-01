@@ -241,6 +241,7 @@ export type StorylineModActivity = {
     | 'setCanon'
     | 'removeCollaborator'
     | 'removeChapter'
+    | 'clearTitleLimit'
     | 'delete';
 };
 

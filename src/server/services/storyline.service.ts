@@ -46,8 +46,7 @@ import {
   storyLevelText,
   storylineRootVisibleText,
 } from '~/server/services/storyline-visibility.sql';
-import { storylineTextScanSubject } from '~/server/services/text-scan/profiles/storyline.profile';
-import { textScanTextHash } from '~/server/services/text-scan/prompt';
+import { storylineTitleHash } from '~/server/services/text-scan/profiles/storyline.profile';
 import {
   approveAppealOfLift,
   liftScanTakedown as liftScanTakedownWrite,
@@ -1731,12 +1730,10 @@ export async function moderateStorylineTitle({
         where: { title: liftScanTakedown.reviewedTitle },
         data: {
           moderatorNsfwLevel,
-          scanFlagLiftedTextHash: textScanTextHash(
-            storylineTextScanSubject({
-              userId: storyline.userId,
-              title: liftScanTakedown.reviewedTitle,
-            })
-          ),
+          scanFlagLiftedTextHash: storylineTitleHash({
+            userId: storyline.userId,
+            title: liftScanTakedown.reviewedTitle,
+          }),
         },
       })
     : (await dbWrite.storyline.updateMany({ where: { id }, data: { moderatorNsfwLevel } })).count;
@@ -1745,9 +1742,7 @@ export async function moderateStorylineTitle({
   // title can end it. Not for text a moderator has cleared (the scan's own rule), which includes a
   // lift in this same call.
   if (moderatorNsfwLevel != null && moderatorNsfwLevel >= NsfwLevel.R) {
-    const currentText = textScanTextHash(
-      storylineTextScanSubject({ userId: storyline.userId, title: storyline.title })
-    );
+    const currentText = storylineTitleHash({ userId: storyline.userId, title: storyline.title });
     const { count: takenDown } = await dbWrite.storyline.updateMany({
       where: {
         id,
@@ -1777,6 +1772,56 @@ export async function moderateStorylineTitle({
       userId: moderatorId,
     });
   return result;
+}
+
+/**
+ * A moderator who judges that the title is not about anyone under 18 clears its PG-13 limit. That
+ * text is recorded so a repeat check of it leaves the limit off; an edited title is checked afresh.
+ * Any takedown, and the text one was lifted for, is left as it is.
+ */
+export async function clearStorylineTitleLimit({
+  id,
+  reviewedTitle,
+  moderatorId,
+}: {
+  id: number;
+  reviewedTitle: string;
+  moderatorId: number;
+}) {
+  // primary: the moderator is acting on it
+  const storyline = await dbWrite.storyline.findUnique({
+    where: { id },
+    select: { userId: true, title: true },
+  });
+  if (!storyline) throw throwNotFoundError('Storyline not found');
+  if (storyline.title !== reviewedTitle)
+    throw throwBadRequestError('The title has changed since it was reviewed');
+
+  // One transaction, so no limit is ever cleared without a record of who cleared it.
+  await dbWrite.$transaction(async (tx) => {
+    const { count } = await tx.storyline.updateMany({
+      where: { id, title: reviewedTitle, minorByScan: true },
+      data: {
+        minorByScan: false,
+        titleLimitClearedTextHash: storylineTitleHash({
+          userId: storyline.userId,
+          title: reviewedTitle,
+        }),
+      },
+    });
+    if (!count) throw throwBadRequestError('The title does not limit this storyline');
+    await trackModActivity(
+      moderatorId,
+      {
+        entityType: 'storyline',
+        entityId: id,
+        activity: 'clearTitleLimit',
+        details: { title: reviewedTitle },
+      },
+      tx
+    );
+  });
+  return { id };
 }
 
 const storylineTakedownSelect = {
@@ -3120,6 +3165,8 @@ export async function getStoryline({
     ...(isOwnerView && {
       limitedByTitle: minorByScan && rest.maxNsfwLevel >= STORYLINE_MINOR_CEILING,
     }),
+    // Unlike `limitedByTitle`, true under a lower owner's setting too: the limit is still on.
+    ...(viewer?.isModerator && { canClearTitleLimit: minorByScan }),
     // A pick this reader may not see falls through to the next, never shown blurred.
     heroImage: banner ?? chosen(id, coverImageId) ?? firstChapter?.firstImage ?? null,
     // Whether heroImage is the banner pick, so the page shows it as a wide banner at its focus

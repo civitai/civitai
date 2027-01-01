@@ -7308,6 +7308,7 @@ export interface Storyline {
   tosViolationByScan: boolean;
   tosViolationByModerator: boolean;
   minorByScan: boolean;
+  titleLimitClearedTextHash: string | null;
   scanFlagLiftedTextHash: string | null;
   nsfwLevel: number;
   moderatorNsfwLevel: number | null;
