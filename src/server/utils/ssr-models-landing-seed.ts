@@ -1,4 +1,5 @@
 import type { GetServerSidePropsContext } from 'next';
+import { domainAllowsMatureContent } from '~/components/BrowsingLevel/blur-levels';
 import type { ModelsLandingSeedProps } from '~/components/Model/Landing/models-landing-seed';
 import {
   landingSeedInputs,
@@ -6,7 +7,7 @@ import {
 } from '~/components/Model/Landing/models-landing-seed';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { applyDomainBrowsingLevels } from '~/server/utils/browsing-level';
-import { isRegionRestricted } from '~/server/utils/region-blocking';
+import { isViewerRegionRestricted } from '~/server/utils/region-blocking';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
@@ -96,8 +97,8 @@ export async function seedModelsLandingForRender(
     const browsingLevel = seedLandingBrowsingLevel({
       user,
       settingsShowNsfw: settings?.showNsfw,
-      allowMatureContent: domain !== 'green',
-      isRestricted: !!region && isRegionRestricted(region) && !user?.isModerator,
+      allowMatureContent: domainAllowsMatureContent(domain),
+      isRestricted: isViewerRegionRestricted(region, user),
       verifiedBot,
       canViewNsfw: !!features.canViewNsfw,
     });

@@ -146,7 +146,6 @@ function crawlerSource(
   return verdict;
 }
 
-/** Whether a `crawlerSource` answer is a crawler, rather than the edge header's refusal. */
 function isCrawler(source: ReturnType<typeof crawlerSource>): source is BotCacheSource {
   return source === 'verified' || source === 'self_declared';
 }
@@ -197,8 +196,7 @@ export function botCacheSource(req: BotCacheRequest): BotCacheSource {
 
 /**
  * The first verdict `_app` reached on a page request, kept on the request for `_document` to count
- * (`recordBotCacheRefusal` in `~/server/bot-cache/bot-cache-origin`). First write wins: a `/404`
- * or `/_error` re-render of the same request keeps the original page's pattern and verdict.
+ * (`recordBotCacheRefusal` in `~/server/bot-cache/bot-cache-origin`).
  */
 export type BotCacheVerdictMark = {
   pattern: string;
@@ -209,7 +207,7 @@ export type BotCacheVerdictMark = {
 /**
  * `botCacheRefusal`'s verdict and the bot-cache route `req` is rendered as (`null` for an
  * ordinary render). The route decides the render; the verdict is also noted on the request
- * (`BOT_CACHE_REFUSAL_REQ_KEY`, first write wins), only to be counted.
+ * (`BOT_CACHE_REFUSAL_REQ_KEY`), only to be counted.
  */
 export function resolveBotCacheRender(
   req: BotCacheRequest,
@@ -232,7 +230,6 @@ function botCacheCrawlerSource(req: BotCacheRequest): BotCacheSource | null {
   return isCrawler(source) ? source : null;
 }
 
-/** The labels of a counted refusal: `route` is the page's bot-cache route name, or `other`. */
 export type BotCacheRefusalLabels = {
   reason: BotCacheRefusal | BotCacheResponseRefusal;
   source: BotCacheSource;
@@ -243,8 +240,7 @@ export type BotCacheRefusalLabels = {
  * The labels a refusal of `req` is counted under, or `null` when it is not counted: no refusal,
  * or a request that is no crawler (neither edge-verified nor self-declared), so an ordinary
  * browser's render is never counted. The crawler test is computed here on its own, since most
- * refusals are returned before `botCacheRefusal` reaches it. Reads the request only; never
- * changes a decision.
+ * refusals are returned before `botCacheRefusal` reaches it.
  */
 export function botCacheRefusalLabels(
   req: BotCacheRequest,
