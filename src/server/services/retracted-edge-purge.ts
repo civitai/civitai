@@ -46,7 +46,7 @@ const RUN_ENDS_AFTER_MS = 50_000;
 /** What the queue gets when the steps before it took most of the run. */
 const MIN_RUN_MS = 10_000;
 /** What the pace allows in a whole run, whatever the setting says. */
-const MAX_URLS_PER_RUN = (RUN_ENDS_AFTER_MS / QUEUE_SPACING_MS) * PURGE_BATCH_SIZE;
+const maxUrlsPerRun = () => (RUN_ENDS_AFTER_MS / QUEUE_SPACING_MS) * PURGE_BATCH_SIZE;
 /**
  * A row with this many failed resends is sent alone, so one bad url cannot hold up the rest. Joined
  * again once such a row of its host is purged in the same turn of its tier.
@@ -323,13 +323,13 @@ async function logBacklog() {
 let capLogged = false;
 function logCapAbovePace() {
   const setting = env.EDGE_PURGE_QUEUE_MAX_URLS_PER_RUN;
-  if (capLogged || setting <= MAX_URLS_PER_RUN) return;
+  if (capLogged || setting <= maxUrlsPerRun()) return;
   capLogged = true;
   logToAxiom({
     type: 'warning',
     name: 'edge-purge-queue-cap-config',
     message: 'EDGE_PURGE_QUEUE_MAX_URLS_PER_RUN is above what a run can send',
-    payload: { setting, max: MAX_URLS_PER_RUN },
+    payload: { setting, max: maxUrlsPerRun() },
   });
 }
 
