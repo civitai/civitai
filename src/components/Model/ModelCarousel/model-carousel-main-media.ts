@@ -4,7 +4,7 @@ import {
   resolveEdgeImageUrl,
 } from '~/client-utils/edge-url';
 import { shouldAnimateByDefault } from '~/components/EdgeMedia/EdgeMedia.util';
-import { isImageGuardNsfw } from '~/components/ImageGuard/image-guard-level';
+import { isBlurredLevel, isImageGuardNsfw } from '~/components/ImageGuard/image-guard-level';
 import { retractedMediaUrl } from '~/components/RetractedMedia/retracted-media';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 
@@ -98,24 +98,30 @@ export type ModelCarouselPreload =
   | { outcome: 'no_image' | 'nsfw' | 'animated' | 'not_img' };
 
 /**
- * The request a shell page may preload for the carousel's first slide: `modelCarouselImageRequest`,
- * but only when it is the same for every value of what the server cannot know about the viewer —
- * their blur settings (an NSFW rating leaves the guard's answer to them: the slide may be a blurred
- * hash with no `<img>` at all: `nsfw`) and their `autoplayGifs` setting (it changes an animated
- * image's URL: `animated`). Otherwise no request: a preload of a request the page then does not
- * make is a download nobody sees. `not_img`: the slide renders no CDN `<img>`.
+ * The request a shell page may preload for the carousel's first slide, or the reason there is none.
+ * An NSFW rating is sent only when the viewer's `blurLevels` (`signedInViewerBlurLevels`) leave it
+ * unblurred; unknown `blurLevels` makes an NSFW-rated image `nsfw`. The viewer's `autoplayGifs` is
+ * unknown, so an image whose URL depends on it is `animated`: a preload the page does not then make
+ * is a wasted download. `not_img`: the slide renders no CDN `<img>`.
  */
 export function modelCarouselPreloadRequest({
   image,
   hiDpi,
   retractedMediaViewer,
+  blurLevels,
 }: {
   image: ModelCarouselImage | undefined;
   hiDpi: boolean | undefined;
   retractedMediaViewer: { isModerator?: boolean } | null | undefined;
+  /** The viewer's `ImageGuard2` `blurLevels`; `undefined` when they are not known. */
+  blurLevels: number | undefined;
 }): ModelCarouselPreload {
   if (!image) return { outcome: 'no_image' };
-  if (isImageGuardNsfw(image.nsfwLevel)) return { outcome: 'nsfw' };
+  const blurred =
+    blurLevels === undefined
+      ? isImageGuardNsfw(image.nsfwLevel)
+      : isBlurredLevel(image.nsfwLevel, blurLevels);
+  if (blurred) return { outcome: 'nsfw' };
   const animated = modelCarouselImageRequest({
     image,
     hiDpi,

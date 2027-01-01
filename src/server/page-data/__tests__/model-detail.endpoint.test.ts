@@ -44,10 +44,20 @@ import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constant
 const SESSION = { user: { id: 5, username: 'lantern-viewer', isModerator: false } };
 const TRPC_STATE = { queries: [{ queryKey: [['model', 'getById'], { input: { id: 4201 } }] }] };
 
+// As in production: civitai.com is green (no mature content), civitai.red is blue and red.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.red');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+  // A test-only country (`cf-ipcountry: ZZ`) restricted since 2020: it browses SFW only.
+  vi.stubEnv('REGION_RESTRICTION_CONFIG', 'ZZ:2020-01-01');
+});
+
 const h = vi.hoisted(() => ({
   session: null as unknown,
   flags: {} as Record<string, boolean>,
   seeds: vi.fn(),
+  contentSettings: vi.fn(),
   resolver: vi.fn(),
   ssg: vi.fn(),
 }));
@@ -63,6 +73,7 @@ vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
 vi.mock('~/server/services/settings-bootstrap.service', async (importOriginal) => ({
   ...(await importOriginal<typeof SettingsBootstrapService>()),
   resolveSettingsBootstrapSeeds: h.seeds,
+  readBootstrapContentSettings: h.contentSettings,
 }));
 vi.mock('~/server/utils/server-side-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof ServerSideHelpers>()),
@@ -106,6 +117,8 @@ beforeEach(() => {
     siteAlerts: null,
     eventSeeds: null,
   }));
+  h.contentSettings.mockReset();
+  h.contentSettings.mockImplementation(async () => ({ features: {} }));
   h.resolver.mockReset();
   h.resolver.mockImplementation(async () => PAGE);
   h.ssg.mockReset();
@@ -117,7 +130,17 @@ function start({
   method = 'GET',
   cookie = '__Secure-civ-token=a.b.c; civ-shell-models=1',
   userAgent,
-}: { url?: string; method?: string; cookie?: string; userAgent?: string } = {}) {
+  host = 'civitai.com',
+  country,
+}: {
+  url?: string;
+  method?: string;
+  cookie?: string;
+  userAgent?: string;
+  host?: string;
+  /** `cf-ipcountry`, the header `getRegion` reads. */
+  country?: string;
+} = {}) {
   const [path, search] = url.split('?');
   const [, , , , id, ...slug] = path!.split('/');
   const query: Record<string, unknown> = { id, ...(slug.length ? { slug } : {}) };
@@ -130,8 +153,9 @@ function start({
       .filter(Boolean)
       .map((part) => [part.slice(0, part.indexOf('=')), part.slice(part.indexOf('=') + 1)])
   );
-  const headers: Record<string, string> = { host: 'civitai.com', cookie };
+  const headers: Record<string, string> = { host, cookie };
   if (userAgent) headers['user-agent'] = userAgent;
+  if (country) headers['cf-ipcountry'] = country;
   const req = { method, url, query, headers, cookies };
   const res = fakeResponse();
   const done = handler(req as unknown as NextApiRequest, res as unknown as NextApiResponse);
@@ -453,6 +477,117 @@ describe('page-data main image preload', () => {
     expect(headers[SHELL_MAIN_IMAGE_HEADER.toLowerCase()]).toBeUndefined();
   });
 
+  // The preload rule for NSFW first slides, from civitai#13152: sent only when the viewer's own
+  // settings leave the slide unblurred (green domain, restricted region and unread settings withhold).
+  describe('an NSFW first image, by the viewer’s blur settings', () => {
+    const R = 4;
+    const X = 8;
+    const browsed = sfwBrowsingLevelsFlag | R; // PG, PG13 and R
+    // The carousel keeps `slideLevel` (its filter is not under test): only the guard decides.
+    const withRatedFirst = (slideLevel: number) => {
+      h.flags = { shellModels: true, canViewNsfw: true };
+      const carouselLevel = browsed | slideLevel;
+      h.resolver.mockImplementation(async () => ({
+        ...PAGE,
+        mainImage: {
+          ...mainImage({
+            images: [carouselImage(4101, { nsfwLevel: slideLevel }), CAROUSEL_IMAGES[1]],
+          }),
+          browsingLevel: carouselLevel,
+          filters: { ...FILTERS, browsingLevel: carouselLevel },
+        },
+      }));
+    };
+    const VIEWER = { ...SESSION.user, showNsfw: true, blurNsfw: true, browsingLevel: browsed };
+    const settingsRead = (settings: Record<string, unknown> | undefined) =>
+      h.contentSettings.mockImplementation(async () => settings);
+    const mainImageHeader = async (host = 'civitai.red', country?: string) => {
+      const { headers } = await call({ host, country });
+      return headerOf(headers, SHELL_MAIN_IMAGE_HEADER);
+    };
+
+    it('R, blur off and R browsed (settings), on .red: the first slide is named', async () => {
+      h.session = { user: VIEWER };
+      settingsRead({ blurNsfw: false, showNsfw: true });
+      withRatedFirst(R);
+      expect(await mainImageHeader()).toBe(firstSlideSrc(LOCATION));
+    });
+
+    it('X, blur off but X not browsed: none', async () => {
+      h.session = { user: VIEWER };
+      settingsRead({ blurNsfw: false, showNsfw: true });
+      withRatedFirst(X);
+      expect(await mainImageHeader()).toBeUndefined();
+    });
+
+    it('X, blur off and X browsed: the first slide is named', async () => {
+      h.session = { user: { ...VIEWER, browsingLevel: browsed | X } };
+      settingsRead({ blurNsfw: false, showNsfw: true });
+      withRatedFirst(X);
+      expect(await mainImageHeader()).toBe(firstSlideSrc(LOCATION));
+    });
+
+    it('blur on (settings), though the session says off: none', async () => {
+      h.session = { user: { ...VIEWER, blurNsfw: false } };
+      settingsRead({ blurNsfw: true, showNsfw: true });
+      withRatedFirst(R);
+      expect(await mainImageHeader()).toBeUndefined();
+    });
+
+    it('NSFW off (settings), though the session says on: none', async () => {
+      h.session = { user: VIEWER };
+      settingsRead({ blurNsfw: false, showNsfw: false });
+      withRatedFirst(R);
+      expect(await mainImageHeader()).toBeUndefined();
+    });
+
+    it('settings unread (failed or past the deadline): none, though the session says blur off', async () => {
+      h.session = { user: { ...VIEWER, blurNsfw: false } };
+      settingsRead(undefined);
+      withRatedFirst(R);
+      expect(await mainImageHeader()).toBeUndefined();
+    });
+
+    it('on green (no mature content) a viewer with blur off still blurs: none', async () => {
+      h.session = { user: VIEWER };
+      settingsRead({ blurNsfw: false, showNsfw: true });
+      withRatedFirst(R);
+      expect(await mainImageHeader('civitai.com')).toBeUndefined();
+    });
+
+    it('in a restricted region (SFW only), blur off and R browsed: none', async () => {
+      h.session = { user: VIEWER };
+      settingsRead({ blurNsfw: false, showNsfw: true });
+      withRatedFirst(R);
+      expect(await mainImageHeader('civitai.red', 'ZZ')).toBeUndefined();
+    });
+
+    it('a moderator in that region is not restricted: the first slide is named', async () => {
+      h.session = { user: { ...VIEWER, isModerator: true } };
+      settingsRead({ blurNsfw: false, showNsfw: true });
+      withRatedFirst(R);
+      expect(await mainImageHeader('civitai.red', 'ZZ')).toBe(firstSlideSrc(LOCATION));
+    });
+
+    it('control: the same viewer outside the region is named', async () => {
+      h.session = { user: VIEWER };
+      settingsRead({ blurNsfw: false, showNsfw: true });
+      withRatedFirst(R);
+      expect(await mainImageHeader('civitai.red', 'US')).toBe(firstSlideSrc(LOCATION));
+    });
+
+    it('reads the settings once, and hands that read to the seeds the body is built from', async () => {
+      h.session = { user: VIEWER };
+      withRatedFirst(R);
+      await call({ host: 'civitai.red' });
+      expect(h.contentSettings).toHaveBeenCalledTimes(1);
+      expect(h.contentSettings).toHaveBeenCalledWith(SESSION.user.id);
+      expect(h.seeds.mock.calls[0]?.[3]?.contentSettings).toBe(
+        h.contentSettings.mock.results[0]?.value
+      );
+    });
+  });
+
   it('an R-rated first image on .com is not in the carousel: the next one is named', async () => {
     withMainImage({ images: [carouselImage(4101, { nsfwLevel: 4 }), CAROUSEL_IMAGES[1]] });
     const { headers } = await call();
@@ -586,7 +721,7 @@ describe('page-data main image outcome metric', () => {
   const outcomes = async () => ((await counter()?.get())?.values ?? []) as Row[];
   beforeEach(() => counter()?.reset());
 
-  it.each<[string, () => void, string]>([
+  it.each<[string, () => void, string, string?]>([
     ['the first slide named', () => withMainImage(), 'sent'],
     [
       'an R-rated first image on .red',
@@ -632,9 +767,30 @@ describe('page-data main image outcome metric', () => {
       'hidden_setting',
     ],
     ['an R-rated model on .com', () => withMainImage({ model: { nsfwLevel: 4 } }), 'gated'],
-  ])('%s counts once as %s', async (_, arrange, outcome) => {
+    [
+      'an R-rated first image on .red, for a viewer who does not blur R',
+      () => {
+        h.flags = { shellModels: true, canViewNsfw: true };
+        const level = sfwBrowsingLevelsFlag | 4;
+        h.session = {
+          user: { ...SESSION.user, showNsfw: true, blurNsfw: false, browsingLevel: level },
+        };
+        h.contentSettings.mockImplementation(async () => ({ blurNsfw: false, showNsfw: true }));
+        h.resolver.mockImplementation(async () => ({
+          ...PAGE,
+          mainImage: {
+            ...mainImage({ images: [carouselImage(4101, { nsfwLevel: 4 })] }),
+            browsingLevel: level,
+            filters: { ...FILTERS, browsingLevel: level },
+          },
+        }));
+      },
+      'sent',
+      'civitai.red',
+    ],
+  ])('%s counts once as %s', async (_, arrange, outcome, host) => {
     arrange();
-    await call();
+    await call({ host });
     expect(await outcomes()).toEqual([
       { value: 1, labels: { route: '/models/[id]/[[...slug]]', outcome } },
     ]);
