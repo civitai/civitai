@@ -3,11 +3,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import type { Prisma } from '@prisma/client';
+import type { NextApiRequest, NextApiResponse } from 'next';
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { childSafetyCaseTablesSql } from '~/server/services/__tests__/child-safety-case-tables';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * The image page's "In collections" list: which collections may ever show, and that everything
@@ -28,6 +30,9 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
 
 const { getPublicCollectionsByImage } = await import(
   '~/server/services/image-public-collections.service'
+);
+const { getCreatorImageCollections } = await import(
+  '~/server/services/creator-image-collections.service'
 );
 
 const IMAGE = 9001;
@@ -222,6 +227,154 @@ async function block(blocker: number, blocked: number) {
     `INSERT INTO "UserEngagement" ("userId", "targetUserId", type) VALUES (${blocker}, ${blocked}, 'Block')`
   );
 }
+
+describe('creator membership export', () => {
+  const creatorPage = (overrides: Partial<Parameters<typeof getCreatorImageCollections>[0]> = {}) =>
+    getCreatorImageCollections({ creatorId: OWNER, browsingLevel: PG, limit: 5, ...overrides });
+
+  it('pages distinct memberships past the sidebar cap, including multiple images in one collection', async () => {
+    for (let id = 1; id <= 8; id++) await addCollection(id);
+    const secondImage = await addImage();
+    const otherCreatorsImage = await addImage({ userId: VIEWER });
+    await db.pg.exec(`
+      INSERT INTO "CollectionItem" ("collectionId", "imageId") VALUES
+        (1, ${IMAGE}), (1, ${secondImage}), (1, ${otherCreatorsImage});
+    `);
+
+    const first = await creatorPage();
+    expect(first.items.map(({ collection }) => collection.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(first.next).toEqual({ imageId: IMAGE, collectionId: 5 });
+    const rest = await creatorPage({ cursor: first.next! });
+    expect(rest.items.map(({ imageId, collection }) => [imageId, collection.id])).toEqual([
+      [IMAGE, 6],
+      [IMAGE, 7],
+      [IMAGE, 8],
+      [secondImage, 1],
+    ]);
+    expect(rest.next).toBeNull();
+  });
+
+  it('finds a membership after 2,000 owned images without memberships', async () => {
+    await db.pg.exec(`
+      INSERT INTO "Image" (id, "userId", "postId", type)
+      SELECT id, ${OWNER}, 1, 'image' FROM generate_series(1, 2000) id;
+    `);
+    await addCollection(1);
+    let page = await creatorPage();
+    const nextImageIds = [...Array.from({ length: 19 }, (_, i) => 101 + i * 100), IMAGE];
+    for (const imageId of nextImageIds) {
+      expect(page).toEqual({ items: [], next: { imageId } });
+      page = await creatorPage({ cursor: page.next! });
+    }
+    expect(page.items).toEqual([
+      { imageId: IMAGE, collection: { id: 1, name: 'c1', username: 'owner' } },
+    ]);
+    expect(page.next).toBeNull();
+  });
+
+  it('enforces collection, member and owner visibility on a resumed scan', async () => {
+    await addCollection(1);
+    await addCollection(2);
+    await addCollection(3, { read: 'Unlisted' });
+    await addCollection(4, { nsfwLevel: X });
+    await addCollection(5);
+    await addCollection(6, { userId: VIEWER });
+    await addCollection(7, { userId: BLOCKED });
+    await addCollection(8);
+    await addCollection(9);
+    await block(BLOCKED, OWNER);
+    await db.pg.exec(`
+      UPDATE "CollectionItem" SET status = 'REVIEW' WHERE "collectionId" = 5;
+      UPDATE "User" SET settings = '{"hideFromReactionLists": true}' WHERE id = ${VIEWER};
+    `);
+    const first = await creatorPage({ limit: 1 });
+    expect(first.next).toEqual({ imageId: IMAGE, collectionId: 1 });
+
+    await db.pg.exec(`
+      UPDATE "Collection" SET read = 'Private' WHERE id = 2;
+      DELETE FROM "CollectionItem" WHERE "collectionId" = 8;
+    `);
+    const rest = await creatorPage({ cursor: first.next! });
+    expect(rest.items.map(({ collection }) => collection.id)).toEqual([9]);
+  });
+
+  it('requires the dedicated OAuth grant and takes the creator from the authenticated session', async () => {
+    const { default: handler } = await import('~/pages/api/v1/creator/image-collections');
+    const request = async ({
+      signedIn = true,
+      tokenScope,
+      subject,
+      query = {},
+    }: {
+      signedIn?: boolean;
+      tokenScope?: bigint;
+      subject?: { type: 'oauth'; id: string } | { type: 'apiKey'; id: number };
+      query?: Record<string, string>;
+    }) => {
+      const headers = new Map<string, unknown>();
+      const result = { status: 200, body: undefined as unknown, headers };
+      const res = {
+        status(code: number) {
+          result.status = code;
+          return res;
+        },
+        json(body: unknown) {
+          result.body = body;
+          return res;
+        },
+        setHeader: (name: string, value: unknown) => headers.set(name, value),
+        getHeader: (name: string) => headers.get(name),
+        on: () => res,
+        once: () => res,
+        end: () => res,
+      };
+      await handler(
+        {
+          method: 'GET',
+          query,
+          headers: {},
+          cookies: {},
+          url: '/api/v1/creator/image-collections',
+          context: {
+            session: signedIn ? { user: { id: OWNER, username: 'owner' } } : null,
+            tokenScope,
+            subject,
+          },
+        } as unknown as NextApiRequest,
+        res as unknown as NextApiResponse
+      );
+      return result;
+    };
+
+    expect((await request({ signedIn: false })).status).toBe(401);
+
+    const oauth = { type: 'oauth', id: 'test-client' } as const;
+    const grant = { tokenScope: TokenScope.CreatorCollectionsRead, subject: oauth };
+    expect((await request({})).status).toBe(403);
+    expect((await request({ tokenScope: TokenScope.CollectionsRead, subject: oauth })).status).toBe(
+      403
+    );
+    expect((await request({ ...grant, subject: { type: 'apiKey', id: 1 } })).status).toBe(403);
+    expect((await request({ ...grant, query: { userId: String(VIEWER) } })).status).toBe(400);
+    expect((await request({ ...grant, query: { cursor: 'xxx' } })).status).toBe(400);
+
+    await addCollection(1);
+    await addCollection(2);
+    const response = await request({ ...grant, query: { limit: '1' } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.body).toMatchObject({
+      items: [{ imageId: IMAGE, collection: { id: 1, name: 'c1', username: 'owner' } }],
+      nextCursor: expect.any(String),
+    });
+    const { nextCursor } = response.body as { nextCursor: string };
+    const next = await request({ ...grant, query: { limit: '1', cursor: nextCursor } });
+    expect(next.body).toEqual({
+      items: [{ imageId: IMAGE, collection: { id: 2, name: 'c2', username: 'owner' } }],
+      nextCursor: null,
+    });
+  });
+});
 
 describe('which collections may ever be listed', () => {
   it('lists a public collection holding the image, with its owner and size (control)', async () => {
