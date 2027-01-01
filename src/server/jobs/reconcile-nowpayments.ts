@@ -1,5 +1,12 @@
 import { createJob } from './job';
-import { reconcileDeposits, retryFailedDeposits } from '~/server/services/nowpayments.service';
+import {
+  reconcileDeposits,
+  retryFailedDeposits,
+} from '~/server/services/nowpayments.service';
+import {
+  RECONCILE_LOOKBACK_HOURS,
+  saveRefusedDeposits,
+} from '~/server/services/nowpayments-late-deposits';
 import { logToAxiom } from '~/server/logging/client';
 import dayjs from '~/shared/utils/dayjs';
 
@@ -13,7 +20,7 @@ export const reconcileNowpaymentsJob = createJob(
     // passes its creation time. Re-sweep a wide fixed lookback every run instead;
     // processDeposit is idempotent, so re-processing settled deposits is a no-op.
     const now = dayjs.utc();
-    const dateFrom = now.subtract(72, 'hour').toISOString();
+    const dateFrom = now.subtract(RECONCILE_LOOKBACK_HOURS, 'hour').toISOString();
     const dateTo = now.subtract(1, 'minute').toISOString(); // Exclude present to avoid webhook race
 
     let results;
@@ -45,6 +52,17 @@ export const reconcileNowpaymentsJob = createJob(
         failed: results.failed,
         skipped: results.skipped,
       });
+      const refused = results.details
+        .filter((d) => d.refused)
+        .map((d) => ({ paymentId: Number(d.paymentId), status: d.status }));
+      await saveRefusedDeposits(refused).catch((e) =>
+        logToAxiom({
+          name: 'reconcile-nowpayments-job',
+          type: 'error',
+          message: 'Refused deposits not saved',
+          error: e instanceof Error ? e.message : String(e),
+        })
+      );
     }
 
     // Phase 2: Retry sweep for buzz_failed deposits (no window, runs every time)

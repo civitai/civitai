@@ -152,6 +152,8 @@ const { creditDeposit, previewDepositCredit, matchManualCredit } = await import(
   '~/server/services/nowpayments-credit.service'
 );
 
+const { LATE_DEPOSITS_KEY } = await import('~/server/services/nowpayments-late-deposits');
+
 const PAYMENT_ID = 5012345678;
 const USER_ID = 42;
 const MOD_ID = 7;
@@ -276,6 +278,20 @@ describe('creditDeposit', () => {
       entityId: USER_ID,
       activity: `creditCryptoDeposit:${PAYMENT_ID}:20000`,
     });
+  });
+
+  // Agreed for civitai/civitai#13154: exclusion stops the automatic paths, and a moderator is how an
+  // excluded payment gets paid.
+  it('credits a payment on the late-deposit exclusion list', async () => {
+    livePayment({ created_at: new Date('2026-06-01T08:00:00Z') });
+    dbMock.dbWrite.keyValue.findUnique.mockImplementation(async ({ where }: any) =>
+      where.key === LATE_DEPOSITS_KEY
+        ? { value: { since: '2026-01-01T00:00:00.000Z', excluded: [PAYMENT_ID] } }
+        : null
+    );
+
+    expect(await credit()).toMatchObject({ credited: true });
+    expect(deposits()).toHaveLength(1);
   });
 
   it('credits partially_paid on what NowPayments settled', async () => {
@@ -669,12 +685,18 @@ describe('automatic deposit credit (webhook, reconcile, sweep, reprocess)', () =
     });
   });
 
-  const ipn = async () => {
+  const ipn = async (options?: { holdWhenUnsure: boolean }) => {
     const { processDeposit, eventFromPayment } = await import(
       '~/server/services/nowpayments.service'
     );
     const { payment } = await lookupPayment(PAYMENT_ID);
-    return processDeposit(PAYMENT_ID, payment.payment_status, eventFromPayment(payment));
+    return processDeposit(
+      PAYMENT_ID,
+      payment.payment_status,
+      eventFromPayment(payment),
+      undefined,
+      options
+    );
   };
   const flagged = () =>
     vi
@@ -723,6 +745,38 @@ describe('automatic deposit credit (webhook, reconcile, sweep, reprocess)', () =
 
     expect(deposits()).toEqual([]);
     expect(row?.status).toBe('held');
+  });
+
+  describe('held when the scan is unsure, as late deposits are', () => {
+    const late = () => ipn({ holdWhenUnsure: true });
+    const flood = (pages: number) =>
+      (scan.flood = { accountType: 'yellow', type: 'Reward', pages });
+
+    it('credits on an account with thousands of rewards, reading them all', async () => {
+      flood(30);
+      await late();
+      expect(deposits()).toHaveLength(1);
+    });
+
+    it('holds, rather than keep a member waiting, when the scan runs out of time', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-24T12:00:00Z') });
+      try {
+        flood(30);
+        scan.pageMs = 3_000;
+        await late();
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(deposits()).toEqual([]);
+      expect(row?.status).toBe('held');
+    });
+
+    it('holds when there is more than even the deep scan reads', async () => {
+      flood(101);
+      await late();
+      expect(deposits()).toEqual([]);
+      expect(row?.status).toBe('held');
+    });
   });
 
   it('keeps a held deposit uncredited when NowPayments redelivers it', async () => {

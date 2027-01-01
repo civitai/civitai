@@ -867,7 +867,7 @@ async function describeHoldingGrants(userId: number, deposit: CryptoDepositRow) 
       error: e instanceof Error ? e.message : String(e),
     });
   }
-  return 'not found now; the "Deposit held" log entry for this payment names it';
+  return 'none found now; the "Deposit held" or "Late deposit held" log entry for this payment says why';
 }
 
 export async function investigateCryptoPayments(userId: number): Promise<string> {
@@ -961,9 +961,9 @@ export async function investigateCryptoPayments(userId: number): Promise<string>
       lines.push(`    Buzz credited: ${buzzTotal}${multiplierStr}`);
       if (d.status === 'held') {
         lines.push(
-          '    Already paid by a staff hand grant citing this payment; do not credit by hand'
+          '    Held, not credited automatically: a staff grant may already cover it, or the check of its grants or amount was inconclusive; check before crediting, and do not credit by hand'
         );
-        lines.push(`    Matching grant: ${await describeHoldingGrants(userId, d)}`);
+        lines.push(`    Possible grant: ${await describeHoldingGrants(userId, d)}`);
       }
       if (d.status === 'hand_paid')
         lines.push(

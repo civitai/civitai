@@ -80,3 +80,35 @@ describe('NOWPayments sign-in', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('NOWPayments payment list', () => {
+  const row = {
+    payment_id: 1,
+    payment_status: 'finished',
+    pay_address: '0xa',
+    price_amount: 1,
+    price_currency: 'usd',
+    pay_amount: 1,
+    pay_currency: 'eth',
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  };
+  const list = async (...args: [{ onUnreadable: (row: unknown) => void }?]) => {
+    fetchMock
+      .mockResolvedValueOnce(json(200, { token: 'tok', expires_in: 300 }))
+      .mockResolvedValueOnce(
+        json(200, { data: [row, { ...row, payment_id: 2, pay_address: null }] })
+      );
+    return (await load()).getListPayments({}, ...args);
+  };
+
+  it('hands over a row it cannot read and returns the rest, only when asked to', async () => {
+    const unreadable = vi.fn();
+    const result = await list({ onUnreadable: unreadable });
+    expect(result?.data.map((p) => p.payment_id)).toEqual([1]);
+    expect(unreadable).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ payment_id: 2 }));
+
+    vi.resetModules();
+    await expect(list()).rejects.toThrow('pay_address');
+  });
+});

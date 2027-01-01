@@ -38,7 +38,12 @@ export abstract class HttpCaller {
 
   public async getRaw(
     endpoint: string,
-    opts?: { queryParams?: MixedObject; headers?: MixedObject }
+    opts?: {
+      queryParams?: MixedObject;
+      headers?: MixedObject;
+      /** Overrides the caller's timeout for this request, in ms. */
+      timeout?: number;
+    }
   ) {
     const url = QS.stringifyUrl({ url: `${this.baseUrl}${endpoint}`, query: opts?.queryParams });
     return await fetch(url, {
@@ -46,7 +51,7 @@ export abstract class HttpCaller {
         ...(await this.requestHeaders()),
         ...opts?.headers,
       },
-      signal: fetchTimeoutSignal(this.timeout),
+      signal: fetchTimeoutSignal(opts?.timeout ?? this.timeout),
     });
   }
 

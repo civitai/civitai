@@ -62,6 +62,8 @@ export async function decideDepositCredit(input: {
   paymentCreatedAt: Date | null | undefined;
   row: { status: string; createdAt: Date } | null;
   lateStatus: string | undefined;
+  /** Hold when the hand-grant scan is incomplete, or a staff grant may be for this deposit. */
+  holdWhenUnsure?: boolean;
   /** A moderator crediting by hand has already been through assessDepositCredit. */
   byModerator: boolean;
   /**
@@ -109,6 +111,7 @@ export async function decideDepositCredit(input: {
       payinHash,
       expectedBuzz: input.expectedBuzz,
       paymentCreatedAt: input.paymentCreatedAt ?? row?.createdAt,
+      deep: input.holdWhenUnsure,
     }
   );
   if (handPaid.length) return { decision: 'already_granted', via: 'hand_paid', matches: handPaid };
@@ -124,7 +127,12 @@ export async function decideDepositCredit(input: {
     : overflowed.length
     ? 'hand_grant_scan_incomplete'
     : undefined;
-  if (lateStatus && uncertain)
+  // Anyone can tip a description citing a payment, so for a deposit that has not closed unpaid a
+  // possible match holds only when it is from staff.
+  const holds =
+    lateStatus ||
+    (input.holdWhenUnsure && (overflowed.length > 0 || possible.some((m) => m.fromStaff)));
+  if (holds && uncertain)
     return { decision: 'held', reason: uncertain, matches: possible, unscanned: overflowed };
 
   return { decision: 'grant', possible, unscanned: overflowed };
