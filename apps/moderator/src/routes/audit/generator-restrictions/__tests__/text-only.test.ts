@@ -105,7 +105,7 @@ beforeAll(async () => {
         enforce: 'pre',
         resolveId: (id) => (id in APP_MODULES ? `\0${id}` : undefined),
         load: (id) => APP_MODULES[id.slice(1)],
-        // The package's index would compile all of its ~6,000 icons.
+        // The package's index would compile every icon it has.
         transform: (code) =>
           code.replace(/import \{([^}]+)\} from '@tabler\/icons-svelte';/g, (_, names: string) =>
             names
