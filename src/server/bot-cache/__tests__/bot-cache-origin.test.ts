@@ -57,11 +57,17 @@ vi.mock('zlib', async (importOriginal) => {
   return { ...actual, brotliCompress, default: { ...real, brotliCompress } };
 });
 
-import { resetBotCacheFlagGateForTests } from '~/server/bot-cache/bot-cache';
+import {
+  botCacheResponseRefusal,
+  resetBotCacheFlagGateForTests,
+  resolveBotCacheRender,
+} from '~/server/bot-cache/bot-cache';
 import type { BotCacheEntry } from '~/server/bot-cache/bot-cache-origin';
 import {
   BOT_CACHE_ORIGIN_METRIC,
+  BOT_CACHE_REFUSED_METRIC,
   botCacheKey,
+  recordBotCacheRefusal,
   SELF_DECLARED_STORE_WINDOW_S,
   SELF_DECLARED_STORES_PER_WINDOW,
   captureBotCacheRender,
@@ -118,8 +124,8 @@ function selfDeclared(url = 'https://civitai.com/images/1', headers: Record<stri
 }
 
 /** The counter's value for one label set (0 when the series does not exist). */
-async function originCount(labels: Record<string, string>) {
-  const metric = instrumentationRegistry.getSingleMetric(BOT_CACHE_ORIGIN_METRIC);
+async function originCount(labels: Record<string, string>, name = BOT_CACHE_ORIGIN_METRIC) {
+  const metric = instrumentationRegistry.getSingleMetric(name);
   if (!metric) return 0;
   const { values } = await metric.get();
   const match = values.find(
@@ -576,6 +582,133 @@ describe('the origin-cache counter carries the crawler source', () => {
         before + 1
       )
     );
+  });
+});
+
+describe('refused crawler renders are counted by reason, source and route', () => {
+  const MODEL_ROUTE = '/models/[id]/[[...slug]]';
+  const refusedCount = (labels: Record<string, string>) =>
+    originCount(labels, BOT_CACHE_REFUSED_METRIC);
+  async function refusedTotal() {
+    const metric = instrumentationRegistry.getSingleMetric(BOT_CACHE_REFUSED_METRIC);
+    return metric ? (await metric.get()).values.reduce((sum, v) => sum + v.value, 0) : 0;
+  }
+  /** The render's request (`IncomingMessage` shape), fresh each call: it carries the marks. */
+  const renderReq = (url: string, headers: Record<string, string>) => ({
+    method: 'GET',
+    url,
+    headers: { host: 'civitai.com', 'cf-ipcountry': 'US', ...headers },
+  });
+  const verifiedReq = (url: string, headers: Record<string, string> = {}) =>
+    renderReq(url, {
+      'user-agent': 'Mozilla/5.0 (compatible; Googlebot/2.1)',
+      'x-civ-cf-verified-bot': SECRET,
+      ...headers,
+    });
+  const selfDeclaredReq = (url: string, headers: Record<string, string> = {}) =>
+    renderReq(url, { 'user-agent': GPTBOT_UA, ...headers });
+  /** What `_app` does: decide, which notes the verdict on the request. */
+  const decide = (req: ReturnType<typeof renderReq>, pathname: string) =>
+    resolveBotCacheRender(req as never, pathname, { degraded: false }).refusal;
+  /** What `_app` then `_document` do for one render. */
+  const renderOnce = (
+    req: ReturnType<typeof renderReq>,
+    pathname: string,
+    responseRefusal: 'not-eligible' | 'prefetch-failed' | 'status' | null = null
+  ) => {
+    const refusal = decide(req, pathname);
+    recordBotCacheRefusal(req as never, responseRefusal);
+    return refusal;
+  };
+
+  it('a self-declared crawler with a cookie: reason cookie, source self_declared', async () => {
+    const labels = { reason: 'cookie', source: 'self_declared', route: 'images' };
+    const before = await refusedCount(labels);
+    expect(renderOnce(selfDeclaredReq('/images/1', { cookie: 'a=1' }), IMAGE_ROUTE)).toBe('cookie');
+    expect(await refusedCount(labels)).toBe(before + 1);
+  });
+
+  it('a self-declared crawler with a param the page does not read: query-param', async () => {
+    const labels = { reason: 'query-param', source: 'self_declared', route: 'models' };
+    const before = await refusedCount(labels);
+    expect(renderOnce(selfDeclaredReq('/models/4201?utm_source=x'), MODEL_ROUTE)).toBe(
+      'query-param'
+    );
+    expect(await refusedCount(labels)).toBe(before + 1);
+  });
+
+  it('a verified crawler refused: source verified (it carries a query as it comes)', async () => {
+    const labels = { reason: 'authorization', source: 'verified', route: 'models' };
+    const before = await refusedCount(labels);
+    // The same junk param a self-declared crawler is refused for does not refuse it.
+    expect(renderOnce(verifiedReq('/models/4201?utm_source=x'), MODEL_ROUTE)).toBeNull();
+    expect(
+      renderOnce(
+        verifiedReq('/models/4201?utm_source=x', { authorization: 'Bearer x' }),
+        MODEL_ROUTE
+      )
+    ).toBe('authorization');
+    expect(await refusedCount(labels)).toBe(before + 1);
+  });
+
+  it('a non-cache route is labelled other', async () => {
+    const labels = { reason: 'route', source: 'self_declared', route: 'other' };
+    const before = await refusedCount(labels);
+    expect(renderOnce(selfDeclaredReq('/search/models'), '/search/models')).toBe('route');
+    expect(await refusedCount(labels)).toBe(before + 1);
+  });
+
+  it('an ordinary browser refused is not counted at all', async () => {
+    const before = await refusedTotal();
+    const browserCookie = renderReq('/images/1', { 'user-agent': BROWSER_UA, cookie: 'a=1' });
+    expect(renderOnce(browserCookie, IMAGE_ROUTE, 'status')).toBe('cookie');
+    const bare = renderReq('/images/1', { 'user-agent': BROWSER_UA });
+    expect(renderOnce(bare, IMAGE_ROUTE, 'not-eligible')).toBe('no-bot-header');
+    expect(await refusedTotal()).toBe(before);
+  });
+
+  it('once per document request: the request verdict wins and is counted once', async () => {
+    const labels = { reason: 'cookie', source: 'self_declared', route: 'images' };
+    const other = { reason: 'route', source: 'self_declared', route: 'other' };
+    const before = [await refusedCount(labels), await refusedCount(other)];
+    const req = selfDeclaredReq('/images/1', { cookie: 'a=1' });
+    decide(req, IMAGE_ROUTE);
+    decide(req, '/_error');
+    recordBotCacheRefusal(req as never, 'not-eligible');
+    recordBotCacheRefusal(req as never, 'not-eligible');
+    expect([await refusedCount(labels), await refusedCount(other)]).toEqual([
+      before[0] + 1,
+      before[1],
+    ]);
+  });
+
+  it('an allowed request whose response is refused: counted once, under its own route', async () => {
+    const notEligible = { reason: 'not-eligible', source: 'verified', route: 'images' };
+    const routeOther = { reason: 'route', source: 'verified', route: 'other' };
+    const before = [await refusedCount(notEligible), await refusedCount(routeOther)];
+    // `notFound`: `_app` allows `/images/[imageId]`, then the same request re-renders as `/404`.
+    const req = verifiedReq('/images/404');
+    expect(decide(req, IMAGE_ROUTE)).toBeNull();
+    expect(decide(req, '/404')).toBe('route');
+    const refusal = botCacheResponseRefusal(req as never, { statusCode: 404 } as never, '/404');
+    expect(refusal).toBe('not-eligible');
+    recordBotCacheRefusal(req as never, refusal);
+    recordBotCacheRefusal(req as never, refusal);
+    expect([await refusedCount(notEligible), await refusedCount(routeOther)]).toEqual([
+      before[0] + 1,
+      before[1],
+    ]);
+  });
+
+  it('an allowed response, or a request _app never decided, is not counted', async () => {
+    const before = await refusedTotal();
+    expect(renderOnce(selfDeclaredReq('/images/1'), IMAGE_ROUTE, null)).toBeNull();
+    recordBotCacheRefusal(selfDeclaredReq('/images/1', { cookie: 'a=1' }) as never, 'status');
+    expect(await refusedTotal()).toBe(before);
+  });
+
+  it('never throws into the request', () => {
+    expect(() => recordBotCacheRefusal(null as never, 'status')).not.toThrow();
   });
 });
 

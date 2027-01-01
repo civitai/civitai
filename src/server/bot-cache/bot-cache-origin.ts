@@ -8,8 +8,12 @@ import {
   instrumentationRegistry,
   registerInstrumentationMetric,
 } from '@civitai/telemetry/client';
-import type { BotCacheSource } from '~/server/bot-cache/bot-cache';
-import { botCacheSource } from '~/server/bot-cache/bot-cache';
+import type {
+  BotCacheResponseRefusal,
+  BotCacheSource,
+  BotCacheVerdictMark,
+} from '~/server/bot-cache/bot-cache';
+import { botCacheRefusalLabels, botCacheSource } from '~/server/bot-cache/bot-cache';
 import type { BotCacheRoutePattern } from '~/server/bot-cache/bot-cache-routes';
 import { botCacheUrl } from '~/server/bot-cache/bot-cache-routes';
 import { env } from '~/env/server';
@@ -20,6 +24,7 @@ import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { createLogThrottle } from '~/server/utils/log-throttle';
 import {
   BOT_CACHE_LOOKUP_FAILED,
+  BOT_CACHE_REFUSAL_REQ_KEY,
   BOT_CACHE_STATUS_HEADER,
 } from '~/shared/constants/bot-cache.constants';
 import { isMobileUserAgent, isPhoneUserAgent } from '~/shared/utils/mobile-user-agent';
@@ -145,6 +150,50 @@ export function recordBotCacheOrigin(
 ) {
   try {
     originCacheCounter().inc({ event, phase, source });
+  } catch {
+    // Telemetry never fails the request.
+  }
+}
+
+export const BOT_CACHE_REFUSED_METRIC = PROM_PREFIX + 'bot_html_origin_cache_refused_total';
+
+function refusedCounter(): Counter<'reason' | 'source' | 'route'> {
+  return registerInstrumentationMetric(
+    BOT_CACHE_REFUSED_METRIC,
+    () =>
+      new client.Counter({
+        name: BOT_CACHE_REFUSED_METRIC,
+        help:
+          'Bot HTML origin cache: crawler page renders (verified, self_declared) refused a ' +
+          'cacheable render, by the first refusal reason and bot-cache route (or other); at most ' +
+          'once per document request. Request-side reasons explain missing lookups; degraded, ' +
+          'prefetch-failed, status and not-eligible can be counted on requests that did a ' +
+          'lookup. Static-shell renders, getServerSideProps redirects and loop-guard re-entries ' +
+          'are not counted',
+        labelNames: ['reason', 'source', 'route'] as const,
+        registers: [instrumentationRegistry],
+      })
+  );
+}
+
+/**
+ * Counts a crawler page request refused a cacheable render, from `_document`: the verdict `_app`
+ * noted on the request (`resolveBotCacheRender`) when it refused, else `responseRefusal`
+ * (`botCacheResponseRefusal`) for a request it allowed, under the pattern `_app` decided. At most
+ * once per request; nothing without `_app`'s verdict. Never throws.
+ */
+export function recordBotCacheRefusal(
+  req: IncomingMessage,
+  responseRefusal: BotCacheResponseRefusal | null
+) {
+  try {
+    const marks = req as { [BOT_CACHE_REFUSAL_REQ_KEY]?: BotCacheVerdictMark };
+    const mark = marks[BOT_CACHE_REFUSAL_REQ_KEY];
+    if (!mark || mark.counted) return;
+    const labels = botCacheRefusalLabels(req, mark.pattern, mark.refusal ?? responseRefusal);
+    if (!labels) return;
+    mark.counted = true;
+    refusedCounter().inc(labels);
   } catch {
     // Telemetry never fails the request.
   }

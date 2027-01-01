@@ -11,6 +11,7 @@ import { isHostForColor } from '~/server/utils/server-domain';
 import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
 import {
   BOT_CACHE_PREFETCH_FAILED_REQ_KEY,
+  BOT_CACHE_REFUSAL_REQ_KEY,
   BOT_CACHE_REQ_KEY,
 } from '~/shared/constants/bot-cache.constants';
 import type { BotCacheRouteName, BotCacheRoutePattern } from '~/server/bot-cache/bot-cache-routes';
@@ -145,6 +146,11 @@ function crawlerSource(
   return verdict;
 }
 
+/** Whether a `crawlerSource` answer is a crawler, rather than the edge header's refusal. */
+function isCrawler(source: ReturnType<typeof crawlerSource>): source is BotCacheSource {
+  return source === 'verified' || source === 'self_declared';
+}
+
 /**
  * The first reason `req` must not get a cacheable render, or `null` when it may. `pathname`
  * is the page pattern Next rendered (`ctx.pathname`). `degraded`: the settings bootstrap failed, so
@@ -168,7 +174,7 @@ export function botCacheRefusal(
   if (isRegionBlocked(region) || isRegionRestricted(region)) return 'region';
 
   const source = crawlerSource(req);
-  if (source !== 'verified' && source !== 'self_declared') return source;
+  if (!isCrawler(source)) return source;
   // A self-declared crawler is a spoofable UA, so its query is held to what the page reads, in
   // bounded values. A verified crawler's query is keyed as it comes.
   if (source === 'self_declared') {
@@ -189,15 +195,67 @@ export function botCacheSource(req: BotCacheRequest): BotCacheSource {
   return crawlerSource(req) === 'verified' ? 'verified' : 'self_declared';
 }
 
-/** The bot-cache route `req` is rendered as, or `null` for an ordinary render. */
-export function resolveBotCacheRoute(
+/**
+ * The first verdict `_app` reached on a page request, kept on the request for `_document` to count
+ * (`recordBotCacheRefusal` in `~/server/bot-cache/bot-cache-origin`). First write wins: a `/404`
+ * or `/_error` re-render of the same request keeps the original page's pattern and verdict.
+ */
+export type BotCacheVerdictMark = {
+  pattern: string;
+  refusal: BotCacheRefusal | null;
+  counted?: true;
+};
+
+/**
+ * `botCacheRefusal`'s verdict and the bot-cache route `req` is rendered as (`null` for an
+ * ordinary render). The route decides the render; the verdict is also noted on the request
+ * (`BOT_CACHE_REFUSAL_REQ_KEY`, first write wins), only to be counted.
+ */
+export function resolveBotCacheRender(
   req: BotCacheRequest,
   pathname: string,
   render: { degraded: boolean }
-): BotCacheRouteName | null {
-  return botCacheRefusal(req, pathname, render) === null
-    ? BOT_CACHE_ROUTES[pathname as BotCacheRoutePattern]
-    : null;
+): { route: BotCacheRouteName | null; refusal: BotCacheRefusal | null } {
+  const refusal = botCacheRefusal(req, pathname, render);
+  const route = refusal === null ? BOT_CACHE_ROUTES[pathname as BotCacheRoutePattern] : null;
+  const marks = req as { [BOT_CACHE_REFUSAL_REQ_KEY]?: BotCacheVerdictMark };
+  marks[BOT_CACHE_REFUSAL_REQ_KEY] ??= { pattern: pathname, refusal };
+  return { route, refusal };
+}
+
+/**
+ * The crawler `req` is (edge-verified, or self-declared by its User-Agent), or `null` for any other
+ * request. Unlike `botCacheSource`, meaningful on a refused request too.
+ */
+function botCacheCrawlerSource(req: BotCacheRequest): BotCacheSource | null {
+  const source = crawlerSource(req);
+  return isCrawler(source) ? source : null;
+}
+
+/** The labels of a counted refusal: `route` is the page's bot-cache route name, or `other`. */
+export type BotCacheRefusalLabels = {
+  reason: BotCacheRefusal | BotCacheResponseRefusal;
+  source: BotCacheSource;
+  route: BotCacheRouteName | 'other';
+};
+
+/**
+ * The labels a refusal of `req` is counted under, or `null` when it is not counted: no refusal,
+ * or a request that is no crawler (neither edge-verified nor self-declared), so an ordinary
+ * browser's render is never counted. The crawler test is computed here on its own, since most
+ * refusals are returned before `botCacheRefusal` reaches it. Reads the request only; never
+ * changes a decision.
+ */
+export function botCacheRefusalLabels(
+  req: BotCacheRequest,
+  pathname: string,
+  reason: BotCacheRefusal | BotCacheResponseRefusal | null
+): BotCacheRefusalLabels | null {
+  if (reason === null) return null;
+  const source = botCacheCrawlerSource(req);
+  if (!source) return null;
+  const route = BOT_CACHE_ROUTES[pathname as BotCacheRoutePattern] ?? 'other';
+  return { reason, source, route };
 }
 
 /**

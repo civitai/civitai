@@ -26,6 +26,7 @@ import { NextRequest } from 'next/server';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
+import { instrumentationRegistry } from '@civitai/telemetry/client';
 
 const h = vi.hoisted(() => {
   // `serverDomainMap` is built from these at module load. Prod shape: .red is blue AND red.
@@ -36,6 +37,7 @@ const h = vi.hoisted(() => {
     flagOn: true,
     failPrefetch: false,
     throwInPage: false,
+    notFound: false,
     bootstrap: vi.fn(),
   };
 });
@@ -119,6 +121,7 @@ vi.mock('~/server/page-data/image-detail', async (importOriginal) => ({
       ctx: { params?: { imageId?: string } };
     }) => {
       const id = Number(ctx.params?.imageId);
+      if (h.notFound) return { notFound: true };
       await ssg?.queryClient.prefetchQuery({
         queryKey: ['bot-cache-image', id],
         queryFn: async () => ({ id, title: `image ${id}` }),
@@ -139,6 +142,7 @@ vi.mock('~/server/page-data/image-detail', async (importOriginal) => ({
 }));
 
 import * as ImagePage from '~/pages/images/[imageId]';
+import NotFoundPage from '~/pages/404';
 import { resetBotCacheFlagGateForTests } from '~/server/bot-cache/bot-cache';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { botCacheMiddleware } from '~/server/middleware/bot-cache.middleware';
@@ -169,6 +173,12 @@ const IMAGE_PAGE: RoutePage = {
   params: (path) => ({ imageId: path.split('/').pop()! }),
 };
 const render = (variant: Variant = {}) => renderRoute(IMAGE_PAGE, '/images/1', variant);
+const NOT_FOUND_PAGE: RoutePage = {
+  route: '/404',
+  Component: NotFoundPage as never,
+  getServerSideProps: undefined,
+  params: () => ({}),
+};
 
 function setFlag(on: boolean) {
   h.flagOn = on;
@@ -193,6 +203,7 @@ beforeEach(() => {
   setFlag(true);
   h.failPrefetch = false;
   h.throwInPage = false;
+  h.notFound = false;
   h.bootstrap.mockReset();
   h.bootstrap.mockImplementation(async () => ({ session: null, liveNow: false }));
 });
@@ -375,6 +386,106 @@ describe('a render that must not be stored', () => {
     for (const name of ['cloudflare-cdn-cache-control', 'cache-tag'])
       expect(headers, name).not.toHaveProperty(name);
     expect(marks[BOT_CACHE_REQ_KEY]).toBeUndefined();
+  });
+});
+
+describe('refusals are counted through the real _app and _document, once per request', () => {
+  const METRIC = 'civitai_app_bot_html_origin_cache_refused_total';
+  /** Every series of the refused counter, as `reason|source|route` → value. */
+  async function series() {
+    const metric = instrumentationRegistry.getSingleMetric(METRIC);
+    const out: Record<string, number> = {};
+    if (!metric) return out;
+    for (const v of (await metric.get()).values)
+      out[`${v.labels.reason}|${v.labels.source}|${v.labels.route}`] = v.value;
+    return out;
+  }
+  /** What one render (or pair of renders) added, series by series; unchanged series left out. */
+  async function delta(run: () => Promise<unknown>) {
+    const before = await series();
+    await run();
+    const after = await series();
+    const out: Record<string, number> = {};
+    for (const [key, value] of Object.entries(after))
+      if (value !== (before[key] ?? 0)) out[key] = value - (before[key] ?? 0);
+    return out;
+  }
+
+  it('a self-declared crawler with a cookie: cookie, self_declared, images', async () => {
+    const withCookie: Variant = {
+      ...SELF_DECLARED_CRAWLER,
+      headers: { ...SELF_DECLARED_CRAWLER.headers, cookie: 'a=1' },
+    };
+    expect(await delta(() => render(withCookie))).toEqual({ 'cookie|self_declared|images': 1 });
+  });
+
+  it('a degraded settings bootstrap: degraded, verified', async () => {
+    h.bootstrap.mockImplementation(async () => {
+      throw new Error('bootstrap down');
+    });
+    expect(await delta(() => render(CRAWLER_A))).toEqual({ 'degraded|verified|images': 1 });
+  });
+
+  it('a failed prefetch (allowed by _app, refused by _document): prefetch-failed', async () => {
+    h.failPrefetch = true;
+    expect(await delta(() => render(SELF_DECLARED_CRAWLER))).toEqual({
+      'prefetch-failed|self_declared|images': 1,
+    });
+  });
+
+  it('a page that throws, then `/_error` on the same request: not-eligible once, under images', async () => {
+    const req = makeReq('/images/1', CRAWLER_A);
+    const res = makeRes();
+    const added = await delta(async () => {
+      h.throwInPage = true;
+      let thrown: unknown;
+      try {
+        await renderPage(IMAGE_PAGE, req, res);
+      } catch (e) {
+        thrown = e;
+      } finally {
+        h.throwInPage = false;
+      }
+      expect(String(thrown)).toContain('page render failed');
+      res.statusCode = 500;
+      await renderPage(IMAGE_PAGE, req, res, thrown as Error);
+    });
+    expect(added).toEqual({ 'not-eligible|verified|images': 1 });
+  });
+
+  it('allowed by _app, the page returns notFound, then `/404`: not-eligible once, under images', async () => {
+    const req = makeReq('/images/1', SELF_DECLARED_CRAWLER);
+    const res = makeRes();
+    const marks = req as unknown as Record<string, unknown>;
+    const added = await delta(async () => {
+      h.notFound = true;
+      await renderPage(IMAGE_PAGE, req, res);
+      h.notFound = false;
+      expect(marks[BOT_CACHE_REQ_KEY], 'precondition: _app allowed the page').toBe('images');
+      // What Next's base server does next with the same request and response: a 404 of `/404`.
+      res.statusCode = 404;
+      await renderPage(NOT_FOUND_PAGE, req, res);
+    });
+    expect(added).toEqual({ 'not-eligible|self_declared|images': 1 });
+  });
+
+  it('INVARIANT GUARD: a cacheable render is not counted', async () => {
+    expect(
+      await delta(async () => expectCacheable((await render(SELF_DECLARED_CRAWLER)).headers))
+    ).toEqual({});
+  });
+
+  it('INVARIANT GUARD: an ordinary browser is not counted, with or without a cookie', async () => {
+    const withCookie: Variant = {
+      ...BROWSER_NO_COOKIE,
+      headers: { ...BROWSER_NO_COOKIE.headers, cookie: 'a=1' },
+    };
+    expect(
+      await delta(async () => {
+        await render(BROWSER_NO_COOKIE);
+        await render(withCookie);
+      })
+    ).toEqual({});
   });
 });
 

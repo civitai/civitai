@@ -822,8 +822,9 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
   // vary it per request.
   let botCache: { route: BotCacheRouteName; seed: number } | undefined;
   if (typeof window === 'undefined') {
-    const { resolveBotCacheRoute, botCacheSeed } = await import('~/server/bot-cache/bot-cache');
-    const route = resolveBotCacheRoute(request, appContext.ctx.pathname, {
+    const { resolveBotCacheRender, botCacheSeed } = await import('~/server/bot-cache/bot-cache');
+    // Also notes the verdict on the request, for `_document` to count (`recordBotCacheRefusal`).
+    const { route } = resolveBotCacheRender(request, appContext.ctx.pathname, {
       degraded: settingsDegraded,
     });
     if (route) botCache = { route, seed: botCacheSeed(request.url) };
