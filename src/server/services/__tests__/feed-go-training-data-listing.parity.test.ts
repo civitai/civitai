@@ -139,13 +139,13 @@ const CASES: Case[] = [
     restricted: false,
   },
   {
-    name: 'a pickle scan that found a danger',
+    name: 'pickle verdict Danger',
     setup: (k) => `UPDATE "ModelFile" SET "pickleScanResult" = 'Danger' WHERE id = ${k.file}`,
     restricted: false,
     failedScan: true,
   },
   {
-    name: 'a pickle scan that could not finish',
+    name: 'pickle verdict Error',
     setup: (k) => `UPDATE "ModelFile" SET "pickleScanResult" = 'Error' WHERE id = ${k.file}`,
     restricted: false,
   },

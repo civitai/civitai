@@ -305,7 +305,7 @@ describe('trainingDataListing', () => {
     }
   );
 
-  it('a Danger pickle scan unlists the dataset to others, and no other pickle result does', async () => {
+  it('lists the dataset to others by its pickle verdict', async () => {
     await rate(PLAIN, { nsfwLevel: 1 }, 'Success');
     for (const [pickle, listed] of [
       ['Danger', false],

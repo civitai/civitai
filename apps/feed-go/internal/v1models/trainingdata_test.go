@@ -114,7 +114,7 @@ func TestTrainingDataListingRefusals(t *testing.T) {
 		{"scan NULL", edit("virusScanResult", nil), false, false},
 		{"scan lowercase", edit("virusScanResult", "success"), false, false},
 		{"scan as bytes", edit("virusScanResult", []byte("Success")), true, true},
-		// `r.pickleScanResult === ScanResultCode.Danger`, on any host; nothing else refuses.
+		// `r.pickleScanResult === ScanResultCode.Danger`, on any host.
 		{"pickle scan Danger", edit("pickleScanResult", "Danger"), false, false},
 		{"pickle scan Danger as bytes", edit("pickleScanResult", []byte("Danger")), false, false},
 		{"pickle scan Error", edit("pickleScanResult", "Error"), true, true},

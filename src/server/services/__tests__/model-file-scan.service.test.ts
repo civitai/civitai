@@ -2529,7 +2529,7 @@ describe('model-file-scan.service', () => {
           ['an unknown status', pickleStep('succeeded', { status: 'somethingNew' })],
           ['a skipped file', pickleStep('succeeded', { status: 'skippedUnknown', skipped: true })],
           ['a skipped format', pickleStep('succeeded', { status: 'skippedSafetensors' })],
-        ])('stores an Error beside a clean virus verdict for %s', async (_, pickle) => {
+        ])('reads the verdict of %s', async (_, pickle) => {
           submitted(pickle);
           expect(await written()).toEqual({ virus: ScanResultCode.Success, ...NOT_READ });
         });
@@ -2561,9 +2561,65 @@ describe('model-file-scan.service', () => {
           expect((await written(status)).pickle).toBe(ScanResultCode.Danger);
         });
 
-        it('stores both verdicts of a rescan over Pending ones', async () => {
+        it.each(['failed', 'expired', 'canceled'])(
+          'keeps the verdict of a step that finished in a %s workflow',
+          async (status) => {
+            submitted(CLEAN_PICKLE);
+            expect((await written(status)).pickle).toBe(ScanResultCode.Success);
+          }
+        );
+
+        it('stores a Danger when the virus scan did not finish, and leaves its verdict', async () => {
+          submitted(pickleStep('succeeded', DANGER), { status: 'failed', output: undefined });
+          expect(await written('failed')).toMatchObject({
+            virus: undefined,
+            pickle: ScanResultCode.Danger,
+          });
+        });
+
+        it('stores a Danger when the object could not be confirmed, and leaves the virus verdict Pending', async () => {
+          mockTrainingDataObjectUnchanged.mockResolvedValue(false);
+          submitted(pickleStep('succeeded', DANGER));
+          expect(await written()).toMatchObject({
+            virus: undefined,
+            pickle: ScanResultCode.Danger,
+          });
+          expect(mockDbWrite.modelFile.updateMany.mock.calls[0][0].data.virusScanResult).toBe(
+            ScanResultCode.Pending
+          );
+        });
+
+        it('adds a Danger to a refused zip without replacing its refusal', async () => {
           stored({
-            virusScanResult: ScanResultCode.Pending,
+            virusScanResult: ScanResultCode.Error,
+            virusScanMessage: "This zip can't be published.",
+            pickleScanResult: ScanResultCode.Error,
+          });
+          submitted(pickleStep('succeeded', DANGER), {
+            output: { status: 'error', output: null },
+          });
+          await deliver();
+          const { data } = mockDbWrite.modelFile.update.mock.calls[0][0];
+          expect(data.pickleScanResult).toBe(ScanResultCode.Danger);
+          expect(data).not.toHaveProperty('virusScanResult');
+          expect(data).not.toHaveProperty('rawScanResult');
+        });
+
+        it('does not write over a Danger that landed after the file was read', async () => {
+          submitted(CLEAN_PICKLE);
+          mockDbWrite.modelFile.update.mockImplementation(
+            async ({ where }: { where: { pickleScanResult?: { not?: string } } }) => {
+              if (where.pickleScanResult?.not === ScanResultCode.Danger)
+                throw new Error('Record to update not found');
+              return {};
+            }
+          );
+          await expect(deliver()).rejects.toThrow('Record to update not found');
+        });
+
+        it('stores both verdicts when an older zip is scanned again', async () => {
+          stored({
+            virusScanResult: ScanResultCode.Success,
             pickleScanResult: ScanResultCode.Pending,
           });
           submitted(CLEAN_PICKLE);
@@ -2894,6 +2950,7 @@ describe('model-file-scan.service', () => {
           id: 1,
           url: ZIP,
           type: 'Training Data',
+          pickleScanResult: { not: ScanResultCode.Danger },
         });
       });
 
