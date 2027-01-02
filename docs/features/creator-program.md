@@ -201,7 +201,7 @@ Tiered: e.g., 200,000 buzz = 0% on first 100k + 5% on next 100k = 5,000 fee.
 | Job                                  | Cron          | What it does                                                                                                                                       |
 | ------------------------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `creatorsProgramDistribute`          | `2 23 L * *`  | Allocates pool value to participants as `cashPending`                                                                                              |
-| `creatorsProgramInviteTipalti`       | `50 23 L * *` | Creates Tipalti payee for users above $50 threshold                                                                                                |
+| `creatorsProgramInviteTipalti`       | `50 23 L * *` | Creates Tipalti payee for last month's bankers with more than $50 settled                                                                           |
 | `creatorsProgramRollover`            | `0 0 1 * *`   | Flushes all caches for new month                                                                                                                   |
 | `creatorsProgramSettleCash`          | `0 0 15 * *`  | Moves `cashPending` -> `cashSettled`, notifies users. Skips creators held by the pre-payout review and also pays creators whose review was cleared |
 | `bankingPhaseEndingNotification`     | `5 0 * * *`   | Sends only on the last banking day per `getPhases` (L-3)                                                                                           |
@@ -312,7 +312,7 @@ Bitwise flags on `User.onboarding`:
 
 ### Flow
 
-1. User reaches $50 in `cashSettled` -> `creatorsProgramInviteTipalti` job creates payee
+1. On the last day of the month, `creatorsProgramInviteTipalti` creates a payee for each unbanned creator who banked Buzz the month before, holds more than $50 in `cashSettled` and has no payee yet. License-fee or other cash alone does not put a creator on the list
 2. User completes Tipalti onboarding (via email link or dashboard URL)
 3. Tipalti webhook updates `UserPaymentConfiguration` with account status and payment method
 4. User calls `withdrawCash()` -> creates payment batch via Tipalti API
