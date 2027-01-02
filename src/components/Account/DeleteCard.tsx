@@ -18,7 +18,6 @@ import {
 import { IconAlertTriangle, IconTrash } from '@tabler/icons-react';
 import { useAccountContext } from '~/components/CivitaiWrapped/AccountProvider';
 import { PointerCard } from '~/components/Account/SettingsLayout';
-import { useBuzzAccountQuery } from '~/components/Buzz/useBuzz';
 import { SUPPORT_LINKS } from '~/components/Support/support.constants';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { showErrorNotification } from '~/utils/notifications';
@@ -27,21 +26,13 @@ import { trpc } from '~/utils/trpc';
 export function DeleteCard({ flat }: { flat?: boolean } = {}) {
   const currentUser = useCurrentUser();
   const { logout } = useAccountContext();
-  const subscriptionsQuery = trpc.subscriptions.getAllUserSubscriptions.useQuery(undefined, {
+  // Only picks the warning's wording; loading or failed reads as no membership.
+  const { data: subscriptions } = trpc.subscriptions.getAllUserSubscriptions.useQuery(undefined, {
     enabled: !!currentUser,
     // Redeeming a membership code does not invalidate this, so a cached empty list can be wrong.
     refetchOnMount: 'always',
   });
-  // Every enabled spend type, not `useQueryBuzz`, which keeps only those the current domain shows.
-  const buzzQuery = useBuzzAccountQuery();
-  const hasActiveMembership = !!subscriptionsQuery.data?.length;
-  // Only a settled "nothing to lose" skips the warning. React Query keeps the old data while it
-  // refetches and after a refetch fails, so having data is not enough.
-  const nothingToLose =
-    [subscriptionsQuery, buzzQuery].every((query) => !query.isFetching && !query.isError) &&
-    subscriptionsQuery.data?.length === 0 &&
-    !!buzzQuery.data &&
-    Object.values(buzzQuery.data).every((balance) => balance <= 0);
+  const hasActiveMembership = !!subscriptions?.length;
   // The server refuses too (`deleteUserHandler`); this just says so before the user gets there.
   const restricted = !!currentUser?.muted;
   // Inline content only: PointerCard already wraps `description` in a <Text>.
@@ -73,13 +64,7 @@ export function DeleteCard({ flat }: { flat?: boolean } = {}) {
   const [removeAppData, setRemoveAppData] = useState(false);
   const [confirmDeleteInput, setConfirmDeleteInput] = useState('');
 
-  const handleDeleteClick = () => {
-    if (nothingToLose) {
-      setContentModalOpen(true);
-    } else {
-      setWarningModalOpen(true);
-    }
-  };
+  const handleDeleteClick = () => setWarningModalOpen(true);
 
   const handleWarningConfirm = () => {
     setWarningModalOpen(false);
@@ -119,7 +104,6 @@ export function DeleteCard({ flat }: { flat?: boolean } = {}) {
 
   return (
     <>
-      {/* WARNING MODAL: skipped only when the user has no membership and no Buzz */}
       <Modal
         opened={warningModalOpen}
         onClose={() => setWarningModalOpen(false)}
@@ -139,12 +123,12 @@ export function DeleteCard({ flat }: { flat?: boolean } = {}) {
         size="md"
       >
         <Stack>
-          <Text fw={500}>Deleting your account will:</Text>
+          <Text fw={500}>If you delete your account:</Text>
           <List spacing="xs" size="sm">
             {hasActiveMembership && (
               <>
-                <List.Item>Permanently cancel your active Membership</List.Item>
-                <List.Item>Permanently remove any remaining Membership time</List.Item>
+                <List.Item>Your active Membership will be permanently canceled</List.Item>
+                <List.Item>Any remaining Membership time will be permanently removed</List.Item>
               </>
             )}
             <List.Item>You&apos;ll lose any Buzz you have left</List.Item>
