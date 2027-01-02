@@ -5,7 +5,6 @@ import { dbRead } from '~/server/db/client';
 import { AdminTokenEndpoint } from '~/server/utils/endpoint-helpers';
 import { getStoredImageStatus } from '~/server/utils/stored-image-probe';
 
-// POST /api/admin/stored-image-status with a JSON body { "imageIds": [1, 2, 3] }.
 const schema = z.object({
   imageIds: z.array(z.number().int().positive().max(2147483647)).min(1).max(25),
 });
