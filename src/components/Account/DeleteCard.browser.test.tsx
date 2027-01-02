@@ -91,7 +91,7 @@ describe('DeleteCard warning step', () => {
     await expectText('If you delete your account:');
     await expectText("You'll lose any Buzz you have left");
     await expectText(
-      'This cannot be undone. Your Buzz cannot be refunded, restored, or transferred to another account after deletion.'
+      "This cannot be undone. After deletion, your Buzz can't be restored or moved to another account, and we don't refund it unless the law requires it."
     );
     for (const line of MEMBERSHIP_LINES)
       await expect.element(page.getByText(line)).not.toBeInTheDocument();
@@ -115,7 +115,7 @@ describe('DeleteCard warning step', () => {
     for (const line of MEMBERSHIP_LINES) await expectText(line);
     await expectText("You'll lose any Buzz you have left");
     await expectText(
-      'This cannot be undone. Your Membership and Buzz cannot be refunded, restored, or transferred to another account after deletion.'
+      "This cannot be undone. After deletion, your Membership and Buzz can't be restored or moved to another account, and we don't refund them unless the law requires it."
     );
     await expect.element(contentStep()).not.toBeInTheDocument();
     await confirmWarning(

@@ -135,8 +135,9 @@ export function DeleteCard({ flat }: { flat?: boolean } = {}) {
           </List>
           <Alert color="red" variant="light">
             <Text size="sm" fw={500}>
-              This cannot be undone. Your {hasActiveMembership ? 'Membership and Buzz' : 'Buzz'}{' '}
-              cannot be refunded, restored, or transferred to another account after deletion.
+              {hasActiveMembership
+                ? "This cannot be undone. After deletion, your Membership and Buzz can't be restored or moved to another account, and we don't refund them unless the law requires it."
+                : "This cannot be undone. After deletion, your Buzz can't be restored or moved to another account, and we don't refund it unless the law requires it."}
             </Text>
           </Alert>
           <Stack mt="md">
