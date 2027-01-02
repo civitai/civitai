@@ -1584,6 +1584,7 @@ export const deleteUser = async ({
       ...(removeModels ? [deleteModel3DsOfUserQuery({ userId: user.id, actorId })] : []),
       dbWrite.account.deleteMany({ where: { userId: user.id } }),
       dbWrite.session.deleteMany({ where: { userId: user.id } }),
+      dbWrite.pushSubscription.deleteMany({ where: { userId: user.id } }),
       // Two OR elements, not one carrying two fields — that is a single ANDed
       // predicate (`userId = X AND targetUserId = X`), which matches only a
       // self-engagement row and so deleted nothing. `deleteUser` soft-deletes the User

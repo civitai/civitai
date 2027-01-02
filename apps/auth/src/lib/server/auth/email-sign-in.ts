@@ -6,7 +6,7 @@ import { addressparser } from '@civitai/email';
 import {
   findOrCreateUserByEmail,
   NoAccountForEmailError,
-  SystemAccountSignInError,
+  AccountSignInRefusedError,
 } from '$lib/server/auth/users';
 import { establishSession } from '$lib/server/auth/session';
 import { readLastMethod, rememberLastMethod } from '$lib/server/auth/last-method';
@@ -41,7 +41,7 @@ export async function signInByEmail(
     lastMethod: readLastMethod(cookies),
     onCreate,
   }).catch((e) => {
-    if (e instanceof SystemAccountSignInError) redirect(status, '/login?error=SystemAccount');
+    if (e instanceof AccountSignInRefusedError) redirect(status, '/login?error=SystemAccount');
     if (e instanceof NoAccountForEmailError) redirect(status, '/login?error=Verification');
     throw e;
   });

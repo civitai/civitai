@@ -25,11 +25,11 @@ vi.mock('$lib/server/oauth/invites', async (importOriginal) => ({
 }));
 vi.mock('$lib/server/auth/signup-rules', () => ({ newAccountRefusal: mocks.newAccountRefusal }));
 vi.mock('$lib/server/auth/users', () => {
-  class SystemAccountSignInError extends Error {}
+  class AccountSignInRefusedError extends Error {}
   return {
     findOrCreateUserByEmail: mocks.findOrCreateUserByEmail,
     userExistsByEmail: vi.fn(async () => false),
-    SystemAccountSignInError,
+    AccountSignInRefusedError,
   };
 });
 vi.mock('$lib/server/auth/session', () => ({ establishSession: mocks.establishSession }));
@@ -40,7 +40,7 @@ vi.mock('$lib/server/oauth/audit-log', () => ({ logOAuthEvent: vi.fn() }));
 vi.mock('$lib/server/metrics', () => ({ loginsTotal: { inc: vi.fn() } }));
 
 import { actions, load } from '../+page.server';
-import { SystemAccountSignInError } from '$lib/server/auth/users';
+import { AccountSignInRefusedError } from '$lib/server/auth/users';
 import { lastMethodCookieName } from '$lib/server/auth/last-method';
 
 const cookies = { get: vi.fn(), set: vi.fn() };
@@ -143,7 +143,7 @@ describe('remembering the sign-in method', () => {
   });
 
   it('records nothing when the account may not sign in', async () => {
-    mocks.findOrCreateUserByEmail.mockRejectedValue(new SystemAccountSignInError());
+    mocks.findOrCreateUserByEmail.mockRejectedValue(new AccountSignInRefusedError());
     expect(await accept()).toMatchObject({ status: 403 });
     expect(lastMethodWrites()).toEqual([]);
   });

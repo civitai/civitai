@@ -12,7 +12,7 @@ import {
 import {
   findOrCreateUser,
   linkAccountToUser,
-  SystemAccountSignInError,
+  AccountSignInRefusedError,
   userExistsByEmail,
   isLinkedAccount,
 } from '$lib/server/auth/users';
@@ -132,7 +132,7 @@ export const GET: RequestHandler = async ({ params, url, cookies, locals }) => {
   // Standard login / signup — the hub sets the session cookie here.
   const lastMethod = readLastMethod(cookies);
   const user = await findOrCreateUser(provider.id, profile, scope, { lastMethod }).catch((e) => {
-    if (e instanceof SystemAccountSignInError)
+    if (e instanceof AccountSignInRefusedError)
       redirect(302, loginRetry(url.origin, 'SystemAccount', returnUrl));
     throw e;
   });
