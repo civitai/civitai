@@ -200,8 +200,8 @@ export async function inviteCreatorsToTipalti({
     name: 'creator-program-invite-tipalti',
     type: 'creator-program-invite-tipalti',
     invited: withPayee.filter((userId) => !failures.some((f) => f.userId === userId)),
-    status: 'success',
-    message: 'Tipalti users invited successfully',
+    status: failures.length > 0 ? 'partial' : 'success',
+    message: 'Tipalti invitation run finished',
     payload: { excluded: overThreshold.length - userIdsOverThreshold.length },
   });
 
