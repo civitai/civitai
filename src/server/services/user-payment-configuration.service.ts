@@ -8,11 +8,11 @@ import {
 import { env } from '../../env/server';
 import { dbRead, dbWrite } from '../db/client';
 import { logToAxiom } from '../logging/client';
-import { throwBadRequestError } from '../utils/errorHandling';
+import { throwBadRequestError, withRetries } from '../utils/errorHandling';
 import { getServerStripe } from '../utils/get-server-stripe';
 import { createNotification } from './notification.service';
 import type { UserPaymentConfiguration } from '~/shared/utils/prisma/models';
-import tipaltiCaller from '~/server/http/tipalti/tipalti.caller';
+import tipaltiCaller, { type TipaltiCaller } from '~/server/http/tipalti/tipalti.caller';
 import type { GetTipaltiDashbordUrlSchema } from '~/server/schema/user-payment-configuration.schema';
 import type { CashWithdrawalMethod } from '~/shared/utils/prisma/enums';
 import { tipaltiTaxFormRequiredEmail } from '~/server/email/templates';
@@ -237,8 +237,15 @@ export const revertStripeConnectTransfer = async ({ transferId }: { transferId: 
   }
 };
 
-export async function createTipaltiPayee({ userId }: { userId: number }) {
-  const client = await tipaltiCaller();
+/** `invitationFailed`: the payee is saved, but Tipalti never emailed the creator. */
+export async function createTipaltiPayee(
+  { userId }: { userId: number },
+  getClient: () => Promise<Pick<
+    TipaltiCaller,
+    'createPayee' | 'createPayeeInvitation'
+  > | null> = tipaltiCaller
+): Promise<{ invitationFailed: boolean }> {
+  const client = await getClient();
   if (!client) {
     throw throwBadRequestError('Tipalti not available');
   }
@@ -252,7 +259,7 @@ export async function createTipaltiPayee({ userId }: { userId: number }) {
   });
 
   if (existingConfig && existingConfig.tipaltiAccountId) {
-    return existingConfig;
+    return { invitationFailed: false };
   }
 
   try {
@@ -267,15 +274,20 @@ export async function createTipaltiPayee({ userId }: { userId: number }) {
     // Send invite right away:
     // TODO: store some info on the meta object.
     console.log('Tipalti payee created', tipaltiPayee.id);
-    await client.createPayeeInvitation(tipaltiPayee.id).catch((error) => {
-      log({
-        method: 'createTipaltiPayeeInvitation',
-        error,
-        userId,
-      });
-    });
+    let invitationFailed = false;
+    await withRetries(() => client.createPayeeInvitation(tipaltiPayee.id), 2, 1000).catch(
+      (error) => {
+        invitationFailed = true;
+        log({
+          method: 'createTipaltiPayeeInvitation',
+          error,
+          userId,
+        });
+      }
+    );
 
-    const updatedPaymentConfiguration = await dbWrite.userPaymentConfiguration.upsert({
+    // Saved even when the email failed: without the id, the next run would create the payee again.
+    await dbWrite.userPaymentConfiguration.upsert({
       create: {
         userId,
         tipaltiAccountId: tipaltiPayee.id,
@@ -288,7 +300,7 @@ export async function createTipaltiPayee({ userId }: { userId: number }) {
       },
     });
 
-    return updatedPaymentConfiguration;
+    return { invitationFailed };
   } catch (error) {
     log({ method: 'createTipaltiPayee', error, userId });
     throw error;

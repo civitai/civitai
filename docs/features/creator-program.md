@@ -312,7 +312,7 @@ Bitwise flags on `User.onboarding`:
 
 ### Flow
 
-1. On the last day of the month, `creatorsProgramInviteTipalti` creates a payee for each unbanned creator who banked Buzz the month before, holds more than $50 in `cashSettled` and has no payee yet. License-fee or other cash alone does not put a creator on the list
+1. On the last day of the month, `creatorsProgramInviteTipalti` creates a payee for each unbanned creator who banked Buzz the month before, holds more than $50 in `cashSettled` and has no payee yet. License-fee or other cash alone does not put a creator on the list. Accounts that staff invite by hand are left out: their ids are in the `KeyValue` row `payoutInviteExclusions`, which is edited in SQL and read on every run. If the row is missing, empty or malformed, the job fails and invites nobody. An invitation email is tried three times; the payee is saved either way. After everyone is handled, a run with failures logs the affected user ids as an error and fails
 2. User completes Tipalti onboarding (via email link or dashboard URL)
 3. Tipalti webhook updates `UserPaymentConfiguration` with account status and payment method
 4. User calls `withdrawCash()` -> creates payment batch via Tipalti API

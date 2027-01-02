@@ -18,8 +18,10 @@ import {
   splitHeldBalances,
 } from '~/server/services/creator-program-prepayout-review/hold';
 import { createTipaltiPayee } from '~/server/services/user-payment-configuration.service';
+import { KEY_VALUE_KEYS } from '~/server/common/constants';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { withRetries } from '~/server/utils/errorHandling';
+import { PROTECTED_USER_IDS } from '~/server/utils/protected-user-ids';
 import {
   CAPPED_BUZZ_VALUE,
   FIRST_CREATOR_PROGRAM_MONTH,
@@ -41,6 +43,7 @@ import {
 import { createNotification } from '~/server/services/notification.service';
 import { logToAxiom } from '~/server/logging/client';
 import { Prisma } from '@prisma/client';
+import * as z from 'zod';
 
 export const creatorsProgramDistribute = createJob(
   'creators-program-distribute',
@@ -123,53 +126,109 @@ export const creatorsProgramDistribute = createJob(
   }
 );
 
+const inviteExclusionsSchema = z.array(z.number().int().positive()).min(1);
+
+/** Accounts staff invite by hand. Edited in SQL; throws when unreadable so that nobody is invited. */
+async function getInviteExclusions() {
+  const stored = inviteExclusionsSchema.safeParse(
+    await dbKV.get(KEY_VALUE_KEYS.PAYOUT_INVITE_EXCLUSIONS)
+  );
+  if (!stored.success)
+    throw new Error(
+      `KeyValue ${KEY_VALUE_KEYS.PAYOUT_INVITE_EXCLUSIONS} is missing, empty or malformed: nobody was invited`
+    );
+  return new Set([...PROTECTED_USER_IDS, ...stored.data]);
+}
+
+type TipaltiInviteDeps = {
+  getParticipants: () => Promise<{ userId: number }[]>;
+  getBalances: (userIds: number[]) => Promise<{ accountId: number; balance: number }[]>;
+  createPayee: typeof createTipaltiPayee;
+  refreshCash: (userIds: number[]) => void;
+};
+
+export async function inviteCreatorsToTipalti({
+  getParticipants,
+  getBalances,
+  createPayee,
+  refreshCash,
+}: TipaltiInviteDeps) {
+  const exclusions = await getInviteExclusions();
+  const participants = await getParticipants();
+  if (participants.length === 0) return;
+  const balances = await getBalances(participants.map((p) => p.userId));
+
+  const overThreshold = balances
+    .filter((b) => b.balance > MIN_WITHDRAWAL_AMOUNT)
+    .map((u) => u.accountId);
+  const userIdsOverThreshold = overThreshold.filter((userId) => !exclusions.has(userId));
+  if (userIdsOverThreshold.length === 0) return;
+
+  const usersWithTipalti = await dbWrite.$queryRaw<{ userId: number }[]>`
+    SELECT
+      "userId"
+    FROM "UserPaymentConfiguration" uc
+    WHERE "tipaltiAccountId" IS NOT NULL
+    AND "userId" IN (${Prisma.join(userIdsOverThreshold)});
+  `;
+  const usersWithoutTipalti = userIdsOverThreshold.filter(
+    (userId) => !usersWithTipalti.some((u) => u.userId === userId)
+  );
+  const withPayee: number[] = [];
+  const failures: { userId: number; reason: string }[] = [];
+  const tasks = usersWithoutTipalti.map((userId) => async () => {
+    try {
+      const { invitationFailed } = await createPayee({ userId });
+      withPayee.push(userId);
+      if (invitationFailed) failures.push({ userId, reason: 'invitation email not sent' });
+    } catch (error) {
+      failures.push({ userId, reason: (error as Error).message });
+    }
+  });
+  await limitConcurrency(tasks, 5);
+
+  refreshCash(withPayee);
+
+  logToAxiom({
+    name: 'creator-program-invite-tipalti',
+    type: 'creator-program-invite-tipalti',
+    invited: withPayee.filter((userId) => !failures.some((f) => f.userId === userId)),
+    status: 'success',
+    message: 'Tipalti users invited successfully',
+    payload: { excluded: overThreshold.length - userIdsOverThreshold.length },
+  });
+
+  if (failures.length > 0) {
+    logToAxiom({
+      name: 'creator-program-invite-tipalti',
+      type: 'error',
+      message: 'Tipalti invitations failed',
+      payload: { failures },
+    });
+    throw new Error(`${failures.length} Tipalti invitation(s) failed`);
+  }
+}
+
 export const creatorsProgramInviteTipalti = createJob(
   'creators-program-invite-tipalti',
   '50 23 L * *',
   async () => {
     const availability = getCreatorProgramAvailability();
     if (!availability.isAvailable) return;
-    const participants = await getPoolParticipantsV2(dayjs().subtract(1, 'months').toDate(), true);
-    if (participants.length === 0) return;
-    const balances = await getAccountsBalances({
-      accountIds: participants.map((p) => p.userId),
-      accountTypes: ['cashSettled'],
-    });
 
-    const userIdsOverThreshold = balances
-      .filter((b) => b.balance > MIN_WITHDRAWAL_AMOUNT)
-      .map((u) => u.accountId);
-
-    const usersWithTipalti = await dbWrite.$queryRaw<{ userId: number }[]>`
-      SELECT
-        "userId"
-      FROM "UserPaymentConfiguration" uc
-      WHERE "tipaltiAccountId" IS NOT NULL
-      AND "userId" IN (${Prisma.join(userIdsOverThreshold)});
-    `;
-    const usersWithoutTipalti = userIdsOverThreshold.filter(
-      (userId) => !usersWithTipalti.some((u) => u.userId === userId)
-    );
-    const tasks = usersWithoutTipalti.map((userId) => async () => {
-      await createTipaltiPayee({ userId });
-    });
-    await limitConcurrency(tasks, 5);
-
-    // Bust user caches
-    userCashCache.bust(usersWithoutTipalti);
-
-    signalClient.topicSend({
-      topic: SignalTopic.CreatorProgram,
-      target: SignalMessages.CashInvalidator,
-      data: {},
-    });
-
-    logToAxiom({
-      name: 'creator-program-invite-tipalti',
-      type: 'creator-program-invite-tipalti',
-      invited: usersWithoutTipalti,
-      status: 'success',
-      message: 'Tipalti users invited successfully',
+    await inviteCreatorsToTipalti({
+      getParticipants: () => getPoolParticipantsV2(dayjs().subtract(1, 'months').toDate(), true),
+      getBalances: (accountIds) =>
+        getAccountsBalances({ accountIds, accountTypes: ['cashSettled'] }),
+      createPayee: createTipaltiPayee,
+      refreshCash: (userIds) => {
+        userCashCache.bust(userIds);
+        signalClient.topicSend({
+          topic: SignalTopic.CreatorProgram,
+          target: SignalMessages.CashInvalidator,
+          data: {},
+        });
+      },
     });
   }
 );
