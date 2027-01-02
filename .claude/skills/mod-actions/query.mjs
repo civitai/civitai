@@ -23,6 +23,7 @@
  *   --message <text>      External message for user / DM content
  *   --internal <text>     Internal notes (the required audit reason for contest-ban,
  *                         creator-program-ban and end-buzz-membership)
+ *   --remove-badges       end-buzz-membership: also remove the badges this period delivered
  *   --gate <ref>          Approval this acts on, e.g. a hub card id (creator-program-ban)
  *   --key <key>           dm: idempotency key from an earlier attempt, so a retry sends once
  *   --as-self             dm: send from your own account instead of Civitai Moderation
@@ -51,6 +52,7 @@ let targetInput = null;
 let arg2 = null;
 let jsonOutput = false;
 let dryRun = false;
+let removeBadges = false;
 let reasonCode = null;
 let messageText = null;
 let internalNotes = null;
@@ -65,6 +67,8 @@ for (let i = 0; i < args.length; i++) {
     jsonOutput = true;
   } else if (arg === '--dry-run') {
     dryRun = true;
+  } else if (arg === '--remove-badges') {
+    removeBadges = true;
   } else if (arg === '--reason') {
     reasonCode = args[++i];
   } else if (arg === '--message') {
@@ -117,6 +121,7 @@ Options:
   --message <text>      External message for user / DM content
   --internal <text>     Internal notes; the required reason for creator-program-ban
                         and end-buzz-membership
+  --remove-badges       end-buzz-membership: also remove the badges this period delivered
   --gate <ref>          Approval this acts on (creator-program-ban), e.g. a hub card id
   --key <key>           dm: reuse the key an earlier attempt printed, so a retry sends once
   --as-self             dm: send from your own account (the old behaviour)
@@ -568,7 +573,7 @@ async function main() {
 
     case 'end-buzz-membership': {
       if (!targetInput || !internalNotes) {
-        console.error('Usage: node query.mjs end-buzz-membership <id|username> --internal "<reason>" [--dry-run]');
+        console.error('Usage: node query.mjs end-buzz-membership <id|username> --internal "<reason>" [--remove-badges] [--dry-run]');
         process.exit(1);
       }
 
@@ -578,7 +583,7 @@ async function main() {
         process.exit(1);
       }
 
-      const body = { userId: user.id, reason: internalNotes };
+      const body = { userId: user.id, reason: internalNotes, ...(removeBadges && { removeBadges }) };
       if (dryRun) {
         console.log(`[DRY RUN] Would POST ${API_URL}/api/mod/user/buzz-membership-end`);
         console.log(JSON.stringify(body, null, 2));
@@ -605,6 +610,10 @@ async function main() {
         console.log(`Subscription: ${result.subscriptionId} (${result.productId})`);
         console.log(`Was: ${result.previousStatus}, paid through ${result.currentPeriodEnd}`);
         console.log(`Ended: ${result.endedAt}`);
+        if (result.removedBadges) {
+          const names = result.removedBadges.map((b) => `${b.name} (${b.id})`).join(', ');
+          console.log(`Badges removed: ${names || 'none'}`);
+        }
         if (!result.freshdeskSynced) console.log('Freshdesk contact NOT updated; its tier is stale.');
       }
       break;
