@@ -5,10 +5,14 @@ import type * as TrpcModule from '~/utils/trpc';
 import { renderWithProviders } from '../../../test/component-setup';
 import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 
-const { mutateAsync, logout, currentUser } = vi.hoisted(() => ({
+type QueryStub<T> = { data?: T; isLoading: boolean; isFetching: boolean; isError: boolean };
+
+const { mutateAsync, logout, currentUser, subscriptions, buzz } = vi.hoisted(() => ({
   mutateAsync: vi.fn(async () => undefined),
   logout: vi.fn(async () => undefined),
   currentUser: { value: { id: 7, muted: false } },
+  subscriptions: { value: {} as QueryStub<unknown[]>, useQuery: vi.fn() },
+  buzz: { value: {} as QueryStub<Record<string, number>> },
 }));
 
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => currentUser.value }));
@@ -21,7 +25,8 @@ vi.mock('~/utils/notifications', () => ({ showErrorNotification: vi.fn() }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
   trpc: makeTrpcProxy({
-    'subscriptions.getAllUserSubscriptions': { useQuery: () => ({ data: [], isLoading: false }) },
+    'subscriptions.getAllUserSubscriptions': { useQuery: subscriptions.useQuery },
+    'buzz.getBuzzAccount': { useQuery: () => buzz.value },
     'user.delete': { useMutation: () => ({ mutateAsync }) },
   }),
 }));
@@ -57,9 +62,147 @@ async function completeFlow(modelsLabel: string, imagesLabel: string, appData = 
   await userEvent.click(page.getByRole('button', { name: 'Delete my account' }));
 }
 
+const SETTLED = { isLoading: false, isFetching: false, isError: false };
+const NO_BUZZ = { blue: 0, green: 0, yellow: 0 };
+
 beforeEach(() => {
   vi.clearAllMocks();
   currentUser.value = { id: 7, muted: false };
+  subscriptions.value = { data: [], ...SETTLED };
+  subscriptions.useQuery.mockImplementation(() => subscriptions.value);
+  buzz.value = { data: NO_BUZZ, ...SETTLED };
+});
+
+describe('DeleteCard warning step', () => {
+  const MEMBERSHIP_TITLE = 'You have an active Membership on this account!';
+  const BUZZ_TITLE = 'Before you delete your account';
+  const MEMBERSHIP_LINES = [
+    'Permanently cancel your active Membership',
+    'Permanently remove any remaining Membership time',
+  ];
+  const BUZZ_LINE = "You'll lose any Buzz you have left";
+  const LOADING = { data: undefined, isLoading: true, isFetching: true, isError: false };
+  const FAILED = { data: undefined, ...SETTLED, isError: true };
+  const REFETCHING = { ...SETTLED, isFetching: true };
+  const REFETCH_FAILED = { ...SETTLED, isError: true };
+  const contentStep = () => page.getByRole('radio', { name: 'Delete them' });
+
+  async function clickDelete(flags?: Parameters<typeof renderWithProviders>[1]) {
+    renderWithProviders(<DeleteCard />, flags);
+    await userEvent.click(page.getByRole('button', { name: 'Delete your account' }));
+  }
+
+  async function expectBuzzOnlyWarning() {
+    await expect.element(page.getByText(BUZZ_TITLE, { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText(BUZZ_LINE, { exact: true })).toBeInTheDocument();
+    await expect
+      .element(
+        page.getByText(
+          'This cannot be undone. Your Buzz cannot be refunded, restored, or transferred to another account after deletion.',
+          { exact: true }
+        )
+      )
+      .toBeInTheDocument();
+    for (const line of MEMBERSHIP_LINES)
+      await expect.element(page.getByText(line)).not.toBeInTheDocument();
+    await expect.element(contentStep()).not.toBeInTheDocument();
+  }
+
+  test('Buzz without a membership: warns about Buzz only, then continues', async () => {
+    buzz.value = { data: { blue: 0, green: 0, yellow: 500 }, ...SETTLED };
+    await clickDelete();
+
+    await expectBuzzOnlyWarning();
+    await userEvent.click(
+      page.getByRole('button', {
+        name: 'Yes, permanently delete my account and forfeit any remaining Buzz',
+        exact: true,
+      })
+    );
+    await expect.element(contentStep()).toBeInTheDocument();
+  });
+
+  test('membership: warns with the membership lines', async () => {
+    subscriptions.value = { data: [{ id: 'sub' }], ...SETTLED };
+    await clickDelete();
+
+    await expect.element(page.getByText(MEMBERSHIP_TITLE)).toBeInTheDocument();
+    for (const line of [...MEMBERSHIP_LINES, BUZZ_LINE])
+      await expect.element(page.getByText(line, { exact: true })).toBeInTheDocument();
+    await expect
+      .element(
+        page.getByText(
+          'This cannot be undone. Your Membership and Buzz cannot be refunded, restored, or transferred to another account after deletion.',
+          { exact: true }
+        )
+      )
+      .toBeInTheDocument();
+    await expect
+      .element(
+        page.getByRole('button', {
+          name: 'Yes, permanently delete my account and forfeit my Membership & any remaining Buzz balance',
+          exact: true,
+        })
+      )
+      .toBeInTheDocument();
+    await expect.element(contentStep()).not.toBeInTheDocument();
+  });
+
+  test('no Buzz and no membership, both loaded: goes straight to the content step', async () => {
+    await clickDelete();
+
+    await expect.element(contentStep()).toBeInTheDocument();
+    await expect.element(page.getByText(BUZZ_TITLE)).not.toBeInTheDocument();
+  });
+
+  // A slow or failed request must never let someone past the warning.
+  test.each([
+    ['balance loading', () => (buzz.value = LOADING)],
+    ['balance failed', () => (buzz.value = FAILED)],
+    ['membership loading', () => (subscriptions.value = LOADING)],
+    ['membership failed', () => (subscriptions.value = FAILED)],
+    ['cached zero balance refetching', () => (buzz.value = { data: NO_BUZZ, ...REFETCHING })],
+    [
+      'cached zero balance, refetch failed',
+      () => (buzz.value = { data: NO_BUZZ, ...REFETCH_FAILED }),
+    ],
+    ['cached no membership refetching', () => (subscriptions.value = { data: [], ...REFETCHING })],
+    [
+      'cached no membership, refetch failed',
+      () => (subscriptions.value = { data: [], ...REFETCH_FAILED }),
+    ],
+  ])('%s: warns anyway', async (_name, arrange) => {
+    arrange();
+    await clickDelete();
+
+    await expectBuzzOnlyWarning();
+  });
+
+  // Redeeming a membership code leaves a cached empty list behind; without this option the card
+  // would trust it and skip the warning for a new member.
+  test('asks for the membership again each time the card mounts', async () => {
+    await clickDelete();
+
+    expect(subscriptions.useQuery).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ refetchOnMount: 'always' })
+    );
+  });
+
+  test('Buzz only in a type the current domain does not show: warns', async () => {
+    buzz.value = { data: { blue: 0, green: 0, yellow: 500 }, ...SETTLED };
+    await clickDelete({ flags: { isGreen: true } });
+
+    await expectBuzzOnlyWarning();
+  });
+});
+
+test('the app data option does not offer to restore the account', async () => {
+  await openContentModal();
+
+  await expect
+    .element(page.getByText(/Deleted 7 days after your account closes$/))
+    .toBeInTheDocument();
 });
 
 // The server refuses a muted account too; this pins that the card says so up front. Every other

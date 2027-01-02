@@ -18,6 +18,7 @@ import {
 import { IconAlertTriangle, IconTrash } from '@tabler/icons-react';
 import { useAccountContext } from '~/components/CivitaiWrapped/AccountProvider';
 import { PointerCard } from '~/components/Account/SettingsLayout';
+import { useBuzzAccountQuery } from '~/components/Buzz/useBuzz';
 import { SUPPORT_LINKS } from '~/components/Support/support.constants';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { showErrorNotification } from '~/utils/notifications';
@@ -26,11 +27,21 @@ import { trpc } from '~/utils/trpc';
 export function DeleteCard({ flat }: { flat?: boolean } = {}) {
   const currentUser = useCurrentUser();
   const { logout } = useAccountContext();
-  const { data: subscriptions, isLoading: subscriptionsLoading } =
-    trpc.subscriptions.getAllUserSubscriptions.useQuery(undefined, {
-      enabled: !!currentUser,
-    });
-  const hasActiveMembership = !subscriptionsLoading && !!subscriptions && subscriptions.length > 0;
+  const subscriptionsQuery = trpc.subscriptions.getAllUserSubscriptions.useQuery(undefined, {
+    enabled: !!currentUser,
+    // Redeeming a membership code does not invalidate this, so a cached empty list can be wrong.
+    refetchOnMount: 'always',
+  });
+  // Every enabled spend type, not `useQueryBuzz`, which keeps only those the current domain shows.
+  const buzzQuery = useBuzzAccountQuery();
+  const hasActiveMembership = !!subscriptionsQuery.data?.length;
+  // Only a settled "nothing to lose" skips the warning. React Query keeps the old data while it
+  // refetches and after a refetch fails, so having data is not enough.
+  const nothingToLose =
+    [subscriptionsQuery, buzzQuery].every((query) => !query.isFetching && !query.isError) &&
+    subscriptionsQuery.data?.length === 0 &&
+    !!buzzQuery.data &&
+    Object.values(buzzQuery.data).every((balance) => balance <= 0);
   // The server refuses too (`deleteUserHandler`); this just says so before the user gets there.
   const restricted = !!currentUser?.muted;
   // Inline content only: PointerCard already wraps `description` in a <Text>.
@@ -54,7 +65,7 @@ export function DeleteCard({ flat }: { flat?: boolean } = {}) {
     },
   });
 
-  const [membershipWarningModalOpen, setMembershipWarningModalOpen] = useState(false);
+  const [warningModalOpen, setWarningModalOpen] = useState(false);
   const [contentModalOpen, setContentModalOpen] = useState(false);
   const [confirmModalOpen, setConfirmModalOpen] = useState(false);
   const [modelsChoice, setModelsChoice] = useState('');
@@ -63,15 +74,15 @@ export function DeleteCard({ flat }: { flat?: boolean } = {}) {
   const [confirmDeleteInput, setConfirmDeleteInput] = useState('');
 
   const handleDeleteClick = () => {
-    if (hasActiveMembership) {
-      setMembershipWarningModalOpen(true);
-    } else {
+    if (nothingToLose) {
       setContentModalOpen(true);
+    } else {
+      setWarningModalOpen(true);
     }
   };
 
-  const handleMembershipWarningConfirm = () => {
-    setMembershipWarningModalOpen(false);
+  const handleWarningConfirm = () => {
+    setWarningModalOpen(false);
     setTimeout(() => setContentModalOpen(true), 200);
   };
 
@@ -108,17 +119,19 @@ export function DeleteCard({ flat }: { flat?: boolean } = {}) {
 
   return (
     <>
-      {/* MEMBERSHIP WARNING MODAL: Show if user has active membership */}
+      {/* WARNING MODAL: skipped only when the user has no membership and no Buzz */}
       <Modal
-        opened={membershipWarningModalOpen}
-        onClose={() => setMembershipWarningModalOpen(false)}
+        opened={warningModalOpen}
+        onClose={() => setWarningModalOpen(false)}
         title={
           <Group gap="xs">
             <ThemeIcon color="red" variant="light" size="lg">
               <IconAlertTriangle size={20} />
             </ThemeIcon>
             <Text fw={600} size="lg">
-              You have an active Membership on this account!
+              {hasActiveMembership
+                ? 'You have an active Membership on this account!'
+                : 'Before you delete your account'}
             </Text>
           </Group>
         }
@@ -128,32 +141,33 @@ export function DeleteCard({ flat }: { flat?: boolean } = {}) {
         <Stack>
           <Text fw={500}>Deleting your account will:</Text>
           <List spacing="xs" size="sm">
-            <List.Item>Permanently cancel your active Membership</List.Item>
-            <List.Item>Permanently remove any remaining Membership time</List.Item>
-            <List.Item>Permanently delete any remaining Buzz balance</List.Item>
+            {hasActiveMembership && (
+              <>
+                <List.Item>Permanently cancel your active Membership</List.Item>
+                <List.Item>Permanently remove any remaining Membership time</List.Item>
+              </>
+            )}
+            <List.Item>You&apos;ll lose any Buzz you have left</List.Item>
           </List>
           <Alert color="red" variant="light">
             <Text size="sm" fw={500}>
-              This cannot be undone. Your Membership and Buzz cannot be refunded, restored, or
-              transferred to another account after deletion.
+              This cannot be undone. Your {hasActiveMembership ? 'Membership and Buzz' : 'Buzz'}{' '}
+              cannot be refunded, restored, or transferred to another account after deletion.
             </Text>
           </Alert>
           <Stack mt="md">
             <Button
               color="red"
               fullWidth
-              onClick={handleMembershipWarningConfirm}
+              onClick={handleWarningConfirm}
               styles={{ label: { whiteSpace: 'normal', lineHeight: 1.4 } }}
               style={{ height: 'auto', padding: '10px 16px' }}
             >
-              Yes, permanently delete my account and forfeit my Membership &amp; any remaining Buzz
-              balance
+              {hasActiveMembership
+                ? 'Yes, permanently delete my account and forfeit my Membership & any remaining Buzz balance'
+                : 'Yes, permanently delete my account and forfeit any remaining Buzz'}
             </Button>
-            <Button
-              fullWidth
-              variant="outline"
-              onClick={() => setMembershipWarningModalOpen(false)}
-            >
+            <Button fullWidth variant="outline" onClick={() => setWarningModalOpen(false)}>
               Cancel
             </Button>
           </Stack>
@@ -193,7 +207,7 @@ export function DeleteCard({ flat }: { flat?: boolean } = {}) {
           </Radio.Group>
           <Checkbox
             label="Also delete my data in apps"
-            description="Everything apps have saved for you, including what you posted in them. Deleted 7 days after your account closes; restore the account before then and it stays"
+            description="Everything apps have saved for you, including what you posted in them. Deleted 7 days after your account closes"
             checked={removeAppData}
             onChange={(event) => setRemoveAppData(event.currentTarget.checked)}
           />

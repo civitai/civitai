@@ -58,6 +58,8 @@ const EXPECTED_USE_QUERY_BUZZ: Record<string, Array<'spend' | 'display'>> = {
 
 /** Other balance readers: none of them gates a spend. */
 const EXPECTED_OTHER_READERS: Record<string, string[]> = {
+  // Decides whether the account deletion warning shows; counts types the domain hides.
+  'components/Account/DeleteCard.tsx': ['useBuzzAccountQuery'],
   'components/Alerts/YellowBuzzMigrationNotice.tsx': ['useBuzzAccountQuery'],
   'components/Sticker/StickerPriceBadge.tsx': ['useMainBuzzAccountType'],
 };

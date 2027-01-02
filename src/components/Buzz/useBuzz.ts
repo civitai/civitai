@@ -114,6 +114,7 @@ export function useBuzzAccountQuery({ enabled = true }: { enabled?: boolean } = 
   return {
     data: query.data,
     isFetching: query.isFetching,
+    isError: query.isError,
     isLoading: query.isLoading || (wanted && !seedChecked),
   };
 }
