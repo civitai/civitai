@@ -521,6 +521,9 @@ function ImageContent({
               // `max-w-full`, and the aspect-ratio wrapper then clips the image's height. A `width`
               // would also change the URL, which `imageDetailMediaProps` owns (its variant `width`
               // comes with the `style` that cancels that `maxWidth`).
+              // The slide in view is the page's LCP element. Only that one: the mounted neighbours
+              // would compete with it for the same bandwidth.
+              priority={active}
               html5Controls={
                 active &&
                 !timelineOpen &&

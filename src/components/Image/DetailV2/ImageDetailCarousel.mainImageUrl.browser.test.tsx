@@ -177,6 +177,40 @@ describe('imageDetailOptimizedMain on: the <img> requests the variant the shell 
   });
 });
 
+// The server-rendered page has no preload for its main image, so the `<img>` itself must ask for
+// it at high priority; the mounted neighbour must not compete with it.
+describe('fetch priority of the carousel’s slides', () => {
+  test('the slide in view is fetched eagerly at high priority, its neighbour is not', async () => {
+    await page.viewport(1200, 800);
+    renderWithProviders(
+      <div style={{ width: 400, height: 300, display: 'flex' }}>
+        <ImageDetailCarousel
+          images={[
+            image({ id: 4105, name: 'main.png', url: 'key-4105' }),
+            image({ id: 4106, name: 'next.png', url: 'key-4106' }),
+          ]}
+          index={0}
+          next={noop}
+          previous={noop}
+          canNavigate
+          loop={false}
+        />
+      </div>
+    );
+    const imgAt = (src: string) => document.querySelector(`img[src="${src}"]`);
+    const [main, neighbour] = await vi.waitFor(() => {
+      const a = imgAt(edge('key-4105', 'original=true', 'main.jpeg'));
+      const b = imgAt(edge('key-4106', 'original=true', 'next.jpeg'));
+      if (!a || !b) throw new Error('both slides not drawn yet');
+      return [a, b];
+    });
+    expect(main.getAttribute('fetchpriority')).toBe('high');
+    expect(main.getAttribute('loading')).toBe('eager');
+    expect(neighbour.getAttribute('fetchpriority')).toBeNull();
+    expect(neighbour.getAttribute('loading')).not.toBe('eager');
+  });
+});
+
 // A null `url` (a block, to its owner) must not reach `EdgeMedia`, which draws a broken image.
 describe('a slide whose media the server withheld', () => {
   test.each(['image', 'video'] as const)('a %s with no url shows WithheldMedia', async (type) => {
