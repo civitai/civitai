@@ -7,6 +7,7 @@ import {
   isInboundOriginAccepted,
   resolveOutboundTargetOrigin,
 } from '~/components/AppBlocks/usePostMessage';
+import type { FeaturePageViewerCard } from '~/server/services/feature-pages/viewer-card';
 import type { FeaturePageFrameError } from '~/shared/constants/feature-pages.constants';
 import { FEATURE_PAGES_SET_USERNAME_MESSAGE } from '~/shared/constants/feature-pages.constants';
 import { FeaturePageFrameMessage as Msg } from '~/shared/constants/feature-pages.constants';
@@ -50,6 +51,8 @@ export type FeaturePageHostDeps = {
   discussion: boolean;
   /** The viewer's platform handle: with it the frame offers Edit and Retract on their own only. */
   viewerAuthor: string | null;
+  /** The viewer's name, picture and cosmetics, for the frame's composer. */
+  viewerCard: FeaturePageViewerCard | null;
   vote: (input: { request: unknown; value: unknown }) => Promise<{ votes: number }>;
   mine: (input: { requests: unknown }) => Promise<{ votes: MineVotes }>;
   comment: (input: {
@@ -118,7 +121,7 @@ export function createFeaturePageHost(deps: FeaturePageHostDeps) {
       feature: deps.feature,
       capabilities: { comments: deps.discussion, edit: deps.discussion },
       maskProfanity: deps.maskProfanity,
-      ...(deps.viewerAuthor ? { viewer: { author: deps.viewerAuthor } } : {}),
+      ...(deps.viewerAuthor ? { viewer: { ...deps.viewerCard, author: deps.viewerAuthor } } : {}),
     });
     initialised = true;
   };

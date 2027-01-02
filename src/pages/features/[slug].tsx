@@ -16,6 +16,7 @@ function FeaturePage({
   feature,
   title,
   viewerAuthor,
+  viewerCard,
 }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   return (
     <>
@@ -26,6 +27,7 @@ function FeaturePage({
         feature={feature}
         title={title}
         viewerAuthor={viewerAuthor}
+        viewerCard={viewerCard}
       />
     </>
   );
