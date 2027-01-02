@@ -19,10 +19,10 @@
   let { data }: { data: PageData } = $props();
 
   const BUZZ_DASHBOARD_URL = 'https://civitai.com/user/buzz-dashboard';
-  // Payout onboarding is gated on settled cash so we don't push creators into a Tipalti signup (which bills us
-  // per account) before they can actually withdraw. Once they clear that, prompt setup.
-  // cash balances are USD cents; settled is the withdrawable balance.
-  const canSetUpPayout = $derived(!!data.cash && data.cash.settled >= MIN_WITHDRAWAL_AMOUNT);
+  const SUPPORT_URL = 'https://civitai.com/support';
+  // Creators cannot start payout setup themselves: the main app's monthly job invites those who banked Buzz the
+  // month before. cash balances are USD cents; settled is the withdrawable balance.
+  const hasMinimumCash = $derived(!!data.cash && data.cash.settled >= MIN_WITHDRAWAL_AMOUNT);
 
   const tier = $derived(data.membership.tier);
   const isMember = $derived(data.membership.isMember);
@@ -94,8 +94,8 @@
         <Badge variant="default" class="ml-auto">Active</Badge>
       {:else if data.payout === 'pending'}
         <Badge variant="secondary" class="ml-auto">Pending setup</Badge>
-      {:else if canSetUpPayout}
-        <Badge variant="secondary" class="ml-auto">Ready to set up</Badge>
+      {:else if hasMinimumCash}
+        <Badge variant="secondary" class="ml-auto">By invitation</Badge>
       {:else}
         <Badge variant="outline" class="ml-auto">Locked</Badge>
       {/if}
@@ -108,18 +108,24 @@
         {:else if data.payout === 'pending'}
           Your payout onboarding is started but not finished — complete it to withdraw earnings as
           cash.
-        {:else if canSetUpPayout}
+        {:else if hasMinimumCash}
           You have <strong class="text-green-5"
             >{formatAmount(data.cash?.settled ?? 0, 'cashSettled')}</strong
-          > in settled cash ready to withdraw. Set up payouts to cash out.
+          >
+          in settled cash. Payout setup is by invitation: if you banked Buzz last month and have more
+          than ${centsToUsd(MIN_WITHDRAWAL_AMOUNT)} ready to withdraw, you should get an email invitation
+          at the end of this month. If your cash comes from license fees, please
+          <a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer" class="underline"
+            >contact support</a
+          >.
         {:else}
-          Payout setup unlocks once you have <strong class="text-white"
+          You need at least <strong class="text-white"
             >${centsToUsd(MIN_WITHDRAWAL_AMOUNT)} in settled cash</strong
           >
-          ready to withdraw — so there's nothing to set up yet.
+          to withdraw, so there's nothing to set up yet.
         {/if}
       </p>
-      {#if data.payout !== 'not_set_up' || canSetUpPayout}
+      {#if data.payout !== 'not_set_up'}
         <div>
           <Button
             href={BUZZ_DASHBOARD_URL}
@@ -128,11 +134,7 @@
             variant="secondary"
             size="sm"
           >
-            {data.payout === 'active'
-              ? 'Manage payouts'
-              : data.payout === 'pending'
-                ? 'Continue payout setup'
-                : 'Set up payouts'}
+            {data.payout === 'active' ? 'Manage payouts' : 'Continue payout setup'}
           </Button>
         </div>
       {/if}

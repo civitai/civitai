@@ -978,10 +978,18 @@ const WithdrawCashCard = () => {
                 <div className="flex items-center gap-2">
                   <IconBuildingBank size={24} className="shrink-0" />
                   <div className="flex flex-1 flex-col">
-                    <p className="text-sm font-bold leading-tight">Withdrawal setup coming soon</p>
+                    <p className="text-sm font-bold leading-tight">
+                      Withdrawal setup is by invitation
+                    </p>
                     <p className="text-sm leading-tight">
-                      You&apos;ll receive an email invitation to set up your withdrawal method at
-                      the end of the month.
+                      If you banked Buzz last month and have more than $
+                      {formatPriceForDisplay(MIN_WITHDRAWAL_AMOUNT, 'USD', { decimals: false })}{' '}
+                      ready to withdraw, you should get an email invitation at the end of this
+                      month. If your cash comes from license fees, please{' '}
+                      <Anchor href="/support" inherit>
+                        contact support
+                      </Anchor>
+                      .
                     </p>
                   </div>
                 </div>
