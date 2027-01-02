@@ -133,6 +133,10 @@ export function DeleteCard({ flat }: { flat?: boolean } = {}) {
             )}
             <List.Item>You&apos;ll lose any Buzz you have left</List.Item>
           </List>
+          <Text size="sm">
+            If you have Creator Program earnings you haven&apos;t withdrawn, withdraw them before
+            you delete your account.
+          </Text>
           <Alert color="red" variant="light">
             <Text size="sm" fw={500}>
               {hasActiveMembership

@@ -77,6 +77,8 @@ describe('DeleteCard warning step', () => {
     'Your active Membership will be permanently canceled',
     'Any remaining Membership time will be permanently removed',
   ];
+  const EARNINGS_LINE =
+    "If you have Creator Program earnings you haven't withdrawn, withdraw them before you delete your account.";
   const contentStep = () => page.getByRole('radio', { name: 'Delete them' });
   const expectText = (text: string) =>
     expect.element(page.getByText(text, { exact: true })).toBeInTheDocument();
@@ -90,6 +92,7 @@ describe('DeleteCard warning step', () => {
     await expectText('Before you delete your account');
     await expectText('If you delete your account:');
     await expectText("You'll lose any Buzz you have left");
+    await expectText(EARNINGS_LINE);
     await expectText(
       "This cannot be undone. After deletion, your Buzz can't be restored or moved to another account, and we don't refund it unless the law requires it."
     );
@@ -114,6 +117,7 @@ describe('DeleteCard warning step', () => {
     await expectText('If you delete your account:');
     for (const line of MEMBERSHIP_LINES) await expectText(line);
     await expectText("You'll lose any Buzz you have left");
+    await expectText(EARNINGS_LINE);
     await expectText(
       "This cannot be undone. After deletion, your Membership and Buzz can't be restored or moved to another account, and we don't refund them unless the law requires it."
     );
