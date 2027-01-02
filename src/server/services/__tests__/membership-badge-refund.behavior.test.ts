@@ -408,6 +408,17 @@ describe('a refunded monthly card membership', () => {
     expect(await held()).toEqual([]);
   });
 
+  // membership-extend.service.ts moves the renewal date, so no period lines up with the paid one.
+  it.each([
+    ['during them', '2027-01-12T09:00:00Z', '2027-02-15T10:00:00Z', '2027-01-14T12:00:00Z'],
+    ['after renewing', '2027-02-15T10:00:00Z', '2027-03-15T10:00:00Z', '2027-02-16T12:00:00Z'],
+  ])('loses them after free days from a moderator, %s', async (_when, start, end, at) => {
+    await subscribe({ ...silver, startedAt: silver.start, start, end });
+    await give('2027-01-05T23:00:00Z', [JAN.bronze, JAN.silver]);
+    await refund(silver, at);
+    expect(await held()).toEqual([]);
+  });
+
   it('goes by the plan line of the invoice, not by prorations', async () => {
     await subscribe(silver);
     await give('2027-01-05T23:00:00Z', [JAN.bronze, JAN.silver, JAN.gold]);
@@ -457,6 +468,24 @@ describe('a refunded yearly card membership', () => {
 
     await grant('2027-02-10 10:00');
     expect(await held()).toEqual([NAMEPLATE]);
+  });
+
+  it('loses every badge when the year and its upgrade are both refunded, old plan first', async () => {
+    const upgrade: Membership = { ...yearly, tier: 'gold', start: '2027-01-20T14:00:00Z' };
+    await history({
+      ...yearly,
+      status: 'canceled',
+      endedAt: upgrade.start,
+      closedAt: upgrade.start,
+      closedReason: 'plan-changed',
+    });
+    await subscribe({ ...upgrade, end: '2028-01-20T14:00:00Z' });
+    await give('2026-12-10T23:00:00Z', [DEC.bronze, DEC.silver]);
+    await give('2027-01-10T10:00:00Z', [JAN.bronze, JAN.silver]);
+    await give('2027-01-20T23:00:00Z', [JAN.gold]);
+    await refund(yearly, '2027-01-25T12:00:00Z', { invoiceId: 'in_old' });
+    await refund(upgrade, '2027-01-25T12:05:00Z', { invoiceId: 'in_new' });
+    expect(await held()).toEqual([]);
   });
 
   it('keeps the badge of the month the next paid year began in', async () => {

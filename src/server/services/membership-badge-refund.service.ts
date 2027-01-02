@@ -34,14 +34,13 @@ export async function removeRefundedMembershipBadges(invoiceId: string | null = 
     WHERE uc."userId" = refund."userId"
       AND uc."cosmeticId" = ANY(refund."cosmeticIds")
       AND uc."claimKey" = 'claimed'
-      -- From the month's first refunded period: with two refunds, a badge the first one left because
+      -- From the member's first refunded period: with two refunds, a badge the first one left because
       -- the other membership earned it too was obtained before the second period. The minute is for
       -- the clocks: Stripe's for the period, ours for obtainedAt.
       AND uc."obtainedAt" >= (
         SELECT MIN(r."periodStart")
         FROM "MembershipBadgeRefund" r
         WHERE r."userId" = refund."userId"
-          AND date_trunc('month', r."periodStart") = date_trunc('month', refund."periodStart")
       ) - interval '1 minute'
       AND uc."obtainedAt" < refund."createdAt"
       AND (${invoiceId}::text IS NULL OR refund."invoiceId" = ${invoiceId}::text)
@@ -127,16 +126,17 @@ export async function refundMembershipBadges({
           FROM "CustomerSubscriptionHistory" other
           JOIN "Product" op ON op.id = other."productId"
           LEFT JOIN "Price" price ON price.id = other."priceId"
+          CROSS JOIN LATERAL (
+            SELECT CASE
+              WHEN price."interval" = 'year' THEN interval '1 year'
+              ELSE interval '1 month'
+            END AS length
+          ) plan
           -- The last period it started by the end of the badge's month.
           CROSS JOIN LATERAL (
-            SELECT other."currentPeriodStart"
-              - k * CASE WHEN price."interval" = 'year' THEN interval '1 year' ELSE interval '1 month' END
-              AS start, k
+            SELECT other."currentPeriodStart" - k * plan.length AS start, k
             FROM generate_series(0, 120) k
-            WHERE (
-              other."currentPeriodStart"
-                - k * CASE WHEN price."interval" = 'year' THEN interval '1 year' ELSE interval '1 month' END
-            )::date <= c."availableEnd"::date
+            WHERE (other."currentPeriodStart" - k * plan.length)::date <= c."availableEnd"::date
             ORDER BY k
             LIMIT 1
           ) period
@@ -181,6 +181,14 @@ export async function refundMembershipBadges({
                     AND r."periodStart"::time = period.start::time
                     AND r."periodStart" BETWEEN period.start - interval '3 days'
                       AND period.start + interval '3 days'
+                  )
+                  -- Free days from a moderator move the renewal date, so the period counted back
+                  -- is not one that was paid for. It is the refunded one if the two overlap.
+                  OR (
+                    r."periodStart" >= other."startedAt" - interval '1 minute'
+                    AND r."periodStart" < other."currentPeriodStart"
+                    AND r."periodStart" + plan.length - interval '3 days' > period.start
+                    AND period.start + plan.length - interval '3 days' > r."periodStart"
                   )
                 )
             )
