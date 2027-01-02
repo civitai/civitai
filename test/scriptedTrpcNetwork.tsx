@@ -17,10 +17,10 @@ export type ScriptedAnswer = (path: string, input: unknown) => unknown;
 const SCRIPTED_ERROR = Symbol('scripted tRPC error');
 
 /** An answer that fails the operation the way the server would, with this tRPC error code. */
-export function scriptedError(code: string, message = code) {
+export function scriptedError(code: string, message = code, httpStatus = 0) {
   return {
     [SCRIPTED_ERROR]: true,
-    error: { message, code: -32000, data: { code, httpStatus: 0, path: '' } },
+    error: { message, code: -32000, data: { code, httpStatus, path: '' } },
   };
 }
 

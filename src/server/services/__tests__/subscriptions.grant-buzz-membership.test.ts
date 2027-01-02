@@ -40,6 +40,7 @@ import {
   grantBuzzPurchaseMembership,
   purchaseMembershipWithBuzz,
 } from '~/server/services/subscriptions.service';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { createFakeBuzzLedger } from './buzz-ledger.fake';
 
 const USER_ID = 77;
@@ -388,20 +389,26 @@ describe('a Buzz purchase and a gold grant share one slot', () => {
     if (row) row.currentPeriodEnd = new Date(Date.now() - 86_400_000);
   };
 
-  it('keeps the gold grant keys through a Buzz purchase, so the old key still answers already', async () => {
+  it('keeps only the gold grant keys through a Buzz purchase, so the old key still answers already', async () => {
     await grantBuzzPurchaseMembership({
       userId: USER_ID,
       tier: 'silver',
       idempotencyKey: 'knights-shop:key-K',
     });
     lapse();
+    Object.assign(row!.metadata, { renewalEmailSent: true });
     await purchaseMembershipWithBuzz({
       userId: USER_ID,
       priceId: 'p',
       buzzType: 'green',
       idempotencyKey: KEY,
     });
-    expect(row?.metadata.grantKeys?.[0]).toBe('knights-shop:key-K');
+    expect(row?.metadata).toEqual({
+      grantKeys: [
+        'knights-shop:key-K',
+        `buzz-membership:${USER_ID}:civitai-buzz-silver-monthly:green:${KEY}`,
+      ],
+    });
     lapse();
 
     const retry = await grantBuzzPurchaseMembership({
@@ -655,6 +662,39 @@ describe('a Buzz purchase under its payment key', () => {
     expect(await running()).toBe(0);
   });
 
+  // The browser drops its key on a 4xx, so only a refusal that settled the charge may be one (PR #13174).
+  it('answers a 400 for an active membership, and for no other refusal or failure', async () => {
+    const { subscriptionsRouter } = await import('~/server/routers/subscriptions.router');
+    const caller = subscriptionsRouter.createCaller({
+      user: { id: USER_ID },
+      acceptableOrigin: true,
+      tokenScope: TokenScope.Full,
+      apiKeyId: null,
+      req: { headers: {} },
+      res: { setHeader: () => undefined },
+      cache: { edgeTTL: 0 },
+      features: { isGreen: true, buzzMemberships: true },
+    } as never);
+    const purchase = () => caller.purchaseWithBuzz({ priceId: 'p', idempotencyKey: newKey() });
+
+    await purchase();
+    await expect(purchase()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('You already have an active membership'),
+    });
+
+    await end();
+    failNextGrant = true;
+    await expect(purchase()).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    await h.pg.exec(`UPDATE "Product" SET active = false`);
+    try {
+      await expect(purchase()).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    } finally {
+      await h.pg.exec(`UPDATE "Product" SET active = true`);
+    }
+  });
+
   it('refunds a failed grant once, and charges the next purchase on its own', async () => {
     const key = newKey();
     failNextGrant = true;
@@ -704,7 +744,7 @@ describe('a Buzz purchase under its payment key', () => {
     expect(money()).toEqual({ charges: 2, refunds: 0 });
   });
 
-  // Decision: a used key stays used, so the history rows are read as well as the live row. Do not drop that lookup.
+  // Decision: a used key stays used, so the history rows are read as well as the live row. Do not drop that lookup (PR #13174).
   it('refuses a used key after 20 newer purchases', async () => {
     const old = newKey();
     await buy(old);

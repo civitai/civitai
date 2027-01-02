@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
-import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
+import { ScriptedTrpcNetwork, scriptedError } from '../../../test/scriptedTrpcNetwork';
 
 vi.mock('next/router', () => {
   const router = { query: {}, push: vi.fn(), replace: vi.fn() };
@@ -30,6 +30,8 @@ const product = {
 let sent: unknown[];
 /** Whether the network has answered the balance query, which the button's click guard reads. */
 let balanceAnswered: boolean;
+/** The answers to the next purchases; `{ ok: true }` once used up. */
+let purchaseAnswers: unknown[];
 
 function answer(path: string, input: unknown) {
   if (path === 'buzz.getBuzzAccount') {
@@ -39,7 +41,7 @@ function answer(path: string, input: unknown) {
   if (path === 'user.getUsageLimitTiers') return [];
   if (path === 'subscriptions.purchaseWithBuzz') {
     sent.push(input);
-    return { ok: true };
+    return purchaseAnswers.shift() ?? { ok: true };
   }
   return undefined;
 }
@@ -85,6 +87,7 @@ describe('PlanCard: Buzz membership purchase', () => {
   beforeEach(() => {
     sent = [];
     balanceAnswered = false;
+    purchaseAnswers = [];
   });
   afterEach(() => {
     dialogStore.closeAll();
@@ -115,6 +118,30 @@ describe('PlanCard: Buzz membership purchase', () => {
     });
     await new Promise((r) => setTimeout(r, 100));
     expect(sent).toHaveLength(1);
+  });
+
+  // Same key after a lost answer: a new one would charge a second time (PR #13174).
+  test.each([
+    [
+      'keeps its key for a retry after a failure that may have charged',
+      'INTERNAL_SERVER_ERROR',
+      500,
+      1,
+    ],
+    ['takes a new key after the server declined', 'BAD_REQUEST', 400, 2],
+  ])('%s', async (_, code, httpStatus, keys) => {
+    purchaseAnswers = [scriptedError(code, code, httpStatus)];
+    renderCard();
+    for (const sends of [1, 2]) {
+      await clickBuy();
+      await userEvent.click(page.getByRole('button', { name: 'Pay with Buzz' }));
+      await vi.waitFor(() => expect(sent).toHaveLength(sends));
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    }
+
+    expect(
+      new Set(sent.map((input) => (input as { idempotencyKey: string }).idempotencyKey)).size
+    ).toBe(keys);
   });
 
   test('cancel sends nothing', async () => {

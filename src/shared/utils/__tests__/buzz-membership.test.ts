@@ -77,7 +77,7 @@ describe('purchaseMembershipWithBuzzSchema', () => {
     expect(parsed).not.toHaveProperty('buzzType');
   });
 
-  // Decision: the key stays a uuid, like every payment key. Do not loosen it to a plain string.
+  // Decision: the key stays a uuid, like every payment key. Do not loosen it to a plain string (PR #13174).
   it('refuses a payment key that is not a uuid', () => {
     const parse = (idempotencyKey: string) =>
       purchaseMembershipWithBuzzSchema.safeParse({ priceId, idempotencyKey }).success;
