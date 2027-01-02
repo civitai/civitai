@@ -3,7 +3,7 @@ import { Popover } from '~/components/MantineOverlays';
 import { IconMoodSmile } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { MouseEvent as ReactMouseEvent, ReactElement } from 'react';
-import { cloneElement, isValidElement, useMemo, useState } from 'react';
+import { cloneElement, isValidElement, useEffect, useMemo, useState } from 'react';
 import type { ResolvedSticker } from '~/components/Sticker/sticker.util';
 import { useOwnedSticker } from '~/components/Sticker/sticker.util';
 import { StickerPickerTile } from '~/components/Sticker/StickerPickerTile';
@@ -13,6 +13,7 @@ import { useHoverCapable } from '~/components/UserAvatar/UserHoverCard';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { StickerSurface } from '~/shared/utils/sticker-token';
 import { STICKER_SURFACES, rankStickerMatch } from '~/shared/utils/sticker-token';
+import type { BaseEmoji } from '~/shared/constants/base-emoji';
 import { BASE_EMOJI } from '~/shared/constants/base-emoji';
 import { trpc } from '~/utils/trpc';
 
@@ -31,14 +32,19 @@ const PICKER_BODY_HEIGHT = 'h-[280px]';
 export function StickerPicker({
   onSelect,
   onSelectEmoji,
+  allEmoji,
+  onOpenedChange,
   surface = 'comment',
   target,
   disabled,
   position = 'top-end',
 }: {
   onSelect: (sticker: ResolvedSticker) => void;
-  /** Supplying this adds the free base-emoji tab; surfaces without it stay sticker-only. */
+  /** Supplying this adds the free emoji tab; surfaces without it stay sticker-only. */
   onSelectEmoji?: (char: string) => void;
+  /** Offer the full emoji list (no skin-tone variants), loaded on first open, not the base set. */
+  allEmoji?: boolean;
+  onOpenedChange?: (opened: boolean) => void;
   /** Balances are only meaningful where placements are charged. */
   surface?: StickerSurface;
   target?: React.ReactNode;
@@ -47,7 +53,11 @@ export function StickerPicker({
 }) {
   const features = useFeatureFlags();
   const hoverCapable = useHoverCapable();
-  const [opened, setOpened] = useState(false);
+  const [opened, setOpenedState] = useState(false);
+  const setOpened = (next: boolean) => {
+    setOpenedState(next);
+    onOpenedChange?.(next);
+  };
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<'emoji' | 'sticker'>('emoji');
   // The sticker the author just tried to place with nothing left. Offering the
@@ -77,12 +87,24 @@ export function StickerPicker({
     return sticker.filter((x) => rankStickerMatch(needle, x.slug, x.name) !== null);
   }, [sticker, query]);
 
+  const [everyEmoji, setEveryEmoji] = useState<BaseEmoji[]>();
+  useEffect(() => {
+    if (!allEmoji || !everOpened) return;
+    // On failure this picker keeps the base set, even when reopened.
+    import('~/shared/constants/all-emoji.json')
+      .then(({ default: all }) =>
+        setEveryEmoji(all.emoji.map(([char, slug, keywords]) => ({ char, slug, keywords })))
+      )
+      .catch(() => undefined);
+  }, [allEmoji, everOpened]);
+  const emojiSet = everyEmoji ?? BASE_EMOJI;
+
   const withEmoji = !!onSelectEmoji;
   const emoji = useMemo(() => {
     const needle = query.trim().toLowerCase().replace(/^:|:$/g, '');
-    if (!needle) return BASE_EMOJI;
-    return BASE_EMOJI.filter((e) => rankStickerMatch(needle, e.slug, e.keywords) !== null);
-  }, [query]);
+    if (!needle) return emojiSet;
+    return emojiSet.filter((e) => rankStickerMatch(needle, e.slug, e.keywords) !== null);
+  }, [query, emojiSet]);
 
   // Gated at the single mount point every surface shares, so chat and the RTE
   // toolbar can't drift. Rendering is unaffected — that lives in <Sticker>.
@@ -113,7 +135,7 @@ export function StickerPicker({
               onClick?: () => void;
               onMouseDown?: (e: ReactMouseEvent) => void;
             }>,
-            { onClick: () => setOpened((o) => !o), onMouseDown: keepComposerFocus }
+            { onClick: () => setOpened(!opened), onMouseDown: keepComposerFocus }
           )
         ) : (
           <LegacyActionIcon
@@ -121,7 +143,7 @@ export function StickerPicker({
             color="gray"
             disabled={disabled}
             aria-label="Insert sticker"
-            onClick={() => setOpened((o) => !o)}
+            onClick={() => setOpened(!opened)}
             onMouseDown={keepComposerFocus}
           >
             <IconMoodSmile />

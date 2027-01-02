@@ -4,8 +4,8 @@ Working plan for ClickUp `868kguhpy`, built against Ellie's mockup (*Civitai Cha
 Mockup*, 2026-08-01) and the 2026-08-12 product call. Companion to
 [chat-system.md](chat-system.md), which describes the system as it exists today.
 
-Not everything in the mockup is in this plan. Reactions depend on the cosmetics work in
-`868kk3t0t` (Entity Reactions V2) and are tracked there. Stickers, the base emoji pack and chat
+Not everything in the mockup is in this plan. Message reactions were built separately; see
+[chat-system.md](chat-system.md#reactions). Stickers, the base emoji pack and chat
 themes are built here. This plan covers the slices that are buildable against the chat system as
 it stands:
 

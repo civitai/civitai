@@ -87,9 +87,20 @@ export const getInfiniteMessagesInput = infiniteQuerySchema.merge(
   z.object({
     chatId: z.number(),
     sortDirection: z.enum(['asc', 'desc']).optional().default('desc'),
-    limit: z.coerce.number().min(1).default(50),
+    limit: z.coerce.number().min(1).max(200).default(50),
   })
 );
+
+/** Room for the longest standard emoji and for any sticker key. */
+export const MAX_CHAT_REACTION_LENGTH = 64;
+
+export type SetChatReactionInput = z.infer<typeof setChatReactionInput>;
+export const setChatReactionInput = z.object({
+  messageId: z.number(),
+  /** An emoji, or `sticker:<cosmeticId>`. */
+  reaction: z.string().min(1).max(MAX_CHAT_REACTION_LENGTH),
+  active: z.boolean(),
+});
 
 export type GetMessageByIdInput = z.infer<typeof getMessageByIdInput>;
 export const getMessageByIdInput = z.object({

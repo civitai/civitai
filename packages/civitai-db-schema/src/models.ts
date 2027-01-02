@@ -4820,6 +4820,7 @@ export interface ChatMessage {
   referenceMessages?: ChatMessage[];
   lastViewedMessages?: ChatMember[];
   edits?: ChatMessageEdit[];
+  reactions?: ChatMessageReaction[];
 }
 
 export interface ChatMessageEdit {
@@ -4828,6 +4829,15 @@ export interface ChatMessageEdit {
   editorId: number;
   previousContent: string;
   createdAt: Date;
+  message?: ChatMessage;
+}
+
+export interface ChatMessageReaction {
+  messageId: number;
+  userId: number;
+  reaction: string;
+  createdAt: Date;
+  removedAt: Date | null;
   message?: ChatMessage;
 }
 

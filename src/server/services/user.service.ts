@@ -2374,6 +2374,7 @@ export const removeAllContent = async ({
     () => dbWrite.$executeRaw`DELETE FROM "Model" WHERE "userId" = ${id}`
   );
   await dbWrite.$executeRaw`DELETE FROM "ChatMessage" WHERE "userId" = ${id}`;
+  await dbWrite.$executeRaw`DELETE FROM "ChatMessageReaction" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMember" WHERE "userId" = ${id}`;
   // Rows, storage objects and caches; then any image uploaded since the list was read.
   await deleteImages(

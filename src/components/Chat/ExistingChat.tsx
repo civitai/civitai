@@ -62,10 +62,17 @@ import { useCurrentDomainHosts } from '~/hooks/useCurrentDomainHref';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useSignalContext } from '~/components/Signals/SignalsProvider';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
+import { useHoverCapable } from '~/components/UserAvatar/UserHoverCard';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { SignalMessages } from '~/server/common/enums';
 import type { isTypingOutput } from '~/server/schema/chat.schema';
+import {
+  MessageReactions,
+  ReactButton,
+  reactionStickerIds,
+} from '~/components/Chat/MessageReactions';
 import { ChatMemberMenu } from '~/components/Chat/ChatMemberMenu';
 import { activeMemberStatuses, filterBlockedChatMessages } from '~/shared/utils/chat';
 import { ChatMemberStatus, ChatMessageType } from '~/shared/utils/prisma/enums';
@@ -1278,6 +1285,7 @@ function DisplayMessages({
         visibleChats.flatMap((c) => [
           ...parseStickerIds(c.content),
           ...(c.referenceMessage ? parseStickerIds(c.referenceMessage.content) : []),
+          ...reactionStickerIds(c.reactions),
         ])
       ),
     ],
@@ -1288,6 +1296,11 @@ function DisplayMessages({
 
   const rowFlags = useMemo(() => getMessageRowFlags(visibleChats), [visibleChats]);
   const bubbles = useChatLayout() === 'bubbles';
+
+  const canReact = useFeatureFlags().chatReactions;
+  const hoverCapable = useHoverCapable();
+  // The message whose actions stay up: tapped on a touch screen, or with its reaction picker open.
+  const [activeId, setActiveId] = useState<number>();
 
   return (
     <StickerProvider ids={stickerIds}>
@@ -1339,7 +1352,19 @@ function DisplayMessages({
                     className={clsx(classes.messageRow, {
                       [classes.grouped]: !showHeader,
                       [classes.newSender]: isNewSender,
+                      [classes.active]: activeId === c.id,
                     })}
+                    onClick={
+                      canReact && !hoverCapable
+                        ? (e) => {
+                            // A portalled picker's clicks bubble here through React, not the DOM.
+                            const target = e.target as HTMLElement;
+                            if (!e.currentTarget.contains(target) || target.closest('a, button'))
+                              return;
+                            setActiveId(activeId === c.id ? undefined : c.id);
+                          }
+                        : undefined
+                    }
                   >
                     {showHeader && (
                       <Group gap={8} align="center" wrap="nowrap" className={classes.messageHead}>
@@ -1400,9 +1425,22 @@ function DisplayMessages({
                           {!!c.editedAt && <span className={classes.editedTag}>edited</span>}
                         </div>
                       </Tooltip>
+                      {canReact && (
+                        <MessageReactions
+                          message={c}
+                          members={tChat?.chatMembers}
+                          blockedIds={blockedIdSet}
+                        />
+                      )}
                     </div>
 
                     <div className={classes.messageActions}>
+                      {canReact && !currentUser?.muted && (
+                        <ReactButton
+                          message={c}
+                          onOpenedChange={(opened) => setActiveId(opened ? c.id : undefined)}
+                        />
+                      )}
                       <Tooltip label="Reply" withArrow openDelay={350}>
                         <LegacyActionIcon
                           size="sm"

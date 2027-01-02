@@ -179,6 +179,7 @@ const EVIDENCE = [
   'Post',
   'Model',
   'ChatMessage',
+  'ChatMessageReaction',
   'ChatMember',
 ];
 /** Every table seeded with one row per account. */

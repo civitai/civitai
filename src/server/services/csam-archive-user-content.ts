@@ -78,7 +78,7 @@ type Reader = (
  * `ServiceOffering` has `(sellerId, status)`, `ServiceDealReview` `(sellerId, publishedAt)` and none on
  * `buyerId`. `PostText`, `Question` and `Answer` have none and
  * are small. For `ChatMessage`, see `chatMessages`. Reads use the read pool `db`, except the
- * `chatMessages` author pass and its edit reads, which use `authorDb` (see `authorPassPool`).
+ * `chatMessages` author pass and its edit and reaction reads, which use `authorDb` (see `authorPassPool`).
  */
 export const userContentReaders: { name: string; rows: Reader }[] = [
   {
@@ -350,7 +350,8 @@ const CHAT_MESSAGE_COLUMNS = [
 /**
  * Every message, from either side and including deleted ones, in each chat the user has a
  * membership row in, whatever its status, in chat then id order; then, in id order, every message
- * the user wrote in a chat they have no membership row in. Each carries the text its edits replaced.
+ * the user wrote in a chat they have no membership row in. Each carries the text its edits replaced
+ * and its reactions.
  *
  * Member chats are paged per chat. The `(chatId, id)` index is partial on undeleted messages, so it
  * cannot serve this read: each page sorts the chat's messages, which only a very long chat feels.
@@ -372,7 +373,7 @@ async function* chatMessages(
     .execute();
   const memberChats = [...new Set(memberships.map((m) => m.chatId))];
   for (const chatId of memberChats)
-    yield* withEdits(
+    yield* withHistory(
       db,
       userId,
       scanPagesById(({ afterId, take }) => {
@@ -390,7 +391,7 @@ async function* chatMessages(
   // Given `incomplete`, this pass fails soft: the scan can outlast the statement timeout, and
   // losing every other section to it is the worse outcome. Rows already yielded stay.
   try {
-    yield* withEdits(
+    yield* withHistory(
       authorDb,
       userId,
       outsideChats(
@@ -445,8 +446,8 @@ async function* outsideChats<T extends { chatId: number }>(
   }
 }
 
-/** Tags each message with its author side and the text each edit replaced, a page at a time. */
-async function* withEdits<T extends { id: number; userId: number }>(
+/** Tags each message with its author side, the text each edit replaced and its reactions, a page at a time. */
+async function* withHistory<T extends { id: number; userId: number }>(
   db: Db,
   userId: number,
   pages: AsyncIterable<T[]>
@@ -470,11 +471,31 @@ async function* withEdits<T extends { id: number; userId: number }>(
       list.push(edit);
       editsOf.set(messageId, list);
     }
+    // Taken-back reactions included: `removedAt` says which.
+    const reactions = await db
+      .selectFrom('ChatMessageReaction')
+      .select(['messageId', 'userId', 'reaction', 'createdAt', 'removedAt'])
+      .where(
+        'messageId',
+        'in',
+        page.map((m) => m.id)
+      )
+      .orderBy('messageId', 'asc')
+      .orderBy('createdAt', 'asc')
+      .orderBy('userId', 'asc')
+      .execute();
+    const reactionsOf = new Map<number, Omit<(typeof reactions)[number], 'messageId'>[]>();
+    for (const { messageId, ...reaction } of reactions) {
+      const list = reactionsOf.get(messageId) ?? [];
+      list.push(reaction);
+      reactionsOf.set(messageId, list);
+    }
     for (const row of page)
       yield {
         ...row,
         isReportedUser: row.userId === userId,
         previousVersions: editsOf.get(row.id) ?? [],
+        reactions: reactionsOf.get(row.id) ?? [],
       };
   }
 }

@@ -205,6 +205,11 @@ beforeAll(async () => {
       id SERIAL PRIMARY KEY, "messageId" INTEGER NOT NULL, "editorId" INTEGER NOT NULL,
       "previousContent" TEXT NOT NULL, "createdAt" TIMESTAMP(3) NOT NULL, secret TEXT
     );
+    CREATE TABLE "ChatMessageReaction" (
+      "messageId" INTEGER NOT NULL, "userId" INTEGER NOT NULL, reaction TEXT NOT NULL,
+      "createdAt" TIMESTAMP(3) NOT NULL, "removedAt" TIMESTAMP(3),
+      PRIMARY KEY ("messageId", "userId", reaction)
+    );
     CREATE TABLE "ChatMember" (
       id SERIAL PRIMARY KEY, "chatId" INTEGER NOT NULL, "userId" INTEGER NOT NULL,
       status TEXT NOT NULL DEFAULT 'Joined', "leftAt" TIMESTAMP(3)
@@ -231,6 +236,7 @@ beforeEach(async () => {
     'UserProfile',
     'TextScanHold',
     'ChatMessageEdit',
+    'ChatMessageReaction',
     'ChatMember',
     'ChatMessage',
   ];
@@ -443,6 +449,11 @@ describe('the archive text sections', () => {
         (33, 4, ${OTHER}, 'their draft', '2026-10-02 11:00', 'x'),
         (34, 2, ${OTHER}, 'not in scope', '2026-10-02 12:00', 'x'),
         (35, 17, ${ME}, 'before the edit', '2026-10-03 09:00', 'x')`);
+      // Message 2 is out of scope, as its edit above.
+      await pg.exec(`INSERT INTO "ChatMessageReaction" ("messageId", "userId", reaction, "createdAt", "removedAt") VALUES
+        (4, ${ME}, 'sticker:7', '2026-10-02 12:00', '2026-10-02 12:05'),
+        (4, ${OTHER}, '🔥', '2026-10-02 11:30', NULL),
+        (2, ${OTHER}, '🎉', '2026-10-02 12:00', NULL)`);
 
       const sent = queries.length;
       const rows = await read('chatMessages', ME);
@@ -490,6 +501,24 @@ describe('the archive text sections', () => {
         expect.objectContaining({ id: 33, previousContent: 'their draft' }),
       ]);
       expect(rows.find((r) => r.id === 1)?.previousVersions).toEqual([]);
+      expect(
+        rows.flatMap((r) => (r.reactions as object[]).map((x) => ({ on: r.id, ...x })))
+      ).toEqual([
+        {
+          on: 4,
+          userId: OTHER,
+          reaction: '🔥',
+          createdAt: new Date(Date.UTC(2026, 9, 2, 11, 30)),
+          removedAt: null,
+        },
+        {
+          on: 4,
+          userId: ME,
+          reaction: 'sticker:7',
+          createdAt: new Date(Date.UTC(2026, 9, 2, 12)),
+          removedAt: new Date(Date.UTC(2026, 9, 2, 12, 5)),
+        },
+      ]);
       expect(rows.find((r) => r.id === 17)).toMatchObject({
         content: 'kept',
         deletedAt: new Date(Date.UTC(2026, 9, 4)),
@@ -516,6 +545,7 @@ describe('the archive text sections', () => {
             'referenceMessageId',
             'isReportedUser',
             'previousVersions',
+            'reactions',
           ].sort()
         );
     });

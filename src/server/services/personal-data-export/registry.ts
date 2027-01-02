@@ -192,6 +192,7 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   Chat: { subject: ['ownerId'] },
   ChatMember: { subject: ['userId'] },
   ChatMessage: { subject: ['userId'] },
+  ChatMessageReaction: { subject: ['userId'] },
   BuildGuide: { subject: ['userId'] },
   UserPurchasedRewards: { subject: ['userId'] },
   ShopArtworkKeyOwner: { subject: ['userId'] },

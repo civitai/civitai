@@ -8421,6 +8421,7 @@ model ChatMessage {
   referenceMessages  ChatMessage[] @relation("referenceMessage")
   lastViewedMessages ChatMember[]
   edits              ChatMessageEdit[]
+  reactions          ChatMessageReaction[]
 
   @@index([chatId, id])
 }
@@ -8437,6 +8438,21 @@ model ChatMessageEdit {
   message         ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
   @@index([messageId, id])
+}
+
+/// One row per person, message and reaction. Taking it back sets `removedAt`; adding it again clears
+/// that and restarts `createdAt`.
+model ChatMessageReaction {
+  messageId Int
+  /// No relation, as on `ChatMessageEdit.editorId`.
+  userId    Int
+  /// An emoji, or `sticker:<cosmeticId>` (`reaction-key.ts`).
+  reaction  String
+  createdAt DateTime    @default(now())
+  removedAt DateTime? // hidden from members; kept for moderation
+  message   ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId, reaction])
 }
 
 model BuildGuide {

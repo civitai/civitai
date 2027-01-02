@@ -258,3 +258,15 @@ describe('removeAllContent and the bounty index', () => {
     expect(queued(bountiesIndex)).toEqual(del(702, 701));
   });
 });
+
+it("removeAllContent deletes the account's reactions on other people's chat messages", async () => {
+  await removeAllContent({ id: USER });
+
+  // Reactions on the account's own messages cascade; this removes the ones it left on other people's.
+  const statements = vi.mocked(dbMock.dbWrite.$executeRaw).mock.calls.map(flatten);
+  expect(
+    statements.filter((sql) => sql.text.includes('DELETE FROM "ChatMessageReaction"'))
+  ).toMatchObject([
+    { text: 'DELETE FROM "ChatMessageReaction" WHERE "userId" = $1', values: [USER] },
+  ]);
+});

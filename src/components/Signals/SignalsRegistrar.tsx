@@ -6,6 +6,7 @@ import { useReferralSignals } from '~/components/Referrals/ReferralSignals';
 import {
   useChatMembersUpdatedSignal,
   useChatMessageDeletedSignal,
+  useChatMessageReactionSignal,
   useChatMessageUpdatedSignal,
   useChatNewMessageSignal,
   useChatNewRoomSignal,
@@ -46,6 +47,7 @@ export function SignalsRegistrar() {
   useChatMembersUpdatedSignal();
   useChatMessageDeletedSignal();
   useChatMessageUpdatedSignal();
+  useChatMessageReactionSignal();
 
   useMetricSignalsListener();
 
