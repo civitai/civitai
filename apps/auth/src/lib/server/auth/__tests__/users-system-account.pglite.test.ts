@@ -155,6 +155,33 @@ describe('sign-in to an account nobody may sign in to', () => {
   });
 });
 
+describe('an account deleted while its sign-in is running', () => {
+  /** Deletes the account as soon as the sign-in makes the given write. */
+  const deleteAfter = (event: string) =>
+    pg.exec(`
+      CREATE FUNCTION delete_user() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN UPDATE "User" SET "deletedAt" = now() WHERE "deletedAt" IS NULL; RETURN NULL; END $$;
+      CREATE TRIGGER delete_user AFTER ${event} FOR EACH ROW EXECUTE FUNCTION delete_user();
+    `);
+
+  it('is refused by OAuth', async () => {
+    await seedAccount({});
+    await deleteAfter('INSERT ON "Account"');
+
+    await expect(findOrCreateUser('google', verifiedProfile)).rejects.toBeInstanceOf(
+      AccountSignInRefusedError
+    );
+  });
+
+  it('is refused by magic link', async () => {
+    await seedAccount({});
+    await pg.query(`UPDATE "User" SET "emailVerified" = NULL`);
+    await deleteAfter('UPDATE OF "emailVerified" ON "User"');
+
+    await expect(findOrCreateUserByEmail(EMAIL)).rejects.toBeInstanceOf(AccountSignInRefusedError);
+  });
+});
+
 describe('magic-link sign-in that may not create an account', () => {
   const userCount = async () => (await pg.query(`SELECT id FROM "User"`)).rows.length;
 

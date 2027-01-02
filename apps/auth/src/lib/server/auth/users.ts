@@ -210,6 +210,8 @@ export async function findOrCreateUser(
     .selectAll()
     .where('id', '=', userId)
     .executeTakeFirstOrThrow();
+  // Again: the account may have been deleted since it was matched.
+  assertMaySignIn(row);
 
   return toSessionUser(row);
 }
@@ -304,6 +306,7 @@ export async function findOrCreateUserByEmail(
       .set({ emailVerified: new Date() })
       .where('id', '=', userId)
       .where('emailVerified', 'is', null)
+      .where('deletedAt', 'is', null)
       .execute();
   }
 
@@ -312,6 +315,8 @@ export async function findOrCreateUserByEmail(
     .selectAll()
     .where('id', '=', userId)
     .executeTakeFirstOrThrow();
+  // Again: the account may have been deleted since it was matched.
+  assertMaySignIn(row);
 
   return toSessionUser(row);
 }

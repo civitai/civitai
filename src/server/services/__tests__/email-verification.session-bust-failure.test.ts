@@ -75,6 +75,11 @@ describe('confirmEmailChange', () => {
     await expect(confirmEmailChange(TOKEN)).resolves.toMatchObject({ success: true });
     // The email really was changed — that is what makes a 500 here a lie, not a warning.
     expect(dbMock.dbWrite.user.updateMany).toHaveBeenCalledTimes(1);
+    // The id too: without it this would write the address to every live account.
+    expect(dbMock.dbWrite.user.updateMany).toHaveBeenCalledWith({
+      where: { id: USER_ID, deletedAt: null },
+      data: { email: NEW_EMAIL, emailVerified: expect.any(Date) },
+    });
   });
 
   it('still FAILS when the email write itself fails', async () => {
