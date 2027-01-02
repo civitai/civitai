@@ -2698,16 +2698,6 @@ export const REDIS_SYS_KEYS = {
      */
     DELETED_USER_IMAGE_PURGE_LIMIT: 'system:deleted-user-image-purge-limit',
     KNIGHTS_V2_SOURCES: 'system:knights-v2-sources',
-    /*
-      Set of userIds whose grace-blocked images are waiting on the
-      restore-user-images job. `restoreUser` adds an id once its restore
-      transaction commits; the job drops it once the reversal runs out of rows
-      to claim. Only a worklist — `Image.metadata` holds the durable
-      breadcrumbs, so a lost set means the images stay hidden until
-      unblockAccountDeletionImages is called for that account again, not that
-      the reversal is unrecoverable.
-     */
-    PENDING_IMAGE_RESTORES: 'system:pending-image-restores',
     // `<prefix>:<key>` = the userId an image upload key was issued to (TTL 30 days). Written to
     // the cluster now (REDIS_KEYS.SYSTEM.UPLOAD_KEY_OWNER); read here only as the fallback for
     // records written before the move. Remove with that fallback, after

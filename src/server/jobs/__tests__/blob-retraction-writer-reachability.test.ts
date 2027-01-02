@@ -168,9 +168,6 @@ const { createImage, handleBlockImages } = await import('~/server/services/image
 const { trackModActivity } = await import('~/server/services/moderator.service');
 const { setTosViolationHandler } = await import('~/server/controllers/image.controller');
 const { toggleBan, softDeleteUser } = await import('~/server/services/user.service');
-const { countPendingAccountDeletionImageRestores } = await import(
-  '~/server/services/account-deletion-images'
-);
 const { processImageScanWorkflow } = await import('~/server/services/image-scan-result.service');
 const { removeBlockedImages, MODERATOR_TAKEDOWN_ACTIVITIES } = await import(
   '~/server/jobs/image-ingestion'
@@ -331,22 +328,6 @@ function readQuery(strings: TemplateStringsArray, ...values: unknown[]) {
     return store.queue
       .filter((q) => !ids.includes(q.entityId))
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
-  }
-
-  // `countPendingAccountDeletionImageRestores` — the read `restoreUser` gates the whole gallery
-  // restore on. Its `NOT IN (SELECT unnest(enum_range(...)))` sibling is the unreadable-breadcrumb
-  // audit inside `unblockAccountDeletionImages`, which is not driven here.
-  if (
-    sql.includes('SELECT COUNT(*)::int AS count') &&
-    sql.includes('FROM "Image"') &&
-    !sql.includes('NOT IN')
-  ) {
-    const [userId, keyA] = values as [number, string];
-    const present = presenceTest(sql, keyA);
-    const count = store.images.filter(
-      (i) => i.userId === userId && i.ingestion === 'Blocked' && !!i.metadata && present(i.metadata)
-    ).length;
-    return [{ count }];
   }
 
   // remove-blocked-images: the batch fetch of everything still blocked.
@@ -836,11 +817,9 @@ describe('who can reach blob retraction, driven through the real block writers',
     expect(retractionFor(10), 'a rating change was read as a takedown decision').toBe(false);
   });
 
-  // Not a retraction claim. `unblockAccountDeletionImages` restores an image on the presence of
-  // the grace breadcrumb ALONE, and its docstring promises it will not put back content a
-  // moderator hid — a promise that is false for any row marked first and blocked second, which is
-  // an ordinary ordering (self-delete with grace, report lands on day 3, moderator blocks). The
-  // block has to take the breadcrumb off for that promise to hold.
+  // Not a retraction claim. The grace breadcrumb alone marks a block as an account deletion's, so a
+  // moderator's block of a row marked first (self-delete with grace, report lands on day 3,
+  // moderator blocks) has to take it off.
   for (const [label, marker] of [
     ['a plausible value', 'Scanned'],
     ['JSON null', null],
@@ -861,7 +840,7 @@ describe('who can reach blob retraction, driven through the real block writers',
       ).toBe(false);
       expect(
         meta && PRIOR_INGESTION_KEY in meta,
-        'a later account restore would read this breadcrumb and un-block moderated content'
+        'the moderated row still reads as an account-deletion block'
       ).toBe(false);
       // Nothing else about the row's metadata may move — the strip names two keys, not the object.
       expect(meta).toEqual({ keepMe: 1 });
@@ -899,12 +878,12 @@ describe('who can reach blob retraction, driven through the real block writers',
     );
     expect(
       store.images.find((i) => i.id === 26)!.metadata,
-      'a later account restore would read this breadcrumb and un-block a TOS takedown'
+      'the TOS takedown still reads as an account-deletion block'
     ).toEqual({ keepMe: 5 });
   });
 
-  // A ban during the grace period makes the grace block permanent: the ban takes the breadcrumbs
-  // off rows the grace pass already blocked, so a later restore leaves the library blocked.
+  // A ban during the grace period takes the breadcrumbs off rows the grace pass already blocked, so
+  // the whole library reads as the ban's block.
   it('takes the grace breadcrumbs off a grace-blocked library when a ban removes its media', async () => {
     // The library as the grace pass leaves it: Blocked, Moderated, breadcrumbed.
     store.images.push(
@@ -919,13 +898,6 @@ describe('who can reach blob retraction, driven through the real block writers',
         metadata: { [PRIOR_INGESTION_KEY]: 'Pending', keepMe: 2 },
       })
     );
-
-    // Positive control on the reader the second half of this test rests on: before the ban it
-    // sees both rows, so a 0 afterwards means the ban moved it and not that it was never wired.
-    expect(
-      await countPendingAccountDeletionImageRestores(BANNED_USER),
-      'the restore count could not see the fixture at all'
-    ).toBe(2);
 
     await toggleBan({
       id: BANNED_USER,
@@ -942,15 +914,11 @@ describe('who can reach blob retraction, driven through the real block writers',
       expect(row.blockedFor).toBe(BlockedReason.Moderated);
       expect(
         row.metadata && PRIOR_INGESTION_KEY in row.metadata,
-        `a later account restore would un-block image ${id} while the ban stands`
+        `image ${id} still reads as an account-deletion block while the ban stands`
       ).toBe(false);
     }
     // The strip names two keys, not the object.
     expect(store.images.find((i) => i.id === 21)!.metadata).toEqual({ keepMe: 2 });
-    expect(
-      await countPendingAccountDeletionImageRestores(BANNED_USER),
-      'the restore path still sees images to bring back from a banned library'
-    ).toBe(0);
   });
 
   // A row breadcrumbed by the grace pass, then un-blocked by a moderator (`handleUnblockImages`
@@ -989,12 +957,12 @@ describe('who can reach blob retraction, driven through the real block writers',
       ).toBe('Blocked');
       expect(
         store.images.find((i) => i.id === 22)!.metadata,
-        'the ban blocked this row and left the breadcrumb that un-does the block'
+        'the ban blocked this row and left the grace breadcrumb on'
       ).toEqual({ keepMe: 3 });
       // …and its grace-blocked neighbour loses its own, staying blocked.
       expect(
         store.images.find((i) => i.id === 23)!.metadata,
-        'the ban left the breadcrumb that un-does a grace block on a banned library'
+        'the ban left the grace breadcrumb on a banned library'
       ).toEqual({});
       expect(store.images.find((i) => i.id === 23)!.ingestion).toBe('Blocked');
     });
@@ -1022,7 +990,7 @@ describe('who can reach blob retraction, driven through the real block writers',
       expect(row.blockedFor, `image ${id} was not CSAM-blocked`).toBe(BlockedReason.CSAM);
       expect(
         row.metadata && PRIOR_INGESTION_KEY in row.metadata,
-        `a later account restore would un-block CSAM-blocked image ${id}`
+        `CSAM-blocked image ${id} still reads as an account-deletion block`
       ).toBe(false);
     }
     expect(store.images.find((i) => i.id === 24)!.metadata).toEqual({ keepMe: 4 });

@@ -42,7 +42,7 @@ vi.mock('../../../../event-engine-common/services/metrics', () => ({
 vi.mock('../../../../event-engine-common/feeds', () => ({ ImagesFeed: class {} }));
 vi.mock('../../../../event-engine-common/services/cache', () => ({ CacheService: class {} }));
 
-const { deleteUser, restoreUser, toggleBan } = await import('~/server/services/user.service');
+const { deleteUser, toggleBan } = await import('~/server/services/user.service');
 
 const USER = 4242;
 const STALE = { tokenRevocation: { confirmedAt: '2026-01-01T00:00:00.000Z' } };
@@ -155,17 +155,6 @@ describe('deleting an account revokes its API tokens', () => {
       }
     ).data.meta;
     expect(meta.tokenRevocation).toBeUndefined();
-  });
-});
-
-describe('restoring an account', () => {
-  it('drops the cached generation token', async () => {
-    dbMock.dbWrite.user.findFirst
-      .mockResolvedValueOnce({ id: USER, deletedAt: new Date(), meta: {} } as never)
-      .mockResolvedValueOnce(null as never);
-    dbMock.dbWrite.$transaction.mockResolvedValue([{}, 0, 0, []] as never);
-    await restoreUser({ id: USER, username: 'someone', email: 'someone@example.test' } as never);
-    expect(forgetGenerationToken).toHaveBeenCalledWith(USER);
   });
 });
 

@@ -284,9 +284,8 @@ async function reportedOwnerHashes() {
 }
 
 /**
- * Accounts deleted through the moderator endpoint that stay deleted: at once for an immediate
- * removal, otherwise once the grace
- * a restore can undo has passed. A restore clears `deletedAt`.
+ * Accounts deleted through the moderator endpoint that are still deleted: at once for an
+ * immediate removal, otherwise once the image grace has passed.
  */
 async function erasedOwnerIds() {
   const owners = await dbWrite.$queryRaw<{ userId: number }[]>`

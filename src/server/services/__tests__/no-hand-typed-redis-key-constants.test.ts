@@ -86,19 +86,15 @@ import { mockPattern } from '~/__tests__/mocks/guarded-specifiers';
  *
  * 🔴 REMAINING DRIFT, ENUMERATED EXACTLY rather than estimated. Of the 32 literal-shape
  * files: 8 genuinely drifted constants across 4 files (base-event.sysredis-soft ×3,
- * health.runHealthChecks ×3, restore-user-images ×1, track.router.blockRender ×1) — all
+ * health.runHealthChecks ×3, track.router.blockRender ×1, one since deleted) — all
  * corrected 2026-08-26 in place, WITHOUT converting the mocks. The other flagged values are
  * legitimate: 5 deliberate `BLOCKS.TOKEN_RATE_LIMIT: 'rl'` stubs, and 3 files whose key
  * object is empty (`REDIS_KEYS: {}`) so they carry no constant to drift.
  *
- * Detectability is the thing to check before spending effort here: 15 of the 32 reference a
- * key value somewhere outside its own definition, but only `restore-user-images` had an
- * assertion pinned to a DRIFTED one — correcting the constant turned that suite red (2
- * failures, 'pending-restores' vs the real 'system:pending-image-restores') before its
- * assertions were updated. In every other file both the writer and the reader resolve the
- * same fake, so a wrong value is invisible to the suite and correcting it changes nothing
- * observable. Fixing the VALUE is cheap and removes false documentation; restructuring the
- * MOCK buys no assertion. Prefer the former.
+ * Detectability is the thing to check before spending effort here: in nearly every file both the
+ * writer and the reader resolve the same fake, so a wrong value is invisible to the suite and
+ * correcting it changes nothing observable. Fixing the VALUE is cheap and removes false
+ * documentation; restructuring the MOCK buys no assertion. Prefer the former.
  */
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..');
@@ -162,7 +158,6 @@ const HAND_TYPED_BASELINE: string[] = [
   'src/server/games/daily-challenge/__tests__/daily-challenge-utils.sysredis-soft.test.ts',
   'src/server/games/new-order/__tests__/cooldown.test.ts',
   'src/server/jobs/__tests__/cache-cleanup.test.ts',
-  'src/server/jobs/__tests__/restore-user-images.test.ts',
   'src/server/metrics/__tests__/base.metrics.test.ts',
   'src/server/orchestrator/__tests__/get-orchestrator-token.sysredis-soft.test.ts',
   'src/server/redis/__tests__/queues.test.ts',
@@ -269,6 +264,6 @@ describe('no hand-typed Redis key constants in a guarded mock', () => {
   // load-bearing, add the entry AND raise this number in the same commit, with a note saying
   // which it is. A raise is then a visible, reviewable claim rather than a silent one.
   it('the baseline is exactly the recorded size', () => {
-    expect(HAND_TYPED_BASELINE.length).toBe(47);
+    expect(HAND_TYPED_BASELINE.length).toBe(46);
   });
 });

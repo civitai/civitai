@@ -231,7 +231,6 @@ import { removeReplacedImages } from '~/server/jobs/remove-replaced-images';
 import { purgeFeedbackCaptures } from '~/server/jobs/purge-feedback-captures';
 import { imageStorageDeletes } from '~/server/jobs/image-storage-deletes';
 import { pendingDeletes } from '~/server/jobs/pending-deletes';
-import { restoreUserImages } from '~/server/jobs/restore-user-images';
 import { expireStrikesJob, processTimedUnmutesJob } from '~/server/jobs/process-strikes';
 import { processEnqueuedComicPanelsJob } from '~/server/jobs/process-enqueued-comic-panels';
 import { treeFarmLineJob } from '~/server/jobs/tree-farm-line';
@@ -272,7 +271,6 @@ export const jobs: Job[] = [
   ...applyDiscordRoles,
   userDeletedCleanup,
   removeDeletedUserImages,
-  restoreUserImages,
   ...leaderboardJobs,
   ingestImages,
   removeBlockedImages,

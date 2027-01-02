@@ -294,7 +294,7 @@ describe('a moderator re-rate', () => {
   });
 });
 
-// The tag-derived recompute: unblocks, appeal approvals and account restores reach it through
+// The tag-derived recompute: unblocks and appeal approvals reach it through
 // rerateLiftedImages, and its result can move an avatar across the safe-for-work gate either way.
 describe('a recompute of the rating from tags', () => {
   it('refreshes the cached profile picture of the user whose avatar was recomputed, after it', async () => {

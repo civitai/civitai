@@ -1,10 +1,10 @@
 import { Prisma } from '@prisma/client';
 
-export type ModelOwnershipReason = 'create' | 'transfer' | 'account-delete' | 'restore';
+export type ModelOwnershipReason = 'create' | 'transfer' | 'account-delete';
 
 /**
  * Records `userId` as an owner of every model `where` matches (over `"Model" m`). Run it in the same
- * transaction as the owner write: `restoreUser` reads it to find the models an account handed to the
+ * transaction as the owner write, so the history names the account that handed a model to the
  * placeholder owner.
  */
 export function recordModelOwnershipSql({

@@ -452,8 +452,8 @@ describe('a verdict on a report of an image a moderator already removed', () => 
     expect(unaction).toMatchObject({ success: true, closedReportIds: [report(GRACE)] });
   });
 
-  // A grace block is reversible: an account restore reads its breadcrumbs and un-blocks the image.
-  it('Remove on a grace-blocked image writes a real block, clearing what an account restore reads', async () => {
+  // The grace breadcrumbs mark a block as an account deletion's, not a moderator's.
+  it('Remove on a grace-blocked image writes a real block, clearing the grace breadcrumbs', async () => {
     const remove = await verdict('block', GRACE);
 
     const { metadata } = (

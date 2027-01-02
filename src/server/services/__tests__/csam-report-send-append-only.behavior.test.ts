@@ -618,7 +618,7 @@ describe('the block a filing makes in its own transaction', () => {
       // Through the one CSAM block every filing path runs.
       expect(sharedBlock).toHaveBeenCalledWith([imageId], expect.anything());
       expect(blocks).toEqual([[imageId]]);
-      // The grace breadcrumb goes with the block, or an account restore would un-block it.
+      // The grace breadcrumb goes with the block, or it would read as an account-deletion block.
       expect(await imageRow(imageId)).toEqual({
         ingestion: 'Blocked',
         blockedFor: 'CSAM',

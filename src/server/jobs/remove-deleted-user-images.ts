@@ -132,8 +132,8 @@ async function drainUser(
   let budgetUsed = 0;
 
   try {
-    // Joined rather than trusted from the worklist: that was read off a replica, so a
-    // restore (or replica lag) between the two would otherwise purge a live account.
+    // Joined rather than trusted from the worklist: that was read off a replica, and
+    // a live account must never be purged on a stale read.
     const images = await dbWrite.$queryRaw<{ id: number }[]>`
       SELECT i.id
       FROM "Image" i
@@ -152,7 +152,7 @@ async function drainUser(
       if (isCanceled())
         return { deletedImages, blockedImages: 0, budgetUsed, drained: false, canceled: true };
       // The id list is only as fresh as the fetch above, and the delete below is by id: without
-      // a re-read a restore landing mid-drain still costs the account every id already fetched.
+      // a re-read, an account no longer marked would still lose every id already fetched.
       if (!(await isStillMarkedForDeletion(userId)))
         return { deletedImages, blockedImages: 0, budgetUsed, drained: false, canceled: false };
 
@@ -199,7 +199,7 @@ async function drainUser(
       deletedPosts += deleted.length;
     }
 
-    // The gated DELETE affecting fewer rows than it targeted means the account came back mid-run.
+    // The gated DELETE affecting fewer rows than it targeted means a gate stopped matching mid-run.
     return {
       deletedImages,
       blockedImages: 0,
@@ -275,7 +275,7 @@ async function blockUserImages(
     for (const batch of chunk(images, DELETE_BATCH_SIZE)) {
       if (isCanceled())
         return { deletedImages: 0, blockedImages, budgetUsed, drained: false, canceled: true };
-      // The gate on the UPDATE keeps a restore from being written over; this keeps the run from
+      // The gate on the UPDATE keeps a live account from being written over; this keeps the run from
       // charging its whole budget to statements that now affect nothing.
       if (!(await isStillDeleted(userId)))
         return { deletedImages: 0, blockedImages, budgetUsed, drained: false, canceled: false };
@@ -285,7 +285,7 @@ async function blockUserImages(
       const touched: TouchedImage[] = [];
 
       if (hide.length) {
-        // An existing CSAM reason is kept, and the reason is recorded so a restore puts it back.
+        // An existing CSAM reason is kept, and the reason it had is recorded.
         // `@updatedAt` is stamped by the Prisma client, so raw SQL has to set it. The
         // `ingestion <> 'Blocked'` guard is what preserves the real prior ingestion in metadata —
         // re-running over an already-blocked row would record 'Blocked' as its own predecessor.

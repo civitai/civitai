@@ -110,7 +110,7 @@ beforeEach(async () => {
 });
 
 describe('a moderator re-rate of an image under an account-deletion grace block', () => {
-  it('records their rating, locked, for the account restore to put back', async () => {
+  it('records their rating, locked, in the grace markers', async () => {
     const graced = { accountDeletionPriorIngestion: 'Scanned', accountDeletionPriorNsfwLevel: 1 };
     await seed(NsfwLevel.Blocked, graced);
     dbMock.dbWrite.image.findUnique.mockResolvedValue({

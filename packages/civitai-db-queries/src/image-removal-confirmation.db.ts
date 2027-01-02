@@ -196,7 +196,7 @@ export async function holdSameReasonRemovals(opts: {
         .where('id', 'in', [...appeals.keys()])
         .where('ingestion', '=', 'Blocked')
         .where('blockedFor', '=', 'moderated')
-        // An account-deletion grace block looks the same but is undone if the account is restored.
+        // An account-deletion grace block looks the same but is no moderator's decision.
         .where(sql<boolean>`("metadata" -> 'accountDeletionPriorIngestion') IS NULL`)
         .execute()
     ).map((r) => r.id)

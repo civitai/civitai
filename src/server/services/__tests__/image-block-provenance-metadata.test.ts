@@ -249,7 +249,7 @@ describe('createImage', () => {
     });
   });
 
-  it('drops a client account-deletion prior state, which an account restore writes back', async () => {
+  it('drops a client account-deletion prior state, which marks a block as a deletion one', async () => {
     const forged = {
       accountDeletionPriorIngestion: 'Scanned',
       accountDeletionPriorBlockedFor: null,

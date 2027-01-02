@@ -39,15 +39,15 @@ export const LIFT_APPLIED_RULE_BLOCK_SQL = `(${LIFT_KEPT_BLOCKED_SQL}
 export const MINUS_GRACE_KEYS_SQL = GRACE_PRIOR_KEYS.map((key) => `'${key}'::text`).join(' - ');
 
 /**
- * `metadata` (SQL) without the grace markers; a non-object value is left as it is. An account restore
- * un-blocks an image on the first marker alone, so a row a moderator decides must not keep them.
+ * `metadata` (SQL) without the grace markers; a non-object value is left as it is. The
+ * first marker alone marks a block as a grace block, so a row a moderator decides must not keep them.
  */
 export const withoutGraceMarkersText = (metadata: string) =>
   `(CASE WHEN jsonb_typeof(${metadata}) = 'object'
     THEN (${metadata}) - ${MINUS_GRACE_KEYS_SQL}
     ELSE ${metadata} END)`;
 
-/** A recorded rating other than Blocked outlives a lift, so a restore still puts back a moderator's lock. */
+/** A recorded rating other than Blocked, with its lock, outlives a lift. */
 const RATING_KEPT_WHEN_LIFTED = `(CASE
   WHEN jsonb_typeof("metadata"->'${GRACE_PRIOR_NSFW_LEVEL_KEY}'::text) = 'number'
     AND "metadata"->>'${GRACE_PRIOR_NSFW_LEVEL_KEY}'::text <> '${KEPT.nsfwLevel}'
@@ -59,7 +59,7 @@ const RATING_KEPT_WHEN_LIFTED = `(CASE
  * The columns a moderator's lift (an unblock, an accept, an approved appeal) writes on the "Image" row
  * it updates. This and every export here is SQL text with no bind parameters: splice it with
  * `Prisma.raw` or `sql.raw`. While the owner is deleted the row stays blocked and records the lifted
- * state for an account restore (`LIFT_WHILE_OWNER_DELETED`); under a rule tightened to Block it takes
+ * state (`LIFT_WHILE_OWNER_DELETED`); under a rule tightened to Block it takes
  * that rule's block instead. An approved appeal passes `settlesAppeal` ({@link RuleHoldLift}).
  */
 export function imageLiftSql(lift: RuleHoldLift = {}) {

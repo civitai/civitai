@@ -167,7 +167,7 @@ function deleteStatement(table: 'Image' | 'Post', options: DeleteOptions, ids: n
           : PENDING_DELETE_UPSERT
       }
     )`);
-  // Grace markers are dropped so a restore cannot lift this block.
+  // Grace markers are dropped as this block is the delete's own.
   const withoutGrace = sql`metadata - ${sql.join(
     GRACE_PRIOR_KEYS.map((key) => sql`${key}::text`),
     sql` - `

@@ -412,7 +412,7 @@ describe('deleteImageRows keeps a row in a child-safety case', () => {
        ORDER BY id`
     );
     expect(rows).toEqual([
-      // The account-deletion grace marker goes, so an account restore cannot lift the block.
+      // The account-deletion grace marker goes: the block is this delete's now.
       {
         id: IMAGE,
         ingestion: 'Blocked',
@@ -563,7 +563,7 @@ describe('deleteImageRows keeps a row in a child-safety case', () => {
     const { rows } = await pg.query(
       `SELECT "blockedFor", metadata FROM "Image" WHERE id = ${IMAGE}`
     );
-    // The grace markers stay, so an account restore can still lift its grace block.
+    // The grace markers stay: the block is still the account deletion's.
     expect(rows).toEqual([{ blockedFor: 'tos', metadata: grace }]);
     expect((await pending()).map((row) => row.entityId)).toEqual([IMAGE]);
   });
@@ -1274,8 +1274,8 @@ describe('the shared CSAM report sets', () => {
   });
 });
 
-// What a kept delete's hide took, put back when its queued delete is let go (an account restore, a
-// case closed with nothing found, a cleanup that no longer applies).
+// What a kept delete's hide took, put back when its queued delete is let go (a case closed
+// with nothing found, a cleanup that no longer applies).
 describe('releasePendingDeletes', () => {
   const state = `SELECT ingestion, "nsfwLevel", "blockedFor", "needsReview" FROM "Image" WHERE id = ${IMAGE}`;
   const imageState = async () => (await pg.query(state)).rows[0];

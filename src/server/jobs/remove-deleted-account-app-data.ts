@@ -17,16 +17,13 @@ import { createJob } from './job';
  * transaction that deletes the account, so the request exists exactly when the deletion
  * committed. This job wipes each such account's App Blocks document-store data in every app
  * (`purgeViewerDocuments`: private documents, the shared documents they authored, their marks
- * and usage; see `doc-store-purge.ts`), then removes the marker. Without the box nothing is wiped
- * and a restore brings the account back with its app data.
+ * and usage; see `doc-store-purge.ts`), then removes the marker. Without the box nothing is wiped.
  *
  * GRACE: an account is wiped only once `APP_DATA_REMOVAL_GRACE_DAYS` (the 7 days a grace-deleted
- * account's images are kept) have passed since its deletion. A restore inside the grace drops the
- * request (`restoreUser`).
+ * account's images are kept) have passed since its deletion.
  *
  * Every check that can stop a wipe is made on the PRIMARY immediately before it and again before
- * every namespace of it (`proceed`): still deleted, still requested, past the grace. A restore that
- * lands mid-wipe stops it before the next namespace. Only the worklist comes from the replica: an account it has not
+ * every namespace of it (`proceed`): still deleted, still requested, past the grace. Only the worklist comes from the replica: an account it has not
  * caught up on waits for a later run.
  *
  * NEVER STALLS: the worklist is read in keyset pages of (`deletedAt`, id) from a cursor kept

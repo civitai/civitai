@@ -121,7 +121,7 @@ comic re-queue included). `prompt-tester`/`page-visits`/`users`/`admin` are read
 New gaps found:
 
 - [x] **Shared image-accept — rating-locked Blocked rows never unblocked** — done: each lift `UPDATE`
-  (the spoke's accept and appeal approval; the main app's unblock, appeal approval and account restore) sets a
+  (the spoke's accept and appeal approval; the main app's unblock and appeal approval) sets a
   restored Blocked row to 0 and unlocked, and the recompute runs after it. `update_nsfw_levels_new` skips locked rows, so the unlock has to come first. Same item as
   row 1 above.
 - [ ] **`/images/ratings` + `/images/downleveled` `setLevel` — `metadata.nsfwLevelReason` not written** —
