@@ -114,7 +114,8 @@
           >
           in settled cash. Payout setup is by invitation: if you banked Buzz last month and have more
           than ${centsToUsd(MIN_WITHDRAWAL_AMOUNT)} ready to withdraw, you should get an email invitation
-          at the end of this month. If your cash comes from license fees, please
+          at the end of this month. If your cash comes from license fees, or no invitation arrives,
+          please
           <a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer" class="underline"
             >contact support</a
           >.

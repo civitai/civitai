@@ -985,7 +985,7 @@ const WithdrawCashCard = () => {
                       If you banked Buzz last month and have more than $
                       {formatPriceForDisplay(MIN_WITHDRAWAL_AMOUNT, 'USD', { decimals: false })}{' '}
                       ready to withdraw, you should get an email invitation at the end of this
-                      month. If your cash comes from license fees, please{' '}
+                      month. If your cash comes from license fees, or no invitation arrives, please{' '}
                       <Anchor href="/support" inherit>
                         contact support
                       </Anchor>

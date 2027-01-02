@@ -1106,6 +1106,7 @@ export const KEY_VALUE_KEYS = {
   CONTEST_SCORING: 'contestScoring',
   CREATOR_SHOP_FEES: 'creatorShopFees',
   USER_MENU_DEFAULT_PINS: 'userMenuDefaultPins',
+  PAYOUT_INVITE_EXCLUSIONS: 'payoutInviteExclusions',
 } as const;
 
 // Snapshot rows are one KeyValue per run: `contestSnapshot:<collectionId>:<takenAt ISO>`.
