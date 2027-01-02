@@ -139,6 +139,14 @@ describe('deleteUser — what the soft delete scrubs', () => {
     });
   });
 
+  it('deletes every push subscription', async () => {
+    await deleteUser();
+
+    expect(dbMock.dbWrite.pushSubscription.deleteMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID },
+    });
+  });
+
   it('soft-deletes and removes the profile and links INSIDE one transaction', async () => {
     await deleteUser();
 
