@@ -45,6 +45,7 @@ import { useCurrentUserSettings, useMutateUserSettings } from '~/components/User
 import { getChainDisplayName, getNetworkDisplayName } from '~/server/common/chain-config';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
+import { ConversionLossNotice } from '~/components/Buzz/CryptoDeposit/ConversionLossNotice';
 import { DepositNetworkWarning } from '~/components/Buzz/CryptoDeposit/DepositNetworkWarning';
 import { BulkBonusNotice } from '~/components/Buzz/CryptoDeposit/BulkBonusNotice';
 
@@ -283,6 +284,7 @@ export function DepositCardContent({
               {currentUser?.isModerator && <FlushCurrencyCacheButton />}
             </Group>
             <CurrencyBadges state={currencyState} />
+            <ConversionLossNotice code={currencyState.selectedCode} />
           </Stack>
 
           {isEmpty && !loading ? (

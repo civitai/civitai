@@ -1,15 +1,13 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import {
-  encodeShellMainImageHeader,
-  SHELL_MAIN_IMAGE_HEADER,
-} from '~/components/Shell/shell-page-data';
-import { logToAxiom } from '~/server/logging/client';
-import {
   imageDetailMainImageUrlFor,
   startImageDetailPageData,
 } from '~/server/page-data/image-detail';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import {
+  endShellPageData,
+  failShellPageData,
+  flushShellPageDataHeaders,
   jsonRoundTrip,
   PAGE_DATA_CACHE_CONTROL as CACHE_CONTROL,
   shellPageDataBody,
@@ -39,10 +37,11 @@ import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
  * It is what the static (viewer-independent) shell of the page reads instead of being rendered
  * per viewer.
  *
- * Headers (main-image URL, route cookie, `private, no-store`) are flushed once the main image is
- * decided, so the shell can start the image before the body is done. After the flush the status
- * is a fixed 200: a later failure ends the response with no body, which `readShellResponse`
- * treats as unusable; the body goes out with `res.end` because no header can be set.
+ * Headers (main-image URL with its srcset and sizes, route cookie, `private, no-store`) are flushed
+ * once the main image is decided (`flushShellPageDataHeaders`, shared with the model page's
+ * endpoint), so the shell can start the image before the body is done. After the flush the status
+ * is a fixed 200: a later failure ends the response with no body, which `readShellResponse` treats
+ * as unusable; the body goes out with `res.end` because no header can be set.
  *
  * Built from the same pieces as the render: the page's resolver (`~/server/page-data/image-detail`),
  * the SSG helpers and dehydrate of `createServerSideProps`, and the bootstrap's request builder and
@@ -65,8 +64,6 @@ import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
  * route's `civ-shell-images` cookie in step with that flag (`~/server/shell/shell-response`).
  * Region blocking is the proxy's (`apiRegionBlockMiddleware`; `/api/page-data` is in its matcher).
  */
-
-const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   res.setHeader('Cache-Control', CACHE_CONTROL);
@@ -146,45 +143,27 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       mainImage,
       viewer: session?.user,
       canViewNsfw: !!flags.canViewNsfw,
+      optimized: !!flags.imageDetailOptimizedMain,
     });
-    if (mainImageUrl) {
-      res.setHeader(SHELL_MAIN_IMAGE_HEADER, encodeShellMainImageHeader(mainImageUrl));
-    }
     syncShellRouteCookie(req, res, 'images', !!session?.user, { refresh: true });
-    res.setHeader('Content-Type', JSON_CONTENT_TYPE);
-    // Again, last: a procedure may have written its own on the way here; after the flush nothing
-    // can replace this one.
-    res.setHeader('Cache-Control', CACHE_CONTROL);
-    res.statusCode = 200;
-    res.flushHeaders();
+    flushShellPageDataHeaders(res, mainImageUrl);
 
     const bootstrap = jsonRoundTrip(await bootstrapSeeds);
 
     const result = await pageData.result;
 
-    // ONE write: the body is whole or absent.
-    res.end(
-      JSON.stringify(
-        shellPageDataBody({
-          req,
-          session,
-          flags,
-          bootstrap,
-          adsGated: resolveAdsGated(result, flags),
-          trpcState: dehydrateSsgState(ssg, req.url),
-        })
-      )
+    endShellPageData(
+      res,
+      shellPageDataBody({
+        req,
+        session,
+        flags,
+        bootstrap,
+        adsGated: resolveAdsGated(result, flags),
+        trpcState: dehydrateSsgState(ssg, req.url),
+      })
     );
   } catch (e) {
-    logToAxiom({
-      type: 'error',
-      name: 'page-data failed',
-      route: '/images/[imageId]',
-      // After the flush the client sees a 200 with no body; this is the only place that says so.
-      afterFlush: res.headersSent,
-      message: e instanceof Error ? e.message : String(e),
-    });
-    if (!res.headersSent) send(500, { error: 'Page data unavailable' });
-    else if (!res.writableEnded) res.end();
+    failShellPageData(res, send, { route: '/images/[imageId]', error: e });
   }
 }

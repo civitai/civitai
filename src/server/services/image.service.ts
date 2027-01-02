@@ -344,6 +344,7 @@ import {
   queueComicsForPanelImages,
   updateModel3DNsfwLevelForThumbnailImage,
 } from '~/server/services/nsfwLevels.service';
+import { ACCOUNT_DELETION_DRAIN } from '~/server/services/account-deletion-images';
 import {
   clearAccountDeletionImageMarkers,
   type MarkerClearClient,
@@ -378,7 +379,7 @@ import {
   type RetractionGate,
   retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
-import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
+import { purgeRetractedBlobs } from '~/server/services/retracted-edge-purge';
 import {
   handleLogError,
   throwAuthorizationError,
@@ -655,7 +656,7 @@ export async function purgeResizeCache({
     if (env.IMAGE_CACHER_ADMIN_SECRET) {
       headers['X-Admin-Secret'] = env.IMAGE_CACHER_ADMIN_SECRET;
     }
-    // Read from a retraction's answer; purged after the slot is freed.
+    // Read from a retraction's answer; handed to `purgeRetractedBlobs` after the slot is freed.
     let blobUrls: string[] = [];
 
     // 🔴 A retraction waits for the answer. The service does not stop a retraction when the caller
@@ -757,7 +758,7 @@ export async function purgeResizeCache({
       : send();
     if (waitMs !== undefined) {
       const outcome = await invalidation;
-      await purgeRetractedEdge(url, blobUrls, 'image-delete');
+      await purgeRetractedBlobs(url, blobUrls, 'takedown');
       return outcome;
     }
   }
@@ -1152,6 +1153,9 @@ type ImageDeleteOptions = {
    *  `moderatorPurge`) and each url's CDN takedown is queued. Every other delete is by key alone.
    *  Defaults to whether the actor is a moderator. */
   moderatorDelete?: boolean;
+  /** With `moderatorDelete`: marks the queued CDN takedown as a retention delete, which yields to the
+   *  others. */
+  retention?: boolean;
   /** Recount and bust the posts the images were in. Off when those posts are going too. */
   updatePosts?: boolean;
   /** The stored files stay: a retry reuses their upload keys, or the rows only pointed at files
@@ -1241,8 +1245,7 @@ const DEAL_FILE_IMAGE_DELETERS = new Set([
   'creator-service-deal-unpack',
   'creator-service-deal-file',
   'creator-service-deal-review',
-  // ACCOUNT_DELETION_DRAIN, spelled out: its module imports this one. A test pins the two together.
-  'remove-deleted-user-images',
+  ACCOUNT_DELETION_DRAIN,
 ]);
 
 /** In the DELETE's own WHERE, so an entry written after a check still keeps its image. */
@@ -1274,6 +1277,7 @@ async function deleteListedImages(
     actor,
     onlyWhere,
     moderatorDelete = 'id' in actor && !!actor.isModerator,
+    retention = false,
     updatePosts = true,
     keepStoredFiles = false,
     queueKept,
@@ -1352,6 +1356,7 @@ async function deleteListedImages(
               },
           recountPosts: updatePosts,
           cdnTakedown: moderatorDelete,
+          retention,
         });
         if (onDeleted && outcome.deleted.length) await onDeleted(db, outcome.deleted);
         return outcome;
@@ -2087,8 +2092,8 @@ export type CsamBlockTransaction = MarkerClearClient & {
 
 /**
  * The CSAM block of listed images, on the caller's transaction: every filing path runs this one.
- * The account-deletion markers go with the block, since a grace breadcrumb left on would let an
- * account restore un-block it; a failure of either rolls the caller's transaction back.
+ * The account-deletion markers go with the block, since a grace breadcrumb left on would
+ * mark it as an account-deletion block; a failure of either rolls the caller's transaction back.
  */
 export async function blockImagesAsCsamInTransaction(ids: number[], tx: CsamBlockTransaction) {
   if (!ids.length) return;
@@ -2124,8 +2129,7 @@ function imageBlockSteps(ids: number[], run: BlockStepRunner = (_step, fn) => fn
       markersCleared?: boolean;
       beforeDocuments?: () => Promise<void>;
     }) => {
-      // A block outranks an account-deletion grace block: left on, a later account restore would
-      // read the grace breadcrumbs and un-block it. After the write, not alongside it: both UPDATE
+      // A block outranks an account-deletion grace block, so the grace breadcrumbs come off. After the write, not alongside it: both UPDATE
       // the same rows by id, and two concurrent row-lock acquisitions over one id set can deadlock.
       if (!markersCleared) await run('markers', () => clearAccountDeletionImageMarkers({ ids }));
       // After the write commits, so a concurrent reader can't refill with the pre-block state.

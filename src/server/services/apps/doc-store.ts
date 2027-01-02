@@ -3291,8 +3291,8 @@ function buildDocStore(deps: DocStoreDeps) {
    * store throws `storage_disabled`.
    *
    * `proceed` is awaited before EVERY namespace; false stops the wipe there (`stopped`), which is
-   * how a caller re-checks that the wipe is still wanted (the account was not restored or put
-   * under a hold meanwhile). The namespaces already wiped stay wiped. `doc-store-purge.ts` is the
+   * how a caller re-checks that the wipe is still wanted (the account is still deleted and not
+   * under a hold). The namespaces already wiped stay wiped. `doc-store-purge.ts` is the
    * server's one entry point.
    */
   async function wipeAccount(

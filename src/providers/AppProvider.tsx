@@ -14,6 +14,7 @@ import type { NavBanner } from '~/shared/constants/nav-banner.constants';
 import type { SiteAlertsPayload } from '~/shared/constants/site-alert.constants';
 import type { EventSeed } from '~/server/services/event-seeds.service';
 import { EventQuerySeeds } from '~/components/Events/EventQuerySeeds';
+import { domainAllowsMatureContent } from '~/components/BrowsingLevel/blur-levels';
 
 type AppProviderProps = {
   children: React.ReactNode;
@@ -219,7 +220,7 @@ export function AppProvider({
   });
   const [state] = useState(() => ({
     ...appContext,
-    allowMatureContent: domain !== 'green',
+    allowMatureContent: domainAllowsMatureContent(domain),
     domain: {
       green: domain === 'green',
       blue: domain === 'blue',

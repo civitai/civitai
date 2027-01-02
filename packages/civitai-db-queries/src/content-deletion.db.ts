@@ -167,7 +167,7 @@ function deleteStatement(table: 'Image' | 'Post', options: DeleteOptions, ids: n
           : PENDING_DELETE_UPSERT
       }
     )`);
-  // Grace markers are dropped so a restore cannot lift this block.
+  // Grace markers are dropped as this block is the delete's own.
   const withoutGrace = sql`metadata - ${sql.join(
     GRACE_PRIOR_KEYS.map((key) => sql`${key}::text`),
     sql` - `
@@ -390,20 +390,26 @@ const POST_RECOUNT_UPSERT = sql`
 /**
  * Deletes image rows and, in the same statement, queues what can wait: each stored file for the main
  * app's `image-storage-deletes` job (unless `files` is absent, when the files stay); with
- * `recountPosts`, each post's rating recount for `update-nsfw-levels`; with `cdnTakedown`, a
- * moderator's takedown of each url for `cdn-access-sync`; otherwise, when `files` is set, each url in
- * `ImageCdnHardDelete` for that job to retract its derived public copies. So a deleted row always leaves its
- * follow-ups queued by the same statement. A delete that hides an image no moderator decided on runs a
+ * `recountPosts`, each post's rating recount for `update-nsfw-levels`; with `cdnTakedown`, a CDN
+ * takedown of each url for `cdn-access-sync`, marked when `retention` is set; otherwise, when `files`
+ * is set, each url in `ImageCdnHardDelete` for that job to retract its derived public copies. So a
+ * deleted row always leaves its follow-ups queued by the same statement. A delete that hides an image no moderator decided on runs a
  * second statement, so run that one in a transaction. Returns what became of each listed id.
  */
 export async function deleteImageRows(
   db: Kysely<DB>,
-  options: DeleteOptions & { files?: ImageFiles; recountPosts?: boolean; cdnTakedown?: boolean }
+  options: DeleteOptions & {
+    files?: ImageFiles;
+    recountPosts?: boolean;
+    cdnTakedown?: boolean;
+    /** With `cdnTakedown`: marks its queue rows as a retention delete, which yields to the others. */
+    retention?: boolean;
+  }
 ): Promise<DeleteOutcome<DeletedImage>> {
   const ids = [...new Set(options.ids)];
   if (!ids.length) return { deleted: [], kept: [], hidden: [], gone: [] };
   const { ctes, remove, others, hides } = deleteStatement('Image', options, ids);
-  const { files, recountPosts = false, cdnTakedown = false } = options;
+  const { files, recountPosts = false, cdnTakedown = false, retention = false } = options;
   const { rows } = await sql<DeletedImage & OutcomeRow>`
     ${withCtes(ctes, true)}
     gone AS (
@@ -446,10 +452,15 @@ export async function deleteImageRows(
       SELECT id, 'Image'::"EntityType", 'CdnAccessSync'::"JobQueueType",
         jsonb_build_object('url', url, 'userId', "userId",
           'csamReview', "needsReview" IS NOT DISTINCT FROM 'csam', 'moderatorDelete', true,
-          'seq', clock_timestamp())
-      FROM deleted WHERE url IS NOT NULL AND ${cdnTakedown}
+          'seq', at)
+          || CASE WHEN ${retention} THEN jsonb_build_object('retention', at) ELSE '{}'::jsonb END
+      FROM deleted CROSS JOIN (SELECT clock_timestamp() AS at) clock WHERE url IS NOT NULL AND ${cdnTakedown}
+      -- The mark is the row's own seq. Kept only when the row already queued is marked too.
       ON CONFLICT ("entityType", "entityId", "type") DO UPDATE
-        SET "data" = COALESCE("JobQueue"."data", '{}'::jsonb) || EXCLUDED."data"
+        SET "data" = ((COALESCE("JobQueue"."data", '{}'::jsonb) || EXCLUDED."data") - 'retention')
+          || CASE WHEN "JobQueue"."data"->'retention' = "JobQueue"."data"->'seq'
+              AND jsonb_exists(EXCLUDED."data", 'retention')
+            THEN jsonb_build_object('retention', EXCLUDED."data"->'seq') ELSE '{}'::jsonb END
     )${
       files && !cdnTakedown
         ? sql`,

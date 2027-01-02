@@ -994,7 +994,7 @@ export async function resolveScanOutcome({
   const csamAfterWrite = Prisma.sql`(${csamBlocked} OR ${blockedForNamesCsam(
     toUpdate.blockedFor as string | undefined
   )})`;
-  // A block outlives an account restore (every write that lands drops the breadcrumbs); anything
+  // A block replaces an account-deletion grace block (every write that lands drops the breadcrumbs); anything
   // else leaves a grace-blocked row as it is.
   const metadataSet = Prisma.sql`CASE WHEN ${metadataJson}::jsonb IS NULL OR ${csamBlocked} THEN "metadata"
         ELSE COALESCE("metadata", '{}'::jsonb) || ${metadataJson}::jsonb END`;

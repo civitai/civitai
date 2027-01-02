@@ -397,6 +397,9 @@ const featureFlags = createFeatureFlags({
   // Opens `GET /api/page-data/images/[imageId]` (404 while off). `[]`: dark and fails CLOSED — the
   // moderator cohort is a Flipt rollout, never this static list.
   shellImages: { availability: [], fliptKey: 'shell-images' },
+  // `/images/[imageId]`: one optimized main-image variant (see `imageDetailMediaProps`). `[]` =
+  // dark, fails CLOSED; only the `image-detail-optimized-main` Flipt rollout enables it.
+  imageDetailOptimizedMain: { availability: [], fliptKey: 'image-detail-optimized-main' },
   // The signed-in `/models/[id]` static shell (dark prototype): opens
   // `GET /api/page-data/models/[id]/[[...slug]]` (404 while off) and, from a private response, sets
   // the `civ-shell-models` route cookie that makes a request eligible for the shell. `[]`: dark and
@@ -828,6 +831,9 @@ const featureFlags = createFeatureFlags({
   // /generate's document starts the generator queue's first page from an inline script, before the
   // app's bundles load (generatorQueueEarly.ts). Dark: Flipt is its only switch.
   generatorQueueEarly: { availability: [], fliptKey: 'generator-queue-early' },
+  // Preloads the early queue page's top card images from the same inline script
+  // (generatorQueueEarly.ts). Dark: Flipt is its only switch.
+  generatorQueueImagePreload: { availability: [], fliptKey: 'generator-queue-image-preload' },
   // /generate queue cards size the tiles they reserve for outputs not listed yet from the request's
   // params instead of as squares (QueueItem), for /generate CLS. Dark: Flipt is its only switch.
   generatorPlaceholderAspect: { availability: [], fliptKey: 'generator-placeholder-aspect' },

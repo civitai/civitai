@@ -59,7 +59,8 @@ vi.mock('../../db/db', () => {
     updateTable: (_table: string) => ({
       set: (vals: { username?: string; emailVerified?: unknown }) => ({
         where: () => ({
-          where: () => ({ execute: async () => [] }), // the emailVerified "mark verified" path
+          // the emailVerified "mark verified" path
+          where: () => ({ where: () => ({ execute: async () => [] }) }),
           execute: async () => {
             // the assignUsername path: set({ username }).where('id', ...).execute()
             const username = vals.username!;

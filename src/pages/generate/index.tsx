@@ -60,7 +60,12 @@ export const getServerSideProps = createServerSideProps({
     // A full page load for a viewer with a queue: `_document` starts its first page from an inline
     // script (`generatorQueueEarlyScript`). A client navigation has no document to put it in.
     if (!isClient && features.generatorQueueEarly && session?.user && !session.user.muted)
-      return { props: { generatorQueueEarly: true } };
+      return {
+        props: {
+          generatorQueueEarly: true,
+          ...(features.generatorQueueImagePreload && { generatorQueueImagePreload: true }),
+        },
+      };
   },
 });
 

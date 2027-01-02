@@ -368,7 +368,7 @@ describe('approving an appeal while the image owner is deleted', () => {
       )
     ).rows[0];
 
-  it('drops a recorded Blocked rating on the lift, so the restore re-rates the row', async () => {
+  it('drops a recorded Blocked rating on the lift', async () => {
     await seed('2026-11-20 00:00:00');
     await db.query(
       `UPDATE "Image" SET "metadata" = "metadata" || '{"accountDeletionPriorNsfwLevel": 32}' WHERE "id" = $1`,
@@ -384,7 +384,7 @@ describe('approving an appeal while the image owner is deleted', () => {
     expect(metadata).toMatchObject({ accountDeletionPriorIngestion: 'Scanned' });
   });
 
-  it('keeps it Blocked, recorded as Scanned for an account restore, and settles the appeal', async () => {
+  it('keeps it Blocked, recorded as Scanned, and settles the appeal', async () => {
     await seed('2026-11-20 00:00:00');
 
     await expect(approve()).resolves.toBeDefined();
@@ -937,7 +937,7 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
     });
   });
 
-  it('a lift while the owner is deleted records the Hold for the restore, keeping the rule keys', async () => {
+  it('a lift while the owner is deleted records the Hold in the grace markers, keeping the rule keys', async () => {
     await graceBlocked('newUser', 'appeal');
     await db.query(`INSERT INTO "User" (id, "deletedAt") VALUES (7, now())`);
     await approve();

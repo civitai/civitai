@@ -3,12 +3,8 @@ import path from 'path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * The account-deletion grace block writes two `Image.metadata` breadcrumbs so a later account
- * restore can undo exactly what it did. `unblockAccountDeletionImages` restores an image on the
- * presence of the first one ALONE, so any moderation block that leaves them on hands a restore the
- * right to un-block moderated content — including CSAM-blocked content, which is the ordering that
- * makes this worth a guard: self-delete with the 7-day grace option marks every image, a report
- * lands on day 3, a moderator blocks, the account is later restored.
+ * The account-deletion grace block writes `Image.metadata` breadcrumbs, and the first one ALONE marks
+ * a block as a grace block. A moderation block that leaves it on reads as an account deletion's.
  *
  * Every moderation block therefore strips both keys. The main app's four call sites do it through
  * `clearAccountDeletionImageMarkers`, and
@@ -85,7 +81,7 @@ describe('the moderator app strips the same account-deletion breadcrumbs the mai
       expect(
         new RegExp(subject + STRIP_KEYS).test(body),
         `the ${label} branch of blockImage's metadata write no longer removes every breadcrumb, ` +
-          'so a later account restore can un-block content it hid'
+          'so the block still reads as an account-deletion one'
       ).toBe(true);
     }
   });

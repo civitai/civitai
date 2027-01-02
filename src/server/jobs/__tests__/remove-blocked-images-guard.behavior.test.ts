@@ -277,6 +277,24 @@ describe('purgeHoldGuard on the delete', () => {
   });
 });
 
+it.each([
+  [true, true],
+  [undefined, false],
+])('queues a CDN takedown marked as retention only when asked, %s', async (retention, mark) => {
+  await holder.db.exec(`
+    INSERT INTO "Image" (id, "userId", ingestion, url) VALUES (150, ${PLAIN_USER}, 'Blocked', 'url-150');
+  `);
+  await imageService.deleteImages([150], {
+    actor: { system: 'test' },
+    moderatorDelete: true,
+    retention,
+  });
+  const { rows } = await holder.db.query<{ data: Record<string, unknown> }>(
+    `SELECT data FROM "JobQueue" WHERE type = 'CdnAccessSync' AND "entityId" = 150`
+  );
+  expect(rows.map((r) => r.data.retention)).toEqual([mark ? rows[0].data.seq : undefined]);
+});
+
 // Feedback page captures are kept only by the delete's own child-safety case check.
 describe('the feedback capture purge on the delete', () => {
   const CLEAN_CAPTURE = 30;

@@ -50,7 +50,6 @@ import type {
   GetUserListSchema,
   GetUserTagsSchema,
   ReportProhibitedRequestInput,
-  RestoreUserInput,
   SetLeaderboardEligibilitySchema,
   SetUserSettingsInput,
   ToggleBanUser,
@@ -127,7 +126,6 @@ import {
   setAlertDismissed,
   getUsersWithSearch,
   isUsernamePermitted,
-  restoreUser,
   setLeaderboardEligibility,
   setEventPointsExclusion,
   setUserMuted,
@@ -928,29 +926,6 @@ export const deleteUserHandler = async ({
     // The same refusal as a restricted account, so the two cannot be told apart.
     if (error instanceof MemorializedAccountError)
       throw new TRPCError({ code: 'FORBIDDEN', message: SELF_DELETE_RESTRICTED_MESSAGE });
-    if (error instanceof TRPCError) throw error;
-    else throw throwDbError(error);
-  }
-};
-
-export const restoreUserHandler = async ({
-  ctx,
-  input,
-}: {
-  ctx: ProtectedContext;
-  input: RestoreUserInput;
-}) => {
-  const { id } = input;
-  try {
-    const result = await restoreUser(input);
-
-    await ctx.track.userActivity({
-      targetUserId: id,
-      type: 'Account restoration',
-    });
-
-    return result;
-  } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
   }

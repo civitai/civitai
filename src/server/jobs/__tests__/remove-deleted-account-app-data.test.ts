@@ -147,7 +147,7 @@ beforeEach(async () => {
   await seedDocs(ALL);
   await setUser(OPTED_IN, { deletedAt: PAST_GRACE, meta: { ...REQUESTED } });
   await setUser(OPTED_OUT, { deletedAt: PAST_GRACE, meta: {} });
-  // Restored before the job ran: `restoreUser` cleared deletedAt and dropped the request.
+  // No longer deleted and the request gone before the job ran.
   await setUser(RESTORED, { deletedAt: null, meta: {} });
   await setUser(LIVE_USER, { deletedAt: null, meta: {} });
 
@@ -264,7 +264,7 @@ describe('removeDeletedAccountAppData', () => {
     const IN_GRACE = 8_717;
     await seedDocs([IN_GRACE]);
     await setUser(IN_GRACE, { deletedAt: at(-DAY), meta: { ...REQUESTED } });
-    // Restored on day 2 (what `restoreUser` writes).
+    // Live again on day 2, with no request.
     await setUser(IN_GRACE, { deletedAt: null, meta: {} });
 
     await removeDeletedAccountAppData({ store: maint, now: at(10 * DAY) });

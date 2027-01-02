@@ -370,8 +370,7 @@ export const setTosViolationHandler = async ({
     await keepPendingAppealFlags([id]);
     await refreshProfilePicturesForImages([id]);
 
-    // A moderator block outranks an account-deletion grace block; leaving the grace breadcrumbs on
-    // would let a later account restore un-block what was just moderated.
+    // A moderator block outranks an account-deletion grace block, so the grace breadcrumbs come off.
     await clearAccountDeletionImageMarkers({ ids: [id] });
 
     // Remove image from all collections

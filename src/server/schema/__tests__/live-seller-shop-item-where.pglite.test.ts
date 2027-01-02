@@ -53,7 +53,7 @@ describe('LIVE_SELLER_SHOP_ITEM_WHERE', () => {
     expect(await onSale()).toEqual([1, 2, 4, 6, 7, 9]);
   });
 
-  it('puts them back when the account is restored', async () => {
+  it('puts them back when the seller is no longer deleted', async () => {
     await h.pg.exec(`UPDATE "User" SET "deletedAt" = NULL WHERE id = ${DELETED}`);
     try {
       expect(await onSale()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);

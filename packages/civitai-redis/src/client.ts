@@ -2698,16 +2698,6 @@ export const REDIS_SYS_KEYS = {
      */
     DELETED_USER_IMAGE_PURGE_LIMIT: 'system:deleted-user-image-purge-limit',
     KNIGHTS_V2_SOURCES: 'system:knights-v2-sources',
-    /*
-      Set of userIds whose grace-blocked images are waiting on the
-      restore-user-images job. `restoreUser` adds an id once its restore
-      transaction commits; the job drops it once the reversal runs out of rows
-      to claim. Only a worklist — `Image.metadata` holds the durable
-      breadcrumbs, so a lost set means the images stay hidden until
-      unblockAccountDeletionImages is called for that account again, not that
-      the reversal is unrecoverable.
-     */
-    PENDING_IMAGE_RESTORES: 'system:pending-image-restores',
     // `<prefix>:<key>` = the userId an image upload key was issued to (TTL 30 days). Written to
     // the cluster now (REDIS_KEYS.SYSTEM.UPLOAD_KEY_OWNER); read here only as the fallback for
     // records written before the move. Remove with that fallback, after
@@ -4011,11 +4001,22 @@ const REDIS_KEYS_UNPREFIXED = {
   },
   BOT_CACHE: {
     /*
-      Use: a verified crawler's page HTML, so a repeat request for the URL is not rendered again.
+      Use: a crawler's page HTML (edge-verified or self-declared by User-Agent), so a repeat
+      request for the URL is not rendered again.
       Structure: packed { pattern, headers, body (brotli HTML) }, key =
-      `botcache:v1:${buildId}:${host}:${path}?${sortedQuery}`, TTL 300s.
+      `botcache:v1:${buildId}:${device}:${host}:${path}?${sortedQuery}` (device m/t/d, query
+      limited to the route's allowlisted params for a self-declared crawler), TTL
+      `BOT_CACHE_ORIGIN_TTL_S` (default 300s).
      */
     HTML: 'botcache:v1',
+    /*
+      Use: the stores from self-declared crawlers in one fixed window, counted across every server,
+      for the bot cache's shared store budget (src/server/bot-cache/bot-cache-origin.ts). Losing it
+      only restarts the window's count.
+      Structure: integer, one key, SET NX EX + INCR through the shared fixed-window helper
+      (takeClusterWindowCount).
+     */
+    SELF_DECLARED_STORES: 'botcache:self-declared-stores',
   },
   SEMANTIC_SEARCH: {
     /*

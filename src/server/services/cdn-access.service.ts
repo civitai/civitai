@@ -12,7 +12,7 @@ import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedow
 import { scanKeepsRowSql } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
-import { uniq } from 'lodash-es';
+import { compact, uniq, zip } from 'lodash-es';
 import {
   CSAM_HOLD_POST_UNPUBLISH_REASON as HOLD_POST_REASON,
   EVIDENCE_VERIFIED_KEY as VERIFIED_KEY,
@@ -41,7 +41,12 @@ import {
   retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
 import { registerCounterWithLabels, registerGauge } from '~/server/prom/client';
-import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
+import {
+  noteEdgePurgeBusy,
+  type PurgeBy,
+  purgeRetractedBlobs,
+  purgeRetractedEdge,
+} from '~/server/services/retracted-edge-purge';
 import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { EntityType, JobQueueType, ModelStatus } from '~/shared/utils/prisma/enums';
@@ -207,8 +212,8 @@ type CdnCallOptions = {
   gate?: RetractionGate;
   /** Runs in the retraction's slot just before it is sent; throwing holds it back unsent. */
   beforeSend?: () => Promise<void>;
-  /** Labels the edge purge of the blobs a partial-failure answer names as deleted. */
-  purgeAs?: 'takedown' | 'hard-delete';
+  /** What the answer's blob purge belongs to; only a `takedown`'s own urls are sent at once. */
+  purgeAs?: PurgeBy;
 };
 
 function cdnCallRequest(url: string, call: CdnCall, { persist = false }: CdnCallOptions = {}) {
@@ -419,7 +424,7 @@ export async function callCdnAccess(url: string, call: CdnCall, options: CdnCall
             payload: { counts },
           });
           // Purged here, on every attempt: a later answer cannot name blobs this one deleted.
-          await purgeRetractedEdge(url, partial.urls, options.purgeAs ?? 'takedown');
+          await purgeRetractedBlobs(url, partial.urls, options.purgeAs ?? 'takedown');
         }
       }
       lastError = new Error(`image server answered ${res.status}`);
@@ -582,33 +587,78 @@ export async function queueOwnerBanAccess(userId: number) {
   `;
 }
 
+/** Banned owners per statement of `countMissingAccessRows`. */
+const COUNT_OWNER_BATCH = 2000;
+
+/** `i` has neither an "ImageCdnAccess" row nor a queued sync. */
+const missingAccessSql = Prisma.sql`
+  NOT EXISTS (SELECT 1 FROM "ImageCdnAccess" a WHERE a.url = i.url)
+  AND NOT EXISTS (
+    SELECT 1 FROM "JobQueue" q
+    WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
+      AND q."entityType" = ${EntityType.Image}::"EntityType" AND q."entityId" = i.id
+  )`;
+
+/** One bounded statement on the replica: each owner's matching images. */
+async function countPerOwner(fromWhere: Prisma.Sql) {
+  const [, rows] = await dbRead.$transaction([
+    dbRead.$executeRaw`SET LOCAL statement_timeout = '60s'`,
+    dbRead.$queryRaw<{ userId: number; images: number }[]>`
+      SELECT i."userId", count(*)::int AS images ${fromWhere} GROUP BY i."userId"`,
+  ]);
+  return rows;
+}
+
 /**
  * Counts the blocked images that ask for a deny and have neither an "ImageCdnAccess" row nor a queued
  * sync. Changes nothing. A deny set on the image server directly has no row here, so it counts too.
+ * Counted in parts, because one statement over every blocked image outlasts its time limit.
  */
 export async function countMissingAccessRows() {
-  const [, [row]] = await dbRead.$transaction([
-    dbRead.$executeRaw`SET LOCAL statement_timeout = '60s'`,
-    dbRead.$queryRaw<{ blocked: number; ownerBanned: number; owners: number }[]>`
-    SELECT
-      count(*) FILTER (WHERE NOT m.exempt)::int AS "blocked",
-      count(*) FILTER (WHERE m.exempt)::int AS "ownerBanned",
-      count(DISTINCT m."userId")::int AS "owners"
-    FROM (
-      SELECT i."userId", COALESCE(${ownerExemptBlockSql}, false) AS exempt
-      FROM "Image" i
-      WHERE i.ingestion = 'Blocked'::"ImageIngestionStatus"
-        AND (${ownerExemptBlockSql} IS NOT TRUE OR ${ownerBannedSql})
-        AND NOT EXISTS (SELECT 1 FROM "ImageCdnAccess" a WHERE a.url = i.url)
-        AND NOT EXISTS (
-          SELECT 1 FROM "JobQueue" q
-          WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
-            AND q."entityType" = ${EntityType.Image}::"EntityType" AND q."entityId" = i.id
-        )
-    ) m
-  `,
-  ]);
-  return row;
+  // The literal lets the planner use "Image_blocked_idx", which leaves out a missing block reason.
+  const hard = await countPerOwner(Prisma.sql`
+    FROM "Image" i
+    WHERE i.ingestion = 'Blocked'::"ImageIngestionStatus" AND i."blockedFor" <> 'AiNotVerified'
+      AND ${ownerExemptBlockSql} IS NOT TRUE AND ${missingAccessSql}`);
+
+  const exempt: typeof hard = [];
+  // By a list of owners, not a range of user ids: for a range the planner reads every blocked image.
+  for (let after = 0; ; ) {
+    const owners = await dbRead.$queryRaw<{ id: number }[]>`
+      SELECT id FROM "User" WHERE "bannedAt" IS NOT NULL AND id > ${after}
+      ORDER BY id LIMIT ${COUNT_OWNER_BATCH}`;
+    if (!owners.length) break;
+    after = owners[owners.length - 1].id;
+    exempt.push(
+      ...(await countPerOwner(Prisma.sql`
+        FROM "Image" i
+        WHERE i."userId" = ANY(${owners.map((owner) => owner.id)}::int[])
+          AND i.ingestion = 'Blocked'::"ImageIngestionStatus"
+          AND ${ownerExemptBlockSql} AND ${missingAccessSql}`))
+    );
+  }
+
+  // No index serves this part and it can outlast its limit: null then, never a zero.
+  const noReason = await countPerOwner(Prisma.sql`
+    FROM "Image" i
+    WHERE i.ingestion = 'Blocked'::"ImageIngestionStatus" AND i."blockedFor" IS NULL
+      AND ${missingAccessSql}`).catch((error: unknown) => {
+    logToAxiom({
+      type: 'warning',
+      name: 'cdn-access-missing-rows-no-reason-failed',
+      message: 'the count of images blocked without a reason failed',
+      error: safeError(error),
+    });
+    return null;
+  });
+
+  const images = (rows: typeof hard) => rows.reduce((sum, row) => sum + row.images, 0);
+  return {
+    blocked: images(hard),
+    ownerBanned: images(exempt),
+    noReason: noReason && images(noReason),
+    owners: new Set([...hard, ...exempt, ...(noReason ?? [])].map((row) => row.userId)).size,
+  };
 }
 
 /**
@@ -917,8 +967,14 @@ function callFor(
   return call === 'allow' && facts.images.some((x) => x.keepsDeny) ? null : call;
 }
 
-async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim: UrlClaim) {
-  const retraction = await callCdnAccess(url, call, { gate, beforeSend: claim.renew });
+async function applyCall(
+  url: string,
+  call: CdnCall,
+  gate: RetractionGate,
+  claim: UrlClaim,
+  purgeAs: PurgeBy = 'takedown'
+) {
+  const retraction = await callCdnAccess(url, call, { gate, beforeSend: claim.renew, purgeAs });
   if (call === 'allow') {
     await dbWrite.$executeRaw`DELETE FROM "ImageCdnAccess" WHERE url = ${url}`;
     return;
@@ -937,10 +993,11 @@ async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim
   `;
   // After the state is recorded: the takedown stands whether or not this lands.
   if (call === 'retract') {
-    await sendTakedownPersistOrRetry(url, { retract: false, purgeEdge: true });
-    if (retraction?.urls.length) await purgeRetractedEdge(url, retraction.urls, 'takedown');
+    const mark = purgeAs === 'retention' ? { retention: true as const } : {};
+    await sendTakedownPersistOrRetry(url, { retract: false, purgeEdge: true, ...mark });
+    if (retraction?.urls.length) await purgeRetractedBlobs(url, retraction.urls, purgeAs);
     if (retractionShortfall(retraction ?? null))
-      await queueRetractionResend(url, retraction ?? null);
+      await queueRetractionResend(url, retraction ?? null, mark);
   }
 }
 
@@ -951,7 +1008,11 @@ async function stillRetracts(url: string) {
 }
 
 /** A takedown retraction with a shortfall: the deny stands, and the retry sends it again. Never throws. */
-async function queueRetractionResend(url: string, retraction: PublicBlobRetraction | null) {
+async function queueRetractionResend(
+  url: string,
+  retraction: PublicBlobRetraction | null,
+  mark: Pick<TakedownPersistRetry, 'retention'>
+) {
   const { urls: _urls, ...counts } = retraction ?? {};
   logToAxiom({
     type: 'error',
@@ -970,6 +1031,7 @@ async function queueRetractionResend(url: string, retraction: PublicBlobRetracti
     retract: true,
     purgeEdge: true,
     resendRetraction: true,
+    ...mark,
   });
 }
 
@@ -987,7 +1049,8 @@ type UrlClaim = {
  * longest stretch between renewals: a `RETRACTION_SLOT_WAIT_MS` slot wait before the first, an
  * `IMAGE_CACHER_WAIT_MS` request plus backoff and the next slot wait between attempts, and after the
  * last the request, its persist (`CALL_ATTEMPTS` x `CALL_TIMEOUT_MS` plus backoff) and the CDN
- * purges (`purgeUrlsOrThrow`'s per-batch bound, for the image host urls and then the deleted blobs).
+ * purges (`purgeUrlsOrThrow`'s per-batch bound and its spacing, for the image host urls and the deleted blobs, once per
+ * host if those cannot be queued).
  * Raise the claim TTL if those add up to more than it.
  */
 async function withUrlClaim<T>(
@@ -1032,6 +1095,8 @@ export type TakedownPersistRetry = {
    * only once it is gone (see `retryTakedownPersist`).
    */
   resendRetraction?: boolean;
+  /** A retention delete's: after the others, and its blob purge is queued as one. */
+  retention?: true;
 };
 type PersistOptions = Omit<TakedownPersistRetry, 'url'>;
 /** The retry row as stored. Absent fields read as a fresh row: no attempts yet, due now. */
@@ -1084,7 +1149,7 @@ async function sendTakedownPersist(
   url: string,
   { retract, purgeEdge, purgeOnly }: PersistOptions & { purgeOnly?: boolean },
   images: UrlImage[],
-  retraction?: Pick<CdnCallOptions, 'gate' | 'beforeSend'>
+  retraction?: Pick<CdnCallOptions, 'gate' | 'beforeSend' | 'purgeAs'>
 ) {
   let answer: PublicBlobRetraction | null | undefined;
   if (!purgeOnly) {
@@ -1095,7 +1160,8 @@ async function sendTakedownPersist(
     // Whatever `purgeEdge` says: only this answer names the deleted blobs, so a retry cannot purge them.
     // shortcut: outside the retry's `PurgeBudget`, bounded by the retraction slots; count it there if
     // purges start meeting 429s.
-    if (answer?.urls.length) await purgeRetractedEdge(url, answer.urls, 'takedown');
+    if (answer?.urls.length)
+      await purgeRetractedBlobs(url, answer.urls, retraction?.purgeAs ?? 'takedown');
   }
   const short = retract && !purgeOnly && retractionShortfall(answer ?? null);
   if (purgeEdge) {
@@ -1107,6 +1173,7 @@ async function sendTakedownPersist(
         )
       );
     } catch (error) {
+      noteEdgePurgeBusy(error);
       // A shortfall outranks any failed purge: a busy purge's retry would resend only the purge.
       if (short)
         throw new RetractionShortfallError(
@@ -1191,8 +1258,12 @@ export async function queueTakedownPersistRetry({
       ON CONFLICT ("entityType", "entityId", "type") DO UPDATE SET data =
         (COALESCE("JobQueue".data, '{}'::jsonb)
           - 'attempts' - 'backoffs' - 'gaveUpAt' - 'nextAttemptAt' - 'reservation' - 'reservedOver'
-          - 'purgeOnly')
-        || EXCLUDED.data
+          - 'purgeOnly' - 'retention')
+        || (EXCLUDED.data - 'retention')
+        -- A retention delete's only while everything queued for the image is.
+        || CASE WHEN "JobQueue".data->'retention' = 'true'::jsonb
+            AND EXCLUDED.data->'retention' = 'true'::jsonb
+          THEN '{"retention": true}'::jsonb ELSE '{}'::jsonb END
         || jsonb_build_object(
           'retract', COALESCE(("JobQueue".data->>'retract')::boolean, false)
             OR COALESCE((EXCLUDED.data->>'retract')::boolean, false),
@@ -1269,7 +1340,8 @@ export async function reserveTakedownRetractions(
            ${JobQueueType.ImageCdnPersistRetry}::"JobQueueType", e->'data'
     FROM jsonb_array_elements(${JSON.stringify(entries)}::jsonb) AS e
     ON CONFLICT ("entityType", "entityId", "type") DO UPDATE SET data =
-      (COALESCE("JobQueue".data, '{}'::jsonb) - 'attempts' - 'backoffs' - 'gaveUpAt' - 'purgeOnly')
+      (COALESCE("JobQueue".data, '{}'::jsonb) - 'attempts' - 'backoffs' - 'gaveUpAt' - 'purgeOnly'
+        - 'retention')
       || jsonb_build_object(
         'url', EXCLUDED.data->'url',
         'retract', true,
@@ -1328,7 +1400,8 @@ type RetryTotals = {
 
 /**
  * Works the persist retry queue. Deny-only rows and rows that resend a retraction are selected and
- * run separately, so retractions the image server is holding back never take a deny's place.
+ * run separately, so retractions the image server is holding back never take a deny's place. In each,
+ * and in the CDN purge budget, retention deletes share as `splitTurns` says.
  *
  * Each due row gets one attempt per run. Sent or no longer a takedown (a url lifted since: persisting
  * it would deny a restored image): the row is removed. Held back unsent by the run's gate, a full
@@ -1349,19 +1422,36 @@ export async function retryTakedownPersists({ limit = PERSIST_RETRY_BATCH } = {}
     gaveUp: 0,
   };
   const gate = newRetractionGate();
-  const purges: PurgeBudget = { left: env.CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN, busy: false };
-  await Promise.all(
+  const due = await Promise.all(
     [false, true].map(async (retract) => {
       // Compared as text: casting a label the database does not know yet throws.
-      const rows = await dbWrite.$queryRaw<{ entityId: number; data: PersistRetryRow | null }[]>`
-        SELECT "entityId", data FROM "JobQueue"
-        WHERE type::text = ${JobQueueType.ImageCdnPersistRetry}
-          AND (COALESCE(data->>'retract', 'false') = 'true') = ${retract}
-          AND data->>'gaveUpAt' IS NULL
-          AND COALESCE((data->>'nextAttemptAt')::timestamptz, '-infinity'::timestamptz) <= now()
-        ORDER BY COALESCE((data->>'nextAttemptAt')::timestamptz, "createdAt"), "createdAt"
-        LIMIT ${limit}
+      const rows = await dbWrite.$queryRaw<PersistRetryQueued[]>`
+        SELECT "entityId", data FROM (
+          SELECT "entityId", data, row_number() OVER (
+            PARTITION BY COALESCE(data->'retention' = 'true'::jsonb, false)
+            ORDER BY COALESCE((data->>'nextAttemptAt')::timestamptz, "createdAt"), "createdAt"
+          ) AS rn
+          FROM "JobQueue"
+          WHERE type::text = ${JobQueueType.ImageCdnPersistRetry}
+            AND (COALESCE(data->>'retract', 'false') = 'true') = ${retract}
+            AND data->>'gaveUpAt' IS NULL
+            AND COALESCE((data->>'nextAttemptAt')::timestamptz, '-infinity'::timestamptz) <= now()
+        ) q
+        WHERE rn <= ${limit}
+        ORDER BY rn
       `;
+      return splitTurns(rows, limit, isRetentionRetry);
+    })
+  );
+  const budgeted = splitTurns(
+    // Alternated, so neither select's rows take every purge.
+    compact(zip(...due).flat()).filter((row) => row.data?.purgeEdge),
+    env.CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN,
+    isRetentionRetry
+  );
+  const purges: PurgeBudget = { rows: new Set(budgeted), busy: false };
+  await Promise.all(
+    due.map(async (rows) => {
       totals.queued += rows.length;
       await limitConcurrency(
         rows.map((row) => () => retryTakedownPersist(row, gate, purges, totals)),
@@ -1372,11 +1462,14 @@ export async function retryTakedownPersists({ limit = PERSIST_RETRY_BATCH } = {}
   return totals;
 }
 
-/** A run's CDN purges: at most `left` more, and none once the CDN has said it is busy. */
-type PurgeBudget = { left: number; busy: boolean };
+type PersistRetryQueued = { entityId: number; data: PersistRetryRow | null };
+const isRetentionRetry = (row: PersistRetryQueued) => row.data?.retention === true;
+
+/** The rows a run may purge the CDN for, and none once the CDN has said it is busy. */
+type PurgeBudget = { rows: Set<PersistRetryQueued>; busy: boolean };
 
 async function retryTakedownPersist(
-  row: { entityId: number; data: PersistRetryRow | null },
+  row: PersistRetryQueued,
   gate: RetractionGate,
   purges: PurgeBudget,
   totals: RetryTotals
@@ -1419,13 +1512,11 @@ async function retryTakedownPersist(
           (!!facts?.gone ||
             (data.resendRetraction === true && !!facts?.retracted && (await stillRetracts(url))));
         if (!data.purgeOnly && !retract && !facts?.denyStands) return 'skipped' as const;
-        if (data.purgeEdge) {
-          if (purges.busy || purges.left <= 0) return 'held' as const;
-          purges.left--;
-        }
+        if (data.purgeEdge && (purges.busy || !purges.rows.has(row))) return 'held' as const;
         await sendTakedownPersist(url, { ...data, retract }, (await imagesOnUrl(url)).images, {
           gate,
           beforeSend: claim.renew,
+          purgeAs: data.retention === true ? 'retention' : 'takedown-retry',
         });
         return 'sent' as const;
       });
@@ -1596,9 +1687,12 @@ type QueueRow = {
   deferred: boolean;
   /** Queued for an image that was deleted, not one that still exists. */
   deletion: boolean;
+  /** A deletion marked as a retention delete: it yields to the rest. */
+  retention: boolean;
   data: {
     url?: string;
     moderatorDelete?: boolean;
+    retention?: string;
     userId?: number;
     csamReview?: boolean;
     /** Queued by `recordShopTakedownArtwork`, with the listing's artwork keys. */
@@ -1633,24 +1727,32 @@ const IS_DEFERRED = Prisma.raw(
 );
 
 const IS_DELETION = Prisma.raw(`COALESCE(data->>'moderatorDelete' = 'true', false)`);
+/**
+ * The mark is the `seq` of the delete that set it, so anything that queues the row again clears it.
+ * Anything but the exact mark reads as a takedown.
+ */
+const IS_RETENTION = Prisma.raw(
+  `COALESCE(data->>'moderatorDelete' = 'true' AND data->'retention' = data->'seq', false)`
+);
 
 /**
- * Takes `take` of `rows`: images that still exist first, deletions in what is left. Deletions always
- * keep about a fifth, so neither group can hold up the other. Each group keeps its order.
+ * Takes `take` of `rows`: takedowns first, retention deletes in what is left. Retention deletes
+ * keep about a fifth when `take` is above 1, so neither group can hold up the other. Each group keeps
+ * its order.
  */
-function splitTurns<T>(rows: T[], take: number, isDeletion: (row: T) => boolean) {
-  const deletions = rows.filter(isDeletion);
-  const existing = rows.filter((row) => !isDeletion(row));
-  const deletionTake = Math.min(
-    deletions.length,
-    Math.max(Math.ceil((take - 1) / 5), take - existing.length)
+function splitTurns<T>(rows: T[], take: number, isRetention: (row: T) => boolean) {
+  const retention = rows.filter(isRetention);
+  const takedowns = rows.filter((row) => !isRetention(row));
+  const retentionTake = Math.min(
+    retention.length,
+    Math.max(Math.ceil((take - 1) / 5), take - takedowns.length)
   );
-  return [...existing.slice(0, take - deletionTake), ...deletions.slice(0, deletionTake)];
+  return [...takedowns.slice(0, take - retentionTake), ...retention.slice(0, retentionTake)];
 }
 
 /** One of each owner's items in turn, so one large account cannot fill every slot. */
-function ownerTurns<T>(items: T[], ownerOf: (item: T) => number | null) {
-  const seen = new Map<number | null, number>();
+function ownerTurns<T>(items: T[], ownerOf: (item: T) => number | string | null) {
+  const seen = new Map<number | string | null, number>();
   return items
     .map((item) => {
       const owner = ownerOf(item);
@@ -1687,28 +1789,31 @@ const pacedWith = (paced: [url: string, at: string][]) => Prisma.sql`
 export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
   // New rows first, so a deferred backlog cannot hold up a first deny; a share of the batch stays
   // with deferred rows so their retractions still advance under a full batch of new rows. In each of
-  // the two, deletions take turns by owner and share the batch as `splitTurns` says.
+  // the two, retention deletes share the batch as `splitTurns` says, and the other rows alternate
+  // between images that still exist, oldest first, and deletions, in turns by owner.
   const candidates = await dbWrite.$queryRaw<QueueRow[]>`
-    SELECT "entityType", "entityId", "createdAt", data, deferred, deletion
+    SELECT "entityType", "entityId", "createdAt", data, deferred, deletion, retention
     FROM (
       SELECT t.*,
         row_number() OVER (
-          PARTITION BY deferred, deletion ORDER BY turn, "createdAt", "entityType", "entityId"
+          PARTITION BY deferred, retention, deletion
+          ORDER BY turn, "createdAt", "entityType", "entityId"
         ) AS rn
       FROM (
         SELECT "entityType"::text AS "entityType", "entityId", "createdAt", data,
           ${IS_DEFERRED} AS deferred,
           ${IS_DELETION} AS deletion,
+          ${IS_RETENTION} AS retention,
           CASE WHEN ${IS_DELETION} THEN row_number() OVER (
-            PARTITION BY ${IS_DEFERRED}, ${IS_DELETION}, data->>'userId'
+            PARTITION BY ${IS_DEFERRED}, ${IS_RETENTION}, data->>'userId'
             ORDER BY "createdAt", "entityType", "entityId"
-          ) ELSE 0 END AS turn
+          ) ELSE 1 END AS turn
         FROM "JobQueue"
         WHERE type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
       ) t
     ) q
     WHERE rn <= ${limit}
-    ORDER BY deferred, deletion, rn
+    ORDER BY deferred, retention, rn, deletion
   `;
   const newRows = candidates.filter((q) => !q.deferred);
   const waiting = candidates.filter((q) => q.deferred);
@@ -1716,10 +1821,10 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     waiting.length,
     Math.max(Math.ceil(limit / 5), limit - newRows.length)
   );
-  const isDeletionRow = (q: QueueRow) => q.deletion;
+  const isRetentionRow = (q: QueueRow) => q.retention;
   const queue = [
-    ...splitTurns(newRows, limit - waitingTake, isDeletionRow),
-    ...splitTurns(waiting, waitingTake, isDeletionRow),
+    ...splitTurns(newRows, limit - waitingTake, isRetentionRow),
+    ...splitTurns(waiting, waitingTake, isRetentionRow),
   ];
   if (!queue.length) {
     recordSync();
@@ -1813,7 +1918,7 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
       callFor(url, facts.get(url), state.get(url), { deferred: pacedUrls.has(url) }),
     ])
   );
-  const planned = urls.filter((url) => plannedCall.get(url));
+  const toCall = urls.filter((url) => plannedCall.get(url));
   // Url → the read showing it no longer wants a retraction (a hold caps it, or it was lifted). Only a
   // marker written before that read is removed: one an overlapping run wrote since rests on a newer
   // read. A retracted url keeps its marker, inert: only a lift moves it on, and that clears it.
@@ -1823,12 +1928,18 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     if (!f || desiredUrlAccess(f) !== 'retract') unpaceAt.set(url, readAt);
   }
   // The cap is shared as the batch is (`splitTurns`), by the same queue rows: takedowns first, a Creator
-  // Shop one included, with about a fifth kept for deletions. In each group owners take turns, counted
+  // Shop one included, with about a fifth kept for retention deletes. In each group owners take turns, counted
   // apart so an owner's deletions never hold back their takedown, with an owner's deferrals ahead of
   // their new rows. The others are denied.
+  const existingUrls = new Set(queue.flatMap((q, i) => (q.deletion ? [] : urlsByRow[i])));
+  const takedownUrls = new Set(queue.flatMap((q, i) => (q.retention ? [] : urlsByRow[i])));
+  const isRetentionUrl = (url: string) => !takedownUrls.has(url);
+  // Takedowns are called first, so a gate that closes mid-run holds back retention deletes before them.
+  const planned = [
+    ...toCall.filter((url) => !isRetentionUrl(url)),
+    ...toCall.filter(isRetentionUrl),
+  ];
   const wantsRetract = planned.filter((url) => plannedCall.get(url) === 'retract');
-  const takedownUrls = new Set(queue.flatMap((q, i) => (q.deletion ? [] : urlsByRow[i])));
-  const isDeletedUrl = (url: string) => !takedownUrls.has(url);
   const ownerOfUrl = (url: string) => {
     const f = facts.get(url);
     return f?.images[0]?.ownerId ?? f?.deletes[0]?.ownerId ?? null;
@@ -1841,13 +1952,13 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     splitTurns(
       [
         ...ownerTurns(
-          deferredFirst.filter((url) => !isDeletedUrl(url)),
-          ownerOfUrl
+          deferredFirst.filter((url) => !isRetentionUrl(url)),
+          (url) => `${existingUrls.has(url)}:${ownerOfUrl(url)}`
         ),
-        ...ownerTurns(deferredFirst.filter(isDeletedUrl), ownerOfUrl),
+        ...ownerTurns(deferredFirst.filter(isRetentionUrl), ownerOfUrl),
       ],
       maxRetracts,
-      isDeletedUrl
+      isRetentionUrl
     )
   );
   let denyFailed = 0;
@@ -1872,7 +1983,7 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
             call = 'deny';
           }
           calls++;
-          await applyCall(url, call, gate, claim);
+          await applyCall(url, call, gate, claim, isRetentionUrl(url) ? 'retention' : 'takedown');
           if (call === 'retract') retractSent.add(url);
         });
         if (!result.claimed) pending.add(url);
@@ -2073,7 +2184,7 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
       liftFailed,
     });
 
-  // Deletions are left out: they wait on purpose. The batch holds the oldest of the other rows.
+  // Deletions are left out of this gauge. The batch holds the oldest of the other rows.
   recordSync(earliest(queue.filter((q) => !q.deletion && !removed.has(q)).map(waitedSince)));
 
   // Counted once `applyCall` returns: the image server accepted the retraction.
@@ -2153,15 +2264,16 @@ export function hardDeleteStep({
  * Purges a retracted url's edge copies: its image host urls and the deleted blobs, which the edge
  * caches past their own headers. The retraction is sent once; a failed purge is queued and resent by
  * `retryRetractedEdgePurges`. The rows are gone, so the image host urls are keyed by id only.
+ * The blob purges are always queued.
  */
 async function purgeHardDeleteEdge(url: string, ids: number[], blobUrls: string[]) {
   const hostUrls = uniq(
     [null, ...ids].flatMap((id) => getImageEdgePurgeUrls({ url, id, name: null, type: null }))
   );
-  // Purged apart, so a refused blob url never costs the image host urls batched with it.
-  const purged = await Promise.all(
-    [hostUrls, blobUrls].map((urls) => purgeRetractedEdge(url, urls, 'hard-delete'))
-  );
+  const purged = await Promise.all([
+    purgeRetractedEdge(url, hostUrls, 'hard-delete'),
+    purgeRetractedBlobs(url, blobUrls, 'hard-delete'),
+  ]);
   return purged.every(Boolean);
 }
 

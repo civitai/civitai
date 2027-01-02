@@ -465,8 +465,8 @@ export async function blockImageFromRating({
   pHash?: bigint;
   blockedReason?: string | null;
 }) {
-  // A stored CSAM reason is kept: only a moderator's CSAM review re-labels it. The block outlives an
-  // account restore: the grace-block breadcrumbs go in the same write.
+  // A stored CSAM reason is kept: only a moderator's CSAM review re-labels it. It replaces an
+  // account-deletion grace block: the breadcrumbs go in the same write.
   await dbWrite.$executeRaw`
     UPDATE "Image"
     SET

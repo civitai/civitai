@@ -183,8 +183,8 @@ export const keptHideStands = (image: string, data: RawBuilder<unknown>) => {
 };
 
 /**
- * An account restore left a drain's delete of `ownerId`'s content (marked `releasedOnRestore`) whose
- * case is still open. Its other marked rows wait for it, so they are all released together.
+ * A drain's delete of `ownerId`'s content, marked `releasedOnRestore` by a past account restore (none
+ * can be made now; rows already marked are still honoured), whose case is still open. Its other marked rows wait for it, so they are all released together.
  */
 export const restoreCaseOpen = (ownerId: RawBuilder<unknown>) => sql<boolean>`EXISTS (
   SELECT 1 FROM "JobQueue" rc_q
@@ -244,7 +244,7 @@ export type PendingDelete = DeleteReplay & {
   ownerId?: number;
   deletedBy?: string;
   cleanup?: true;
-  /** The account-deletion drain's ask, released by an account restore while a case held the row. */
+  /** The account-deletion drain's ask, released by a past account restore while a case held the row. */
   releasedOnRestore?: true;
   prior?: KeptHidePrior;
 };

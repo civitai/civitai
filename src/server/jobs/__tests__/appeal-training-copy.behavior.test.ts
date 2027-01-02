@@ -999,7 +999,7 @@ describe('records removed on erasure or on request', () => {
     expect(removedKeys(store)).toEqual(['k-1']);
   });
 
-  it('waits out the grace a restore can undo, and keeps a restored account', async () => {
+  it('waits out the grace, and keeps an account that is not deleted', async () => {
     await ownedRecord(1, 9);
     await ownedRecord(2, 10);
     await ownedRecord(3, 11);
@@ -1007,10 +1007,10 @@ describe('records removed on erasure or on request', () => {
     await ownedRecord(5, 13);
     await ownedRecord(6, 14);
     await deletedUser(9, 2, 'grace'); // inside the grace
-    await deletedUser(10, null, 'grace'); // restored: no deletedAt
+    await deletedUser(10, null, 'grace'); // not deleted
     await deletedUser(11, 8, 'grace'); // past the grace
     await deletedUser(12, 0, 'immediate');
-    await deletedUser(13, null, 'immediate'); // restored, meta still naming the old removal
+    await deletedUser(13, null, 'immediate'); // not deleted, meta still naming a removal
     await deletedUser(14, 0); // no choice recorded: immediate, as for the account's images
     for (const id of [9, 10, 11, 12, 13, 14]) await modActivity('user', id, 'deleteAccount');
     const store = fakeStore();

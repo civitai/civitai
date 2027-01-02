@@ -360,8 +360,7 @@ describe('gdpr-stripe-scrub — retry state', () => {
     expect(String(sql)).toMatch(
       /jsonb_set\(COALESCE\("meta", '\{\}'::jsonb\), '\{gdprStripeScrub\}'/
     );
-    // The guard is what stops a restore landing mid-scrub getting the retry state written back
-    // onto a live account, undoing restoreUser's strip.
+    // The guard is what stops the retry state being written onto an account that is live again.
     expect(String(sql)).toContain('"deletedAt" IS NOT NULL');
     expect(JSON.parse(String(params[0]))).toMatchObject({ attempts: 1, lastError: 'stripe down' });
     expect(params[1]).toBe(USER_ID);

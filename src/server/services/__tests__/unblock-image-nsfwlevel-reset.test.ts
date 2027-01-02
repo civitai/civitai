@@ -205,7 +205,6 @@ vi.mock('~/server/services/image-models-reindex.service', () => ({
 const { handleUnblockImages, handleBlockImages, rescanUnratedImages } = await import(
   '../image.service'
 );
-const { unblockAccountDeletionImages } = await import('../account-deletion-images');
 const { imagesMetricsSearchIndex } = await import('~/server/search-index');
 const { queueDocumentsForImageMinorChanges, queueDocumentsForBlockedImages } = await import(
   '~/server/services/image-models-reindex.service'
@@ -1237,7 +1236,7 @@ describe('handleUnblockImages — minor queue Accept truth table', () => {
 
 // Policy: LIFT_WHILE_OWNER_DELETED in @civitai/shared/account-deletion-grace: a deleted owner's image is never served.
 describe('handleUnblockImages while the owner is deleted', () => {
-  it('keeps the image Blocked, recorded as Scanned for an account restore; another owner is restored', async () => {
+  it('keeps the image Blocked, recorded as Scanned; another owner is restored', async () => {
     const pg = new PGlite();
     await pg.exec(`CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Rescan', 'Error', 'Blocked');
       ${CSAM_LINK_TABLES_SQL}
@@ -1260,8 +1259,7 @@ describe('handleUnblockImages while the owner is deleted', () => {
       INSERT INTO "JobQueue" VALUES (1, 'Image', 'BlockedImageDelete', '2026-01-01');
       INSERT INTO "User" (id, "deletedAt") VALUES (1, now()), (2, NULL);
       INSERT INTO "Image" (id, "userId", "nsfwLevel", "blockedFor", metadata, ingestion) VALUES
-        -- The grace block's recorded rating, a moderator's lock: it outlives the lift, so a restore
-        -- puts the lock back.
+        -- The grace block's recorded rating, a moderator's lock: it outlives the lift.
         (1, 1, 4, 'moderated', '{"ruleId": 3, "keep": 1, "accountDeletionPriorNsfwLevel": 4, "accountDeletionPriorNsfwLevelLocked": true}', 'Blocked'),
         (2, 2, 32, 'moderated', '{"ruleId": 3, "keep": 1}', 'Blocked');
       UPDATE "Image" SET url = 'img-' || id;`);
@@ -1345,16 +1343,6 @@ describe('handleUnblockImages while the owner is deleted', () => {
           { id: 2, action: SearchIndexUpdateQueueAction.Update },
         ])
       );
-
-      // The owner comes back: the account restore brings the kept image back Scanned.
-      await pg.query(`UPDATE "User" SET "deletedAt" = NULL WHERE id = 1`);
-      await unblockAccountDeletionImages(1);
-      const back = await pg.query(
-        `SELECT ingestion::text AS ingestion, "blockedFor", metadata FROM "Image" WHERE id = 1`
-      );
-      expect(back.rows).toEqual([
-        { ingestion: 'Scanned', blockedFor: null, metadata: { keep: 1 } },
-      ]);
     } finally {
       if (capture) dbWrite.$queryRaw.mockImplementation(capture);
       if (captureExec) dbWrite.$executeRaw.mockImplementation(captureExec);

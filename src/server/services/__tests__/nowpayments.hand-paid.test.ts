@@ -35,6 +35,7 @@ vi.mock('~/server/http/nowpayments/nowpayments.caller', () => ({
     getPaymentStatus: async () => {
       throw new Error('NowPayments must not be called: the event carries the payin hash');
     },
+    lookupPayment: async () => ({ payment: event(), status: 200 }),
     // NowPayments' /estimate at $20,000 a BTC, the price the fixture's $20 deposit implies.
     getPriceEstimate: async ({ amount }: { amount: number }) => ({
       estimated_amount: amount * 20_000,
@@ -75,7 +76,11 @@ vi.mock('~/server/utils/distributed-lock', () => ({
 }));
 
 const { processDeposit } = await import('~/server/services/nowpayments.service');
-const { decideDepositCredit } = await import('~/server/services/nowpayments-settle-decision');
+const { decideDepositCredit, manualPayinCreditExternalId } = await import(
+  '~/server/services/nowpayments-settle-decision'
+);
+const { assessDepositCredit } = await import('~/server/services/nowpayments-credit.service');
+const { settledState } = await import('~/server/services/nowpayments-late-deposits');
 
 // Made-up ids; the payment id is above 2^31, as real ones are.
 const PAYMENT_ID = 9123456789;
@@ -344,4 +349,47 @@ describe('the dry-run control that ignores the prior grant', () => {
 
     expect(grantBuzzPurchase).not.toHaveBeenCalled();
   });
+});
+
+// The deposit flow, the moderator route and the late job each look up earlier credits themselves.
+// A new way to record a credit needs a row here.
+describe('a deposit already credited', () => {
+  const check = async (row: { status: string; buzzCredited: number | null } | null) => {
+    const { payin_hash: payinHash, created_at: paymentCreatedAt } = event();
+    dbMock.dbRead.cryptoDeposit.findUnique.mockResolvedValue(row);
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ id: USER_ID, username: 'member' });
+    const flow = await decideDepositCredit({
+      paymentId: PAYMENT_ID,
+      userId: USER_ID,
+      payinHash: payinHash!,
+      expectedBuzz: 20_000,
+      paymentCreatedAt,
+      row: row && { ...row, createdAt: paymentCreatedAt! },
+      lateStatus: undefined,
+      byModerator: false,
+    });
+    return {
+      flow: flow.decision,
+      moderator: (await assessDepositCredit(PAYMENT_ID)).assessment.reason,
+      lateJob: await settledState(PAYMENT_ID, { excluded: new Set() }, payinHash),
+    };
+  };
+
+  it.each([
+    ['under its own key', `np-deposit-${PAYMENT_ID}`, null],
+    ['by hand against its payin hash', manualPayinCreditExternalId(event().payin_hash!), null],
+    ['on a row marked paid by hand', null, { status: 'hand_paid', buzzCredited: null }],
+  ])(
+    '%s is settled for the deposit flow, a moderator and the late job',
+    async (_name, key, row) => {
+      expect(await check(null)).toMatchObject({ flow: 'grant', lateJob: null });
+
+      if (key) credit({ type: 'Purchase', externalTransactionId: key });
+      expect(await check(row)).toEqual({
+        flow: 'already_granted',
+        moderator: expect.stringMatching(/^Already (credited|paid)/),
+        lateJob: 'settled',
+      });
+    }
+  );
 });

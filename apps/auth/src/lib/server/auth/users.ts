@@ -61,12 +61,13 @@ async function setAccountScope(
     .execute();
 }
 
-/** A sign-in resolved to a system account. Those are API-key only, so neither a magic link to their
- *  inbox nor an OAuth identity on their address may open a session for them or link to them. */
-export class SystemAccountSignInError extends Error {
+/** A sign-in resolved to an account nobody may sign in to: a deleted one, or a system account (API-key
+ *  only). Neither a magic link to its inbox nor an OAuth identity on its address may open a session
+ *  for it or link to it. */
+export class AccountSignInRefusedError extends Error {
   constructor() {
-    super('System accounts cannot sign in');
-    this.name = 'SystemAccountSignInError';
+    super('This account cannot sign in');
+    this.name = 'AccountSignInRefusedError';
   }
 }
 
@@ -80,8 +81,8 @@ export async function isSystemAccountUser(userId: number): Promise<boolean> {
   return isSystemAccountMeta(row?.meta);
 }
 
-async function assertNotSystemAccount(userId: number): Promise<void> {
-  if (await isSystemAccountUser(userId)) throw new SystemAccountSignInError();
+function assertMaySignIn(user: { meta: unknown; deletedAt: Date | string | null }): void {
+  if (user.deletedAt || isSystemAccountMeta(user.meta)) throw new AccountSignInRefusedError();
 }
 
 /** True if a user already exists for this exact email — used to allow EXISTING users with a `+`-alias email to
@@ -122,7 +123,14 @@ export async function findOrCreateUser(
     .where('providerAccountId', '=', profile.providerAccountId)
     .executeTakeFirst();
 
-  if (linked) await assertNotSystemAccount(linked.userId);
+  if (linked) {
+    const user = await db
+      .selectFrom('User')
+      .select(['meta', 'deletedAt'])
+      .where('id', '=', linked.userId)
+      .executeTakeFirst();
+    if (user) assertMaySignIn(user);
+  }
 
   let userId = linked?.userId;
   // Returning user — record any newly-granted scope (e.g. a Discord re-login that just approved
@@ -138,11 +146,11 @@ export async function findOrCreateUser(
   if (!userId && profile.email && profile.emailVerified) {
     const existing = await db
       .selectFrom('User')
-      .select(['id', 'meta'])
+      .select(['id', 'meta', 'deletedAt'])
       .where('email', '=', profile.email)
       .executeTakeFirst();
     if (existing) {
-      if (isSystemAccountMeta(existing.meta)) throw new SystemAccountSignInError();
+      assertMaySignIn(existing);
       userId = existing.id;
       await db
         .insertInto('Account')
@@ -202,6 +210,8 @@ export async function findOrCreateUser(
     .selectAll()
     .where('id', '=', userId)
     .executeTakeFirstOrThrow();
+  // Again: the account may have been deleted since it was matched.
+  assertMaySignIn(row);
 
   return toSessionUser(row);
 }
@@ -272,10 +282,10 @@ export async function findOrCreateUserByEmail(
 ): Promise<SessionUser> {
   const existing = await db
     .selectFrom('User')
-    .select(['id', 'meta'])
+    .select(['id', 'meta', 'deletedAt'])
     .where('email', '=', email)
     .executeTakeFirst();
-  if (existing && isSystemAccountMeta(existing.meta)) throw new SystemAccountSignInError();
+  if (existing) assertMaySignIn(existing);
 
   let userId = existing?.id;
   if (!userId && !allowCreate) throw new NoAccountForEmailError();
@@ -296,6 +306,7 @@ export async function findOrCreateUserByEmail(
       .set({ emailVerified: new Date() })
       .where('id', '=', userId)
       .where('emailVerified', 'is', null)
+      .where('deletedAt', 'is', null)
       .execute();
   }
 
@@ -304,6 +315,8 @@ export async function findOrCreateUserByEmail(
     .selectAll()
     .where('id', '=', userId)
     .executeTakeFirstOrThrow();
+  // Again: the account may have been deleted since it was matched.
+  assertMaySignIn(row);
 
   return toSessionUser(row);
 }

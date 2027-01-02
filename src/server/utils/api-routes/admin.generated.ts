@@ -45,6 +45,7 @@ export const routes: ApiRoutes = {
   'reschedule-daily-challenges': () =>
     import('~/server/api-routes/admin/reschedule-daily-challenges'),
   'send-discount': () => import('~/server/api-routes/admin/send-discount'),
+  'stored-image-status': () => import('~/server/api-routes/admin/stored-image-status'),
   'system-account-api-key': () => import('~/server/api-routes/admin/system-account-api-key'),
   'system-account-profile': () => import('~/server/api-routes/admin/system-account-profile'),
   'temp/app-doc-levels-backfill': () =>

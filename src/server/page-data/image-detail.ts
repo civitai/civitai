@@ -155,19 +155,22 @@ function mainImageFromImageGet(query: ParsedUrlQuery) {
 }
 
 /**
- * The URL the page's main `<img>` requests for THIS viewer, for the shell to preload; `undefined`
- * when it requests none.
+ * The request (`{ url, srcSet?, sizes? }`) the page's main `<img>` makes for THIS viewer, for the
+ * shell to preload; `undefined` when it makes none. `optimized` is the viewer's
+ * `imageDetailOptimizedMain` flag, the one the carousel reads, so the two name the same variant.
  */
 export function imageDetailMainImageUrlFor({
   query,
   mainImage,
   viewer,
   canViewNsfw,
+  optimized,
 }: {
   query: ParsedUrlQuery;
   mainImage: ImageDetailMainImage;
   viewer: Parameters<typeof imageDetailPreloadUrl>[0]['viewer'];
   canViewNsfw: boolean;
+  optimized?: boolean;
 }) {
   if (!mainImageFromImageGet(query)) return undefined;
   return imageDetailPreloadUrl({
@@ -175,5 +178,6 @@ export function imageDetailMainImageUrlFor({
     viewer,
     forcedBrowsingLevel: mainImage.forcedBrowsingLevel,
     canViewNsfw,
+    optimized,
   });
 }

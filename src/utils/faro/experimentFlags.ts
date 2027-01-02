@@ -108,6 +108,8 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'profileUaLayoutSeed', attr: 'exp_profile_ua_layout_seed' },
   // /models landing seed cohort (server-rendered Featured + Hot shelves), for /models LCP.
   { flag: 'modelsLandingSeed', attr: 'exp_models_landing_seed' },
+  // Sized, optimized main image on /images/[imageId], for its LCP.
+  { flag: 'imageDetailOptimizedMain', attr: 'exp_image_detail_optimized_main' },
   // The shelves flag the seed also needs (it seeds only when modelsLanding is on too, and a user
   // can switch the shelves off): read the seed cohort as both markers "true" on a bare /models load.
   { flag: 'modelsLanding', attr: 'exp_models_landing' },
@@ -115,6 +117,8 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'generateEditorTouchHold', attr: 'exp_generate_editor_touch_hold' },
   // /generate's queue first page requested from the document's inline script, for /generate LCP.
   { flag: 'generatorQueueEarly', attr: 'exp_generator_queue_early' },
+  // The top queue card's preview images preloaded from the document's inline script, for /generate LCP.
+  { flag: 'generatorQueueImagePreload', attr: 'exp_generator_queue_image_preload' },
   // /generate queue placeholders sized from the request's params, for /generate CLS.
   { flag: 'generatorPlaceholderAspect', attr: 'exp_generator_placeholder_aspect' },
   // The search pages' deferred avatar hydration, for /search LCP.

@@ -79,6 +79,8 @@ export type ClaimPrepaidTokenInput = z.infer<typeof claimPrepaidTokenSchema>;
 
 export const purchaseMembershipWithBuzzSchema = z.object({
   priceId: z.string(),
+  // A uuid, never free text, in one spelling: the charge is filed under it and stored keys are compared exactly.
+  idempotencyKey: z.string().uuid().toLowerCase().optional(),
   // No buzzType here on purpose: the account debited is the domain's currency
   // (getAllowedAccountTypes at the router), not something the caller gets to pick.
 });

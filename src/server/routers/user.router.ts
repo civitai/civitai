@@ -8,7 +8,6 @@ import {
   deleteUserPaymentMethodHandler,
   dismissAlertHandler,
   restoreAlertHandler,
-  restoreUserHandler,
   getAllUsersHandler,
   getCreatorsHandler,
   getLeaderboardHandler,
@@ -54,7 +53,6 @@ import {
   deleteUserSchema,
   dismissAlertSchema,
   restoreAlertSchema,
-  restoreUserSchema,
   getAllUsersInput,
   getEngagedModelsByIdsSchema,
   getByUsernameSchema,
@@ -367,7 +365,6 @@ export const userRouter = router({
   getBanContentPreview: moderatorProcedure
     .input(getBanContentPreviewSchema)
     .query(getBanContentPreviewHandler),
-  restoreAccount: moderatorProcedure.input(restoreUserSchema).mutation(restoreUserHandler),
   getToken: protectedProcedure
     .meta({ requiredScope: TokenScope.Full })
     .query(({ ctx }) => ({ token: createToken(ctx.user.id) })),

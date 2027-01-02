@@ -286,6 +286,8 @@ export function TagPicker({ tags, onAdd: handleAddTag, autosuggest }: TagPickerP
           <TextInput
             ref={setControl}
             aria-label="Tag name"
+            // Without it, Android shows "Next" in a form: that blurs the input and sends no Enter.
+            enterKeyHint="done"
             variant="unstyled"
             value={query}
             onChange={(e) => setQuery(e.target.value)}

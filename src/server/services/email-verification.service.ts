@@ -175,16 +175,21 @@ export async function confirmEmailChange(token: string) {
 
   // Primary, not the replica: an onboarding token is minted immediately after the address is
   // written, and a lagging replica would report that as a change.
-  const existing = await dbWrite.user.findUnique({ where: { id: userId }, select: { email: true } });
+  const existing = await dbWrite.user.findUnique({
+    where: { id: userId },
+    select: { email: true },
+  });
   const isEmailChange = existing?.email !== newEmail;
 
   // Clicking the token link sent to newEmail proves inbox ownership, so mark the email verified — not just
   // set it. emailVerified (not email) is what gates the last-login-method delete guard and hub magic-link
   // login, so leaving it null traps users who can't otherwise self-serve a verified email (ClickUp 868k9gug8).
-  await dbWrite.user.update({
-    where: { id: userId },
+  // The link outlives the session that asked for it, so the account may be gone when it is clicked.
+  const { count } = await dbWrite.user.updateMany({
+    where: { id: userId, deletedAt: null },
     data: { email: newEmail, emailVerified: new Date() },
   });
+  if (!count) throw throwBadRequestError('This account no longer exists');
 
   userUpdateCounter?.inc({ location: 'email-verification.service:confirmEmailChange' });
 

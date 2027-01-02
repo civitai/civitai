@@ -2,6 +2,7 @@ import {
   NOT_RESERVED_LOOKALIKES,
   RESERVED_LOOKALIKES,
 } from '@civitai/shared/username-lookalike.fixtures';
+import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
@@ -72,6 +73,16 @@ beforeEach(() => {
     const chain = { set: () => chain, incr: () => chain, exec: async () => ['OK', 1] };
     return chain;
   }) as never);
+});
+
+describe('POST /api/mod/user/update-identity', () => {
+  it('answers 400 when the update is refused', async () => {
+    h.update.mockRejectedValueOnce(new TRPCError({ code: 'BAD_REQUEST', message: 'refused' }));
+
+    expect(await call({ userId: OTHER, email: 'a@example.com' })).toBe(400);
+    // The refusal is the service's, not the input schema's.
+    expect(h.update).toHaveBeenCalledWith(expect.objectContaining({ email: 'a@example.com' }));
+  });
 });
 
 describe('POST /api/mod/user/update-identity and the reserved username', () => {

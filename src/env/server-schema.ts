@@ -12,6 +12,7 @@ import {
 import { isProd } from './other';
 import { isClusterLocalServiceUrl } from './cluster-local-url';
 import { isPlainHttpsUrl } from './plain-https-url';
+import { parseBotCacheOriginTtl } from './bot-cache-origin-ttl';
 
 // Strict integer env values: digits only, so '', ' 3', '2.5' and '-1' are rejected instead of being
 // coerced (z.coerce turns '' into 0). Mirrors packages/civitai-db/src/env.ts — both schemas are
@@ -535,6 +536,9 @@ export const serverSchema = z
     // The value the edge puts in `x-civ-cf-verified-bot` on a verified crawler's request. Unset or
     // empty: no request is treated as one (`~/server/bot-cache/bot-cache`).
     CF_VERIFIED_BOT_HEADER_SECRET: z.string().optional(),
+    // Seconds the bot HTML origin cache keeps a stored render; range and fallback in
+    // bot-cache-origin-ttl.ts.
+    BOT_CACHE_ORIGIN_TTL_S: z.preprocess(parseBotCacheOriginTtl, z.number().int()),
     JOB_TOKEN: z.string(),
     WEBHOOK_URL: z.url().optional(),
     WEBHOOK_TOKEN: z.string(),
@@ -557,6 +561,7 @@ export const serverSchema = z
     SYSTEM_ACCOUNT_PROFILE_TOKEN: z.string().optional(),
     // x-admin-token for /api/admin/refresh-sessions and refresh-user-sessions. Unset: both return 404.
     SESSION_RESET_TOKEN: z.string().optional(),
+    STORED_IMAGE_STATUS_TOKEN: z.string().optional(),
     // Base URL of the standalone moderator app (apps/moderator). Migrated /moderator/* routes redirect
     // here via the moderator catchall page during the transition.
     MODERATOR_APP_URL: z.url().default('https://moderator.civitai.com'),
@@ -1497,6 +1502,12 @@ export const serverSchema = z
     // Per run, the most hard-deleted urls retractHardDeletes looks at, spent after every takedown.
     // Anything but a positive integer falls back to 30 rather than failing boot.
     CDN_ACCESS_SYNC_MAX_HARD_DELETE_RETRACTS_PER_RUN: z.coerce.number().int().positive().catch(30),
+    // Comma-separated hostnames, no scheme or path: the hosts to purge for a public blob, first listed
+    // first. Parsed leniently where it is used, so a bad value never fails boot or costs the good ones.
+    PUBLIC_BLOB_PURGE_HOSTS: z.string().optional(),
+    // Per run, about the most urls the edge purge queue sends, over all hosts. Anything but
+    // a positive integer falls back to 5000 rather than failing boot.
+    EDGE_PURGE_QUEUE_MAX_URLS_PER_RUN: z.coerce.number().int().positive().catch(5000),
 
     // Color environment domains (server-only; delivered to client via AppProvider).
     // SERVER_DOMAIN_<COLOR> is the canonical host used for all outbound URLs.

@@ -47,11 +47,7 @@ import {
 } from '~/server/services/image.service';
 import { deletePost } from '~/server/services/post.service';
 import { pendingDeletes } from '~/server/jobs/pending-deletes';
-import {
-  ACCOUNT_DELETION_DRAIN,
-  lockAccountDeletionPendingDeletes,
-  releaseAccountDeletionPendingDeletes,
-} from '~/server/services/account-deletion-images';
+import { ACCOUNT_DELETION_DRAIN } from '~/server/services/account-deletion-images';
 import { imagesMetricsSearchIndex } from '~/server/search-index';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { thumbnailCache, userImageVideoCountCaches } from '~/server/redis/caches';
@@ -656,8 +652,13 @@ describe('an owner deleting their own content in a child-safety case', () => {
     expect(vi.mocked(dbMock.dbWrite.$transaction)).toHaveBeenCalledTimes(txs);
   });
 
-  // An account restore marks what a case still keeps (releaseAccountDeletionPendingDeletes).
-  // A restore releases it only once the case finds nothing (Legal, #10235); any finding deletes it.
+  /** Marks the drain's deletes as a past account restore marked those it could not release. */
+  const markRestored = () =>
+    holder.db.exec(`UPDATE "JobQueue" SET data = data || '{"releasedOnRestore": true}'::jsonb
+      WHERE type = 'PendingDelete' AND data->>'deletedBy' = '${ACCOUNT_DELETION_DRAIN}'`);
+
+  // Rows a past restore marked are still in the queue, so the job must go on honouring them.
+  // It releases one only once the case finds nothing (Legal, #10235); any finding deletes it.
   const dismissed = `UPDATE "Report" SET status = 'Unactioned' WHERE id = 1`;
   it.each([
     ['releases, not deletes, and unhides', true, 'dismissed', dismissed, true],
@@ -703,7 +704,7 @@ describe('an owner deleting their own content in a child-safety case', () => {
         nsfwLevel: 32,
       });
       if (restored) {
-        await releaseAccountDeletionPendingDeletes(PLAIN);
+        await markRestored();
       }
       expect(await pending()).toEqual([
         {
@@ -888,7 +889,7 @@ describe('an owner deleting their own content in a child-safety case', () => {
     await holder.db.exec(`UPDATE "Report" SET status = 'Unactioned' WHERE id = 1`);
     const rows = async () => [await imageRow(imageOf(PLAIN)), await imageRow(OTHER)];
 
-    await releaseAccountDeletionPendingDeletes(PLAIN);
+    await markRestored();
     expect(await rows()).toEqual(hidden);
     await runJob();
     expect(await rows()).toEqual(hidden);
@@ -937,8 +938,7 @@ describe('an owner deleting their own content in a child-safety case', () => {
       passAllSql = false;
       expect(await marker()).toBeNull();
       // The account is restored, so a no-finding close lets the drain's delete go.
-      expect(await lockAccountDeletionPendingDeletes(PLAIN)).toEqual([{ locked: 1 }]);
-      await releaseAccountDeletionPendingDeletes(PLAIN);
+      await markRestored();
       await holder.db.exec(`UPDATE "Report" SET status = 'Unactioned' WHERE id = 1`);
       await runJob();
 
@@ -963,7 +963,8 @@ describe('an owner deleting their own content in a child-safety case', () => {
     ]);
     await holder.db.exec(`UPDATE "Report" SET status = 'Unactioned' WHERE id = 1`);
 
-    await releaseAccountDeletionPendingDeletes(PLAIN);
+    await markRestored();
+    await runJob();
 
     expect((await holder.db.query(stamp)).rows).toEqual([{ unpublished: true, reason: null }]);
   });
@@ -981,7 +982,7 @@ describe('an owner deleting their own content in a child-safety case', () => {
       actor: { system: ACCOUNT_DELETION_DRAIN },
       onlyWhere: Prisma.sql`true`,
     });
-    await releaseAccountDeletionPendingDeletes(PLAIN);
+    await markRestored();
     await queueImageDeletes(kyselyOver(dbMock.dbWrite as never), [LOOSE], { ownerId: PLAIN });
     await holder.db.exec(`UPDATE "Report" SET status = 'Unactioned' WHERE id = 1`);
 
@@ -1046,7 +1047,7 @@ describe('an owner deleting their own content in a child-safety case', () => {
     `);
     await deletePost({ id: postOf(PLAIN), actor: { system: ACCOUNT_DELETION_DRAIN } });
     expect(await pending()).toHaveLength(2);
-    await releaseAccountDeletionPendingDeletes(PLAIN);
+    await markRestored();
     expect((await pending()).map(({ data }) => data)).toEqual([
       { deletedBy: ACCOUNT_DELETION_DRAIN, releasedOnRestore: true },
       { deletedBy: ACCOUNT_DELETION_DRAIN, releasedOnRestore: true },
@@ -1075,7 +1076,7 @@ describe('an owner deleting their own content in a child-safety case', () => {
       INSERT INTO "PostReport" VALUES (${postOf(PLAIN)}, 1);
     `);
     await deletePost({ id: postOf(PLAIN), actor: { system: ACCOUNT_DELETION_DRAIN } });
-    await releaseAccountDeletionPendingDeletes(PLAIN);
+    await markRestored();
     await deleteImages([imageOf(PLAIN)], { actor: { id: MODERATOR, isModerator: true } });
     expect(
       (await pending()).map(({ entityType, data }) => [
@@ -1116,7 +1117,7 @@ describe('an owner deleting their own content in a child-safety case', () => {
       actor: { system: ACCOUNT_DELETION_DRAIN },
       onlyWhere: Prisma.sql`true`,
     });
-    await releaseAccountDeletionPendingDeletes(PLAIN);
+    await markRestored();
     await queueImageDeletes(kyselyOver(dbMock.dbWrite as never), [LOOSE], { ownerId: PLAIN });
     expect((await pending()).find(({ entityId }) => entityId === LOOSE)?.data).toEqual({
       cleanup: true,
@@ -1135,47 +1136,6 @@ describe('an owner deleting their own content in a child-safety case', () => {
     expect(await imageRow(LOOSE)).toEqual(original);
   });
 
-  // A case closed before the restore: the restore releases it only if it found nothing (Legal, #10235).
-  it.each([
-    ['deletes', 'Actioned', false],
-    ['releases', 'Unactioned', true],
-  ])(
-    '%s a drain delete whose case closed %s before the account was restored',
-    async (_, status, kept) => {
-      await holder.db.exec(`
-        INSERT INTO "Report" (id, reason) VALUES (1, 'CSAM');
-        INSERT INTO "ImageReport" VALUES (${imageOf(PLAIN)}, 1);
-      `);
-      const before = await imageRow(imageOf(PLAIN));
-      await deleteImages([imageOf(PLAIN)], {
-        actor: { system: ACCOUNT_DELETION_DRAIN },
-        onlyWhere: Prisma.sql`true`,
-      });
-      expect(await imageRow(imageOf(PLAIN))).toMatchObject({ ingestion: 'Blocked' });
-      await holder.db.exec(`UPDATE "Report" SET status = '${status}' WHERE id = 1`);
-
-      await releaseAccountDeletionPendingDeletes(PLAIN);
-      // Released by the restore itself, it is back as it was before the drain hid it.
-      if (kept) expect(await imageRow(imageOf(PLAIN))).toEqual(before);
-      expect(await pending()).toEqual(
-        kept
-          ? []
-          : [
-              {
-                entityId: imageOf(PLAIN),
-                entityType: 'Image',
-                data: { deletedBy: ACCOUNT_DELETION_DRAIN, releasedOnRestore: true },
-              },
-            ]
-      );
-
-      await runJob();
-      expect(await pending()).toEqual([]);
-      if (kept) expect(await imageRow(imageOf(PLAIN))).toEqual(before);
-      else expect(await imageRow(imageOf(PLAIN))).toBeUndefined();
-    }
-  );
-
   it('deletes a drained post whose own report was actioned before the account was restored', async () => {
     await holder.db.exec(`
       INSERT INTO "Report" (id, reason) VALUES (1, 'CSAM');
@@ -1184,7 +1144,7 @@ describe('an owner deleting their own content in a child-safety case', () => {
     await deletePost({ id: postOf(PLAIN), actor: { system: ACCOUNT_DELETION_DRAIN } });
     await holder.db.exec(`UPDATE "Report" SET status = 'Actioned' WHERE id = 1`);
 
-    await releaseAccountDeletionPendingDeletes(PLAIN);
+    await markRestored();
     expect((await pending()).find(({ entityType }) => entityType === 'Post')?.data).toEqual({
       deletedBy: ACCOUNT_DELETION_DRAIN,
       releasedOnRestore: true,
@@ -1204,7 +1164,7 @@ describe('an owner deleting their own content in a child-safety case', () => {
       INSERT INTO "PostReport" VALUES (${postOf(PLAIN)}, 1);
     `);
     await deletePost({ id: postOf(PLAIN), actor: { system: ACCOUNT_DELETION_DRAIN } });
-    await releaseAccountDeletionPendingDeletes(PLAIN);
+    await markRestored();
     await deletePost({
       id: postOf(PLAIN),
       actor: { id: MODERATOR, isModerator: true },

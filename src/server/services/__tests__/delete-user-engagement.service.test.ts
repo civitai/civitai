@@ -66,9 +66,8 @@ describe('deleteUser — the engagement predicate', () => {
 
     await deleteUser();
 
-    // Account deletion is reversible (`restoreUser`) and nothing restores
-    // engagements, so clearing a Block would switch off a safety control its owner
-    // set — someone else's — with no event telling them. Asserted separately from the
+    // Clearing a Block would switch off a safety control its owner set — someone
+    // else's — with no event telling them. Asserted separately from the
     // predicate above so the reason survives a refactor of the shape.
     const [{ where }] = engagement.deleteMany.mock.calls[0] as [{ where: { type: unknown } }];
     expect(where.type).toEqual({ not: 'Block' });

@@ -107,7 +107,6 @@ const BASELINE: string[] = [
   'src/server/routers/orchestrator.router.ts',
   'src/server/routers/research.router.ts',
   'src/server/routers/user-restriction.router.ts',
-  'src/server/services/account-deletion-images.ts',
   'src/server/services/api-key.service.ts',
   'src/server/services/app-hibernation/hibernation-deps.ts',
   'src/server/services/article-share.service.ts',

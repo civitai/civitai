@@ -619,7 +619,7 @@ describe('user.delete — appeal training copies', () => {
     expect(recordDeletes()).toEqual([]);
   });
 
-  it('leaves them to the nightly sweep for a grace deletion, which a restore can undo', async () => {
+  it('leaves them to the nightly sweep for a grace deletion', async () => {
     expect(
       (await call({ userId: String(TARGET), username: NAME, removeImages: false })).status
     ).toBe(200);

@@ -75,6 +75,7 @@ import { reapDeletedAppStorageJob } from '~/server/jobs/reap-deleted-app-storage
 import { removeDeletedAccountAppDataJob } from '~/server/jobs/remove-deleted-account-app-data';
 import { sweepHibernationObjectsJob } from '~/server/jobs/sweep-hibernation-objects';
 import { sweepAppAssistantTracesJob } from '~/server/jobs/sweep-app-assistant-traces';
+import { reconcileLateNowpaymentsJob } from '~/server/jobs/reconcile-late-nowpayments';
 import { reconcileNowpaymentsJob } from '~/server/jobs/reconcile-nowpayments';
 import { reconcileSubscriptionHistoryJob } from '~/server/jobs/reconcile-subscription-history';
 import { notifyStuckCryptoDepositsJob } from '~/server/jobs/notify-stuck-crypto-deposits';
@@ -230,7 +231,6 @@ import { removeReplacedImages } from '~/server/jobs/remove-replaced-images';
 import { purgeFeedbackCaptures } from '~/server/jobs/purge-feedback-captures';
 import { imageStorageDeletes } from '~/server/jobs/image-storage-deletes';
 import { pendingDeletes } from '~/server/jobs/pending-deletes';
-import { restoreUserImages } from '~/server/jobs/restore-user-images';
 import { expireStrikesJob, processTimedUnmutesJob } from '~/server/jobs/process-strikes';
 import { processEnqueuedComicPanelsJob } from '~/server/jobs/process-enqueued-comic-panels';
 import { treeFarmLineJob } from '~/server/jobs/tree-farm-line';
@@ -271,7 +271,6 @@ export const jobs: Job[] = [
   ...applyDiscordRoles,
   userDeletedCleanup,
   removeDeletedUserImages,
-  restoreUserImages,
   ...leaderboardJobs,
   ingestImages,
   removeBlockedImages,
@@ -448,6 +447,7 @@ export const jobs: Job[] = [
   expireStrikesJob,
   processTimedUnmutesJob,
   reconcileNowpaymentsJob,
+  reconcileLateNowpaymentsJob,
   notifyStuckCryptoDepositsJob,
   watchOpenNowpaymentsJob,
   processEnqueuedComicPanelsJob,

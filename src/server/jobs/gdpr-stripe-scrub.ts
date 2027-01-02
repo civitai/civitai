@@ -122,8 +122,8 @@ export const gdprStripeScrubJob = createJob(
 
       // The selection came off a replica, and nothing below has an inverse: cancels, detaches and
       // metadata strips cannot be undone by the guard on the final write. Re-read the two fields
-      // that decide eligibility from the PRIMARY first, so a restore that has not replicated yet
-      // cannot be scrubbed. One findUnique against an account that is about to cost dozens of
+      // that decide eligibility from the PRIMARY first, so a stale read
+      // cannot scrub a live account. One findUnique against an account that is about to cost dozens of
       // Stripe round-trips.
       const live = await dbWrite.user.findUnique({
         where: { id: user.id },
@@ -227,7 +227,7 @@ async function recordAttempt(
     )}::jsonb)
     WHERE id = ${userId} AND "deletedAt" IS NOT NULL
   `;
-  // Restored mid-scrub: the guard refused the write, so there is no attempt to count and nothing
+  // No longer deleted: the guard refused the write, so there is no attempt to count and nothing
   // to alert about — the account is live and this snapshot is no longer true of it.
   if (!written) return;
   userUpdateCounter?.inc({ location: 'jobs:gdpr-stripe-scrub:attempt' });

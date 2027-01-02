@@ -218,12 +218,12 @@ async function runQuery(strings: TemplateStringsArray, ...values: unknown[]) {
   // CSAM test (`csamBlockedSql()`), the blockedFor reason, the two metadata keys, the id list, userId, userId.
   //
   // The metadata key is taken from the BINDING, never from the constant imported at the top of
-  // this file, so what the grace pass writes is what the restore path is later asserted against.
+  // this file, so the assertions follow what the grace pass actually writes.
   //
   // 🔴 It is NOT the retraction seam. `remove-blocked-images` no longer reads this key at all —
   // the marker is an OPT-OUT, and an opt-out silently opts in every automated writer. What the
-  // job splits on is the positive `ModActivity` lookup routed below. Left in place because the key
-  // is still the restore path's own breadcrumb; do not re-read it as the retraction discriminator.
+  // job splits on is the positive `ModActivity` lookup routed below; do not re-read this key
+  // as the retraction discriminator.
   if (sql.includes('UPDATE "Image"') && sql.includes("SET ingestion = 'Blocked'")) {
     const [, , blockedFor, priorIngestionKey, priorBlockedForKey] = values as [
       number,

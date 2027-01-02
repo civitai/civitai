@@ -52,7 +52,7 @@ beforeEach(() => {
 
   dbMock.dbRead.user.findFirst.mockResolvedValue(null);
   dbMock.dbRead.user.findUnique.mockResolvedValue({ email: 'old@example.test', username: 'ada' });
-  dbMock.dbWrite.user.update.mockResolvedValue({ id: USER_ID });
+  dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 1 });
 
   redisMock.redis.set.mockResolvedValue('OK');
   redisMock.redis.get.mockResolvedValue(
@@ -74,14 +74,30 @@ describe('confirmEmailChange', () => {
 
     await expect(confirmEmailChange(TOKEN)).resolves.toMatchObject({ success: true });
     // The email really was changed — that is what makes a 500 here a lie, not a warning.
-    expect(dbMock.dbWrite.user.update).toHaveBeenCalledTimes(1);
+    expect(dbMock.dbWrite.user.updateMany).toHaveBeenCalledTimes(1);
+    // The id too: without it this would write the address to every live account.
+    expect(dbMock.dbWrite.user.updateMany).toHaveBeenCalledWith({
+      where: { id: USER_ID, deletedAt: null },
+      data: { email: NEW_EMAIL, emailVerified: expect.any(Date) },
+    });
   });
 
   it('still FAILS when the email write itself fails', async () => {
     // The guard has to stay on the cache bust. A real write failure must still surface.
-    dbMock.dbWrite.user.update.mockRejectedValue(new Error('db write failed'));
+    dbMock.dbWrite.user.updateMany.mockRejectedValue(new Error('db write failed'));
 
     await expect(confirmEmailChange(TOKEN)).rejects.toThrow('db write failed');
+  });
+
+  it('writes only to a live account, and refuses when there is none', async () => {
+    // What the database answers for a deleted account: the filter matches no row.
+    dbMock.dbWrite.user.updateMany.mockImplementation(async ({ where }) => ({
+      count: where?.deletedAt === null ? 0 : 1,
+    }));
+
+    await expect(confirmEmailChange(TOKEN)).rejects.toThrow('This account no longer exists');
+    expect(dbMock.dbWrite.user.update).not.toHaveBeenCalled();
+    expect(refreshSessionMock).not.toHaveBeenCalled();
   });
 });
 

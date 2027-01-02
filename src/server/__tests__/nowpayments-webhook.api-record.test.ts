@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 
 /**
@@ -17,6 +18,7 @@ const {
   signalSend,
   createNotification,
   handGrants,
+  scan,
 } = vi.hoisted(() => ({
   caller: {
     validateWebhookEvent: vi.fn(),
@@ -29,7 +31,9 @@ const {
   signalSend: vi.fn(),
   createNotification: vi.fn(),
   // Tips into the user's yellow account; the only hand grants these tests need.
-  handGrants: [] as { description: string; fromAccountId: number }[],
+  handGrants: [] as { description: string; fromAccountId: number; date?: Date }[],
+  // Runs on each page the hand-grant scan reads; what it returns is the next page's cursor.
+  scan: { pages: 0, onPage: async (): Promise<string | null> => null },
 }));
 
 vi.mock('~/env/server', () => ({
@@ -53,22 +57,27 @@ vi.mock('~/server/services/buzz.service', () => ({
     getAccountTransactions: vi.fn(
       async (
         userId: number,
-        { accountType, query }: { accountType: string; query: { type: number } }
-      ) => ({
-        cursor: null,
-        transactions:
-          accountType === 'yellow' && query.type === TransactionType.Tip
-            ? handGrants.map((g) => ({
-                ...g,
-                type: 'Tip',
-                toAccountId: userId,
-                toAccountType: 'User',
-                fromAccountType: 'User',
-                amount: 9500,
-                date: new Date().toISOString(),
-              }))
-            : [],
-      })
+        { accountType, query }: { accountType: string; query: { type: number; start: Date } }
+      ) => {
+        if (++scan.pages > 500) return { cursor: null, transactions: [] };
+        return {
+          cursor: await scan.onPage(),
+          transactions:
+            accountType === 'yellow' && query.type === TransactionType.Tip
+              ? handGrants
+                  .filter((g) => (g.date ?? new Date()) >= query.start)
+                  .map((g) => ({
+                    ...g,
+                    type: 'Tip',
+                    toAccountId: userId,
+                    toAccountType: 'User',
+                    fromAccountType: 'User',
+                    amount: 9500,
+                    date: (g.date ?? new Date()).toISOString(),
+                  }))
+              : [],
+        };
+      }
     ),
   },
 }));
@@ -79,13 +88,21 @@ vi.mock('~/server/services/notification.service', () => ({ createNotification })
 vi.mock('~/utils/signal-client', () => ({ signalClient: { send: signalSend } }));
 
 const handler = (await import('~/pages/api/webhooks/nowpayments')).default;
+const { LATE_DEPOSITS_KEY, LATE_PROGRESS_KEY } = await import(
+  '~/server/services/nowpayments-late-deposits'
+);
 const { retryFailedDeposits, getDepositHistory, reconcileDeposits, watchOpenDeposits } =
   await import('~/server/services/nowpayments.service');
 const { notifyStuckCryptoDepositsJob } = await import('~/server/jobs/notify-stuck-crypto-deposits');
+const { watchOpenNowpaymentsJob } = await import('~/server/jobs/watch-open-nowpayments');
+const { openCryptoDepositDigestEmail } = await import(
+  '~/server/email/templates/openCryptoDepositDigest.email'
+);
 
 /** NowPayments' /estimate, at USD prices implied by real $20 deposits; it 404s on anything else. */
 const USD_PER_UNIT: Record<string, number> = {
   btc: 47_000,
+  doge: 0.0464,
   sol: 104.3,
   bnbbsc: 696,
   eth: 562,
@@ -174,6 +191,7 @@ const seed = (row: Row) =>
   deposits.set(row.paymentId, {
     retryCount: 0,
     createdAt: new Date(),
+    updatedAt: new Date(),
     stuckNotifiedAt: null,
     ...row,
   });
@@ -220,6 +238,8 @@ beforeEach(() => {
   dbMock.dbWrite.cryptoDeposit.findUnique.mockImplementation(findUnique);
   getTransactionByExternalId.mockReset().mockResolvedValue(null);
   handGrants.length = 0;
+  scan.pages = 0;
+  scan.onPage = async () => null;
   dbMock.dbRead.cryptoDeposit.findMany.mockImplementation(
     async ({ where, take }: { where: Row; take?: number }) =>
       [...deposits.values()]
@@ -594,6 +614,290 @@ describe('nowpayments webhook: a paid IPN NOWPayments cannot confirm yet', () =>
   });
 });
 
+// Agreed for civitai/civitai#13154: the webhook follows the same exclusions as the other paths.
+describe('nowpayments webhook: a payment on an address older than 72 hours', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const ago = (ms: number) => new Date(Date.now() - ms);
+  let readRecord: () => Promise<unknown>;
+  const record = (value: unknown) => {
+    readRecord = async () => (value === null ? null : { key: LATE_DEPOSITS_KEY, value });
+  };
+  const excluding = (...excluded: number[]) => record({ since: ago(DAY).toISOString(), excluded });
+  const unreadable = () => {
+    readRecord = async () => {
+      throw new Error('db down');
+    };
+  };
+
+  beforeEach(() => {
+    record(null);
+    const findKey = async ({ where }: { where: { key: string } }) =>
+      where.key === LATE_DEPOSITS_KEY ? readRecord() : null;
+    dbMock.dbRead.keyValue.findUnique.mockImplementation(findKey);
+    dbMock.dbWrite.keyValue.findUnique.mockImplementation(findKey);
+    caller.getPaymentStatus.mockResolvedValue(apiPayment({ created_at: ago(90 * DAY) }));
+  });
+
+  it.each(['excluded', 'dismissed'])(
+    'leaves an %s one uncredited, logs it, and asks for no redelivery',
+    async (list) => {
+      record({ since: ago(DAY).toISOString(), excluded: [], [list]: [PAYMENT_ID] });
+
+      expect((await deliver(ipn()))._status()).toBe(200);
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toBeUndefined();
+      expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({ stage: 'late-deposit-left-alone', paymentId: PAYMENT_ID })
+      );
+    }
+  );
+
+  it.each(['confirming', 'failed'])('still records an excluded one as %s', async (status) => {
+    excluding(PAYMENT_ID);
+    caller.getPaymentStatus.mockResolvedValue(
+      apiPayment({ created_at: ago(90 * DAY), payment_status: status })
+    );
+
+    await deliver(ipn({ payment_status: status }));
+    expect(deposits.get(ROW)).toMatchObject({ status });
+  });
+
+  it('credits one that is not excluded, or while no record exists', async () => {
+    await deliver(ipn());
+    expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+
+    deposits.clear();
+    grantedIds.clear();
+    excluding(PAYMENT_ID + 1);
+    await deliver(ipn());
+    expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+  });
+
+  it('credits an excluded id whose payment is newer, as the creation-date job does', async () => {
+    excluding(PAYMENT_ID);
+    caller.getPaymentStatus.mockResolvedValue(apiPayment({ created_at: ago(DAY) }));
+
+    await deliver(ipn());
+    expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+  });
+
+  it.each([
+    ['no row yet', null, 'unverified'],
+    ['an open row', 'confirming', 'buzz_failed'],
+  ])(
+    'keeps one with %s for the retry sweep while the record cannot be read, then credits it once',
+    async (_name, before, kept) => {
+      if (before) seed({ paymentId: ROW, userId: 42, status: before, payCurrency: 'btc' });
+      unreadable();
+
+      expect((await deliver(ipn()))._status()).toBe(400);
+      await retryFailedDeposits();
+      const answer = caller.getPaymentStatus.getMockImplementation()!;
+      caller.getPaymentStatus.mockResolvedValue(null);
+      await retryFailedDeposits();
+      caller.getPaymentStatus.mockImplementation(answer);
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status: kept, retryCount: 0 });
+
+      excluding(PAYMENT_ID + 1);
+      await retryFailedDeposits();
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+    }
+  );
+
+  it.each(['failed', 'expired'])(
+    'leaves a row already %s to the daily check while the record cannot be read',
+    async (status) => {
+      seed({
+        paymentId: ROW,
+        userId: 42,
+        status,
+        payCurrency: 'btc',
+        createdAt: ago(5 * DAY),
+      });
+      unreadable();
+
+      expect((await deliver(ipn()))._status()).toBe(400);
+      await watchOpenDeposits();
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status });
+
+      excluding(PAYMENT_ID + 1);
+      await watchOpenDeposits();
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+    }
+  );
+
+  describe('when hand grants may already cover it', () => {
+    const possibleStaffGrant = () =>
+      void handGrants.push({ description: 'for your deposit', fromAccountId: 0 });
+    const neverEnding = () => {
+      handGrants.push({ description: 'thanks', fromAccountId: 77 });
+      scan.onPage = async () => new Date().toISOString();
+    };
+
+    it.each([
+      ['a staff grant may be for it', possibleStaffGrant],
+      ['the scan cannot finish', neverEnding],
+    ])('holds it when %s, as the other paths do', async (_name, unsure) => {
+      excluding(PAYMENT_ID + 1);
+      unsure();
+
+      expect((await deliver(ipn()))._status()).toBe(200);
+      expect((await deliver(ipn()))._status()).toBe(200);
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+    });
+
+    it.each([
+      ['no row yet', undefined],
+      ['a row created today', 'confirming'],
+    ])('finds a staff grant made weeks ago for one with %s', async (_name, before) => {
+      if (before) seed({ paymentId: ROW, userId: 42, status: before, payCurrency: 'btc' });
+      excluding(PAYMENT_ID + 1);
+      handGrants.push({
+        description: `Crypto deposit ${PAYMENT_ID} not credited`,
+        fromAccountId: 0,
+        date: ago(30 * DAY),
+      });
+
+      await deliver(ipn());
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+    });
+
+    it('emails a person about a held one the late job would never list', async () => {
+      const send = vi.spyOn(openCryptoDepositDigestEmail, 'send').mockResolvedValue(undefined);
+      const progress = { readTo: new Date().toISOString(), unread: null, open: [] };
+      const value = { since: ago(DAY).toISOString(), excluded: [] };
+      const findKey = async ({ where: { key } }: { where: { key: string } }) =>
+        key === LATE_DEPOSITS_KEY
+          ? { key, value }
+          : key === LATE_PROGRESS_KEY
+          ? { key, value: progress }
+          : null;
+      dbMock.dbRead.keyValue.findUnique.mockImplementation(findKey);
+      dbMock.dbWrite.keyValue.findUnique.mockImplementation(findKey);
+      dbMock.dbRead.keyValue.findMany.mockResolvedValue([]);
+      caller.getPaymentStatus.mockResolvedValue(
+        apiPayment({ created_at: ago(90 * DAY), updated_at: ago(2 * DAY) })
+      );
+
+      await watchOpenNowpaymentsJob.run({}).result;
+      expect(send).not.toHaveBeenCalled();
+
+      possibleStaffGrant();
+      await deliver(ipn());
+      await watchOpenNowpaymentsJob.run({}).result;
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0][0]).toMatchObject({
+        items: [],
+        listed: [],
+        late: {
+          items: [{ paymentId: String(PAYMENT_ID), reason: 'held', status: 'held' }],
+          problem: null,
+        },
+      });
+      send.mockRestore();
+    });
+
+    it.each([
+      ['a newer payment', () => excluding(), DAY],
+      ['one delivered while no record exists', () => record(null), 90 * DAY],
+    ])('still credits %s', async (_name, setRecord, age) => {
+      setRecord();
+      possibleStaffGrant();
+      caller.getPaymentStatus.mockResolvedValue(apiPayment({ created_at: ago(age) }));
+
+      await deliver(ipn());
+      expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+    });
+
+    it('credits nothing when the scan fails, and leaves it to the retry sweep', async () => {
+      excluding(PAYMENT_ID + 1);
+      scan.onPage = async () => {
+        throw new Error('ledger down');
+      };
+
+      await deliver(ipn());
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+
+      scan.onPage = async () => null;
+      await retryFailedDeposits();
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+    });
+
+    it.each([
+      ['no row yet', null, 'unverified'],
+      ['an open row', 'confirming', 'buzz_failed'],
+    ])('saves one with %s for the retry sweep before it scans', async (_name, before, saved) => {
+      if (before) seed({ paymentId: ROW, userId: 42, status: before, payCurrency: 'btc' });
+      excluding(PAYMENT_ID + 1);
+      const during: unknown[] = [];
+      scan.onPage = async () => {
+        during.push(deposits.get(ROW)?.status);
+        return null;
+      };
+
+      await deliver(ipn());
+      expect(new Set(during)).toEqual(new Set([saved]));
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+    });
+
+    it('credits it once when the notice is repeated during a scan longer than the lock', async () => {
+      excluding(PAYMENT_ID + 1);
+      const locks = new Map<string, { value: string; until: number }>();
+      const live = (key: string) => {
+        const lock = locks.get(key);
+        return lock && lock.until > Date.now() ? lock : undefined;
+      };
+      redisMock.redis.set.mockImplementation(
+        async (key: string, value: string, { PX }: { PX: number }) => {
+          if (live(key)) return null;
+          locks.set(key, { value, until: Date.now() + PX });
+          return 'OK';
+        }
+      );
+      redisMock.redis.eval.mockImplementation(
+        async (script: string, { keys: [key], arguments: [value, ttl] }: any) => {
+          const lock = live(key);
+          if (lock?.value !== value) return 0;
+          if (script.includes('pexpire')) lock!.until = Date.now() + Number(ttl);
+          else locks.delete(key);
+          return 1;
+        }
+      );
+      vi.useFakeTimers();
+      try {
+        let finishScan!: () => void;
+        const scanning = new Promise<void>((resolve) => (finishScan = resolve));
+        scan.onPage = async () => {
+          await scanning;
+          return null;
+        };
+        const first = deliver(ipn());
+        await vi.advanceTimersByTimeAsync(90_000);
+        scan.onPage = async () => null;
+
+        await deliver(ipn());
+        expect(grantBuzzPurchase).not.toHaveBeenCalled();
+
+        finishScan();
+        await first;
+        expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+        expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+      } finally {
+        vi.useRealTimers();
+        redisMock.redis.set.mockImplementation(async () => 'OK');
+        redisMock.redis.eval.mockReset();
+      }
+    });
+  });
+});
+
 describe('nowpayments webhook: telling the user', () => {
   it('tells the user when a confirming deposit is paid', async () => {
     caller.getPaymentStatus.mockResolvedValueOnce(
@@ -941,6 +1245,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
   it.each([
     ['arcusdc', 20, 19.7, ['arcusdc', 'arcusdc']],
     ['btcb', 0.0004, 18.5, ['btcb', 'btcb', 'btc']],
+    ['dogebsc', 400, 18.5, ['dogebsc', 'dogebsc', 'doge']],
     ['ethop', 0.035, 18.5, ['ethop', 'ethop', 'eth']],
   ])(
     'credits a %s deposit of %s settled at %s, valued from the list',
@@ -962,6 +1267,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
   it.each([
     ['arcusdc', 20, 2000],
     ['btcb', 0.0004, 1800],
+    ['dogebsc', 400, 1800],
     ['ethop', 0.035, 1800],
   ])('still holds a %s deposit of %s that NowPayments settled at %s', async (...row) => {
     pays(...row);
@@ -973,6 +1279,19 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
     expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
       expect.objectContaining({ reason: 'outcome_exceeds_paid' })
     );
+  });
+
+  it('keeps an already held deposit held through every sweep once its currency is listed', async () => {
+    seed({ paymentId: ROW, userId: 42, status: 'held', payCurrency: 'dogebsc' });
+    pays('dogebsc', 400, 18.5);
+
+    await deliver(ipn());
+    await retryFailedDeposits();
+    await watchOpenDeposits();
+    await reconcileDeposits({ paymentIds: [PAYMENT_ID] });
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
   });
 
   // /estimate 429s arcusdc when the reconcile job fires its lookups together.
@@ -990,6 +1309,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
     ['arcusdc', 429, 20, 19.7, ['arcusdc']],
     ['arcusdc', 403, 20, 19.7, ['arcusdc']],
     ['btcb', 429, 0.0004, 18.5, ['btcb', 'btc']],
+    ['dogebsc', 429, 400, 18.5, ['dogebsc', 'doge']],
     ['ethop', 429, 0.035, 18.5, ['ethop', 'eth']],
   ])(
     'credits a %s deposit from the list when /estimate refuses it with HTTP %s',

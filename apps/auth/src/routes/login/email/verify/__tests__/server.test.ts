@@ -31,12 +31,12 @@ vi.mock('$lib/server/auth/email-tokens', () => ({
 }));
 vi.mock('$lib/server/auth/users', () => {
   class NoAccountForEmailError extends Error {}
-  class SystemAccountSignInError extends Error {}
+  class AccountSignInRefusedError extends Error {}
   return {
     findOrCreateUserByEmail: mocks.findOrCreateUserByEmail,
     userExistsByEmail: mocks.userExistsByEmail,
     NoAccountForEmailError,
-    SystemAccountSignInError,
+    AccountSignInRefusedError,
   };
 });
 vi.mock('$lib/server/auth/captcha', async (importOriginal) => {
@@ -54,7 +54,7 @@ vi.mock('$lib/server/metrics', () => ({
   emailSignupConfirmTotal: { inc: mocks.signupConfirmInc },
 }));
 
-import { NoAccountForEmailError, SystemAccountSignInError } from '$lib/server/auth/users';
+import { NoAccountForEmailError, AccountSignInRefusedError } from '$lib/server/auth/users';
 import { lastMethodCookieName } from '$lib/server/auth/last-method';
 import { GET } from '../+server';
 
@@ -229,7 +229,7 @@ describe('remembering the sign-in method', () => {
   });
 
   it('records nothing when the account may not sign in', async () => {
-    mocks.findOrCreateUserByEmail.mockRejectedValue(new SystemAccountSignInError());
+    mocks.findOrCreateUserByEmail.mockRejectedValue(new AccountSignInRefusedError());
     expect(await visit('new@ok.test')).toMatchObject({ location: '/login?error=SystemAccount' });
     expect(lastMethodWrites()).toEqual([]);
   });

@@ -18,7 +18,12 @@ import {
   resolveOptimized,
   snapWidthToCommonSize,
 } from '~/client-utils/cf-images-utils';
-import { getInferredMediaType, resolveEdgeUrl, toOriginalEdgeUrl } from '~/client-utils/edge-url';
+import {
+  getInferredMediaType,
+  resolveEdgeUrl,
+  toOriginalEdgeUrl,
+  widthSrcSet,
+} from '~/client-utils/edge-url';
 
 describe('snapWidthToCommonSize', () => {
   it('leaves widths that are exactly on the ladder unchanged', () => {
@@ -219,6 +224,34 @@ describe('getEdgeUrlSrcSet', () => {
   it('omits the attribute for a src the edge does not serve', () => {
     expect(getEdgeUrlSrcSet('https://example.test/a.png', { width: 800 })).toBeUndefined();
     expect(getEdgeUrlSrcSet('blob:whatever', { width: 800 })).toBeUndefined();
+  });
+});
+
+describe('widthSrcSet', () => {
+  const VARIANT_URL = 'https://image.test/key/width=800/a.jpeg';
+  it.each([
+    [800, 1024, { srcSet: `${VARIANT_URL} 800w`, sizes: '1024px' }],
+    [1600, 4000, { srcSet: `${VARIANT_URL} 1600w`, sizes: '4000px' }],
+    [1200, 1200, { srcSet: `${VARIANT_URL} 1200w`, sizes: '1200px' }],
+  ])('%i px laid out at %i px', (variantWidth, layoutWidth, expected) => {
+    expect(widthSrcSet(VARIANT_URL, variantWidth, layoutWidth)).toStrictEqual(expected);
+  });
+
+  it('escapes whitespace in the URL, as a srcset candidate needs', () => {
+    expect(widthSrcSet('https://image.test/key/width=800/Field at Dawn.jpeg', 800, 1024)).toEqual({
+      srcSet: 'https://image.test/key/width=800/Field%20at%20Dawn.jpeg 800w',
+      sizes: '1024px',
+    });
+  });
+
+  it.each([
+    [0, 1024],
+    [800, 0],
+    [800, Number.NaN],
+    [800.5, 1024],
+    [800, 1024.5],
+  ])('none for %s px laid out at %s px', (variantWidth, layoutWidth) => {
+    expect(widthSrcSet(VARIANT_URL, variantWidth, layoutWidth)).toBeUndefined();
   });
 });
 

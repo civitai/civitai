@@ -5,10 +5,11 @@ import type * as TrpcModule from '~/utils/trpc';
 import { renderWithProviders } from '../../../test/component-setup';
 import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 
-const { mutateAsync, logout, currentUser } = vi.hoisted(() => ({
+const { mutateAsync, logout, currentUser, subscriptions } = vi.hoisted(() => ({
   mutateAsync: vi.fn(async () => undefined),
   logout: vi.fn(async () => undefined),
   currentUser: { value: { id: 7, muted: false } },
+  subscriptions: { useQuery: vi.fn() },
 }));
 
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => currentUser.value }));
@@ -21,7 +22,7 @@ vi.mock('~/utils/notifications', () => ({ showErrorNotification: vi.fn() }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
   trpc: makeTrpcProxy({
-    'subscriptions.getAllUserSubscriptions': { useQuery: () => ({ data: [], isLoading: false }) },
+    'subscriptions.getAllUserSubscriptions': { useQuery: subscriptions.useQuery },
     'user.delete': { useMutation: () => ({ mutateAsync }) },
   }),
 }));
@@ -29,10 +30,18 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 import { DeleteCard } from '~/components/Account/DeleteCard';
 import { SUPPORT_LINKS } from '~/components/Support/support.constants';
 
+const BUZZ_CONFIRM = 'Yes, permanently delete my account and forfeit any remaining Buzz';
+
+/** Clicks past the warning step to "what happens to your content?". */
+async function confirmWarning(name = BUZZ_CONFIRM) {
+  await userEvent.click(page.getByRole('button', { name, exact: true }));
+}
+
 /** Renders the card and opens the "what happens to your content?" step. */
 async function openContentModal() {
   renderWithProviders(<DeleteCard />);
   await userEvent.click(page.getByRole('button', { name: 'Delete your account' }));
+  await confirmWarning();
   await expect.element(page.getByRole('radio', { name: 'Delete them' })).toBeInTheDocument();
 }
 
@@ -60,6 +69,89 @@ async function completeFlow(modelsLabel: string, imagesLabel: string, appData = 
 beforeEach(() => {
   vi.clearAllMocks();
   currentUser.value = { id: 7, muted: false };
+  subscriptions.useQuery.mockReturnValue({ data: [], isLoading: false });
+});
+
+describe('DeleteCard warning step', () => {
+  const MEMBERSHIP_LINES = [
+    'Your active Membership will be permanently canceled',
+    'Any remaining Membership time will be permanently removed',
+  ];
+  const contentStep = () => page.getByRole('radio', { name: 'Delete them' });
+  const expectText = (text: string) =>
+    expect.element(page.getByText(text, { exact: true })).toBeInTheDocument();
+
+  async function openWarning() {
+    renderWithProviders(<DeleteCard />);
+    await userEvent.click(page.getByRole('button', { name: 'Delete your account' }));
+  }
+
+  async function expectBuzzOnlyWarning() {
+    await expectText('Before you delete your account');
+    await expectText('If you delete your account:');
+    await expectText("You'll lose any Buzz you have left");
+    await expectText(
+      "This cannot be undone. After deletion, your Buzz can't be restored or moved to another account, and we don't refund it unless the law requires it."
+    );
+    for (const line of MEMBERSHIP_LINES)
+      await expect.element(page.getByText(line)).not.toBeInTheDocument();
+    await expect.element(contentStep()).not.toBeInTheDocument();
+  }
+
+  test('no membership: warns about Buzz only, then continues', async () => {
+    await openWarning();
+
+    await expectBuzzOnlyWarning();
+    await confirmWarning();
+    await expect.element(contentStep()).toBeInTheDocument();
+  });
+
+  test('membership: warns with the membership lines, then continues', async () => {
+    subscriptions.useQuery.mockReturnValue({ data: [{ id: 'sub' }], isLoading: false });
+    await openWarning();
+
+    await expectText('You have an active Membership on this account!');
+    await expectText('If you delete your account:');
+    for (const line of MEMBERSHIP_LINES) await expectText(line);
+    await expectText("You'll lose any Buzz you have left");
+    await expectText(
+      "This cannot be undone. After deletion, your Membership and Buzz can't be restored or moved to another account, and we don't refund them unless the law requires it."
+    );
+    await expect.element(contentStep()).not.toBeInTheDocument();
+    await confirmWarning(
+      'Yes, permanently delete my account and forfeit my Membership & any remaining Buzz balance'
+    );
+    await expect.element(contentStep()).toBeInTheDocument();
+  });
+
+  test.each([
+    ['loading', { data: undefined, isLoading: true }],
+    ['failed', { data: undefined, isLoading: false, isError: true }],
+  ])('membership %s: warns about Buzz only', async (_name, query) => {
+    subscriptions.useQuery.mockReturnValue(query);
+    await openWarning();
+
+    await expectBuzzOnlyWarning();
+  });
+
+  // Redeeming a membership code leaves a cached empty list behind; without this option a new
+  // member would get the wording without the membership lines.
+  test('asks for the membership again each time the card mounts', async () => {
+    await openWarning();
+
+    expect(subscriptions.useQuery).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ refetchOnMount: 'always' })
+    );
+  });
+});
+
+test('the app data option does not offer to restore the account', async () => {
+  await openContentModal();
+
+  await expect
+    .element(page.getByText(/Deleted 7 days after your account closes$/))
+    .toBeInTheDocument();
 });
 
 // The server refuses a muted account too; this pins that the card says so up front. Every other
@@ -114,6 +206,7 @@ describe('DeleteCard content step', () => {
     // While the modal fades out it covers the button and takes the click.
     await expect.element(page.getByPlaceholder('Type DELETE to confirm')).not.toBeInTheDocument();
     await userEvent.click(page.getByRole('button', { name: 'Delete your account' }));
+    await confirmWarning();
 
     await expect.element(page.getByRole('radio', { name: 'Delete them' })).not.toBeChecked();
     await expect.element(page.getByRole('radio', { name: 'Delete now' })).not.toBeChecked();

@@ -383,6 +383,19 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_generator_queue_early).toBe('false');
   });
 
+  it('carries the /generate queue image preload cohort under its exact Loki field name', () => {
+    // A wire string: the /generate LCP A/B splits on
+    // `session_attr_exp_generator_queue_image_preload`.
+    const on = buildRumExperimentAttributes({
+      generatorQueueImagePreload: true,
+      generatorQueueEarly: false,
+    });
+    expect(on.exp_generator_queue_image_preload).toBe('true');
+    expect(on.exp_generator_queue_early).toBe('false');
+    const off = buildRumExperimentAttributes({ generatorQueueEarly: true });
+    expect(off.exp_generator_queue_image_preload).toBe('false');
+  });
+
   it('carries the /generate placeholder aspect cohort under its exact Loki field name', () => {
     // A wire string: the /generate CLS A/B splits on `session_attr_exp_generator_placeholder_aspect`.
     const on = buildRumExperimentAttributes({

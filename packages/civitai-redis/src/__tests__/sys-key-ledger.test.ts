@@ -180,7 +180,6 @@ const SYS_KEY_LEDGER = [
   'system:image-ingestion-gauges',
   'system:knights-v2-sources',
   'system:live-feature-flags',
-  'system:pending-image-restores',
   'system:permissions',
   'system:pricing:fee-allowance-boost',
   // Service self-registrations of the registry adapter, decided by the operator 2026-12-05: leases with no TTL,
@@ -257,7 +256,7 @@ describe('REDIS_SYS_KEYS ledger', () => {
   });
 
   // The ledger's size, written out: a change to it is a change to this number too.
-  it('holds 191 keys', () => {
-    expect(SYS_KEY_LEDGER.length).toBe(191);
+  it('holds 190 keys', () => {
+    expect(SYS_KEY_LEDGER.length).toBe(190);
   });
 });

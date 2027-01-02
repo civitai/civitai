@@ -102,6 +102,18 @@ export function isRegionRestricted(region: RegionInfo, currentDate: Date = new D
 }
 
 /**
+ * Whether a viewer in `region` browses as restricted: the region is restricted and the viewer is
+ * no moderator. An absent region is unrestricted. Shared by the session provider and the shell's
+ * server-side blur decision, which must agree.
+ */
+export function isViewerRegionRestricted(
+  region: RegionInfo | null | undefined,
+  user: { isModerator?: boolean | null } | null | undefined
+): boolean {
+  return !!region && isRegionRestricted(region) && !user?.isModerator;
+}
+
+/**
  * Check if a region will be blocked in the future
  */
 export function isRegionPendingBlock(region: RegionInfo, currentDate: Date = new Date()): boolean {

@@ -12,6 +12,7 @@ import {
   generatorQueueEarlyScript,
 } from '~/components/ImageGeneration/utils/generatorQueueEarly';
 import { AppProvider } from '~/providers/AppProvider';
+import { pickServerWriteSerialize } from '~/shared/utils/trpc-union-transformer';
 import { FiltersProvider } from '~/providers/FiltersProvider';
 import type { UserContentSettings } from '~/server/schema/user.schema';
 
@@ -219,13 +220,17 @@ describe('/generate queue first page from the document script', () => {
     );
   let fetchSpy: MockInstance<typeof fetch>;
 
-  /** Answers the script's request the way the server does: `{ result: { data } }`, superjson. */
-  const serverAnswer = (status = 200, data: unknown = QUEUE_PAGE) =>
+  /** Answers the script's request the way the server does: `{ result: { data } }`, superjson unless `encode` says otherwise. */
+  const serverAnswer = (
+    status = 200,
+    data: unknown = QUEUE_PAGE,
+    encode: (data: unknown) => unknown = superjson.serialize
+  ) =>
     vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async () =>
         status === 200
-          ? Response.json({ result: { data: superjson.serialize(data) } })
+          ? Response.json({ result: { data: encode(data) } })
           : new Response('{}', { status })
       );
   const runDocumentScript = () => new Function(generatorQueueEarlyScript())();
@@ -238,6 +243,7 @@ describe('/generate queue first page from the document script', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     delete window[GENERATOR_QUEUE_EARLY_GLOBAL];
+    document.head.querySelectorAll('link[rel="preload"]').forEach((link) => link.remove());
   });
 
   test('the Queue renders the early answer and the app sends no queue request of its own', async () => {
@@ -325,6 +331,76 @@ describe('/generate queue first page from the document script', () => {
     expect(earlyFetches()).toHaveLength(1);
     expect(queueRequests()).toHaveLength(1);
   });
+
+  /**
+   * 🔴 The seam `generatorQueueImagePreload` rests on: a preload is only worth its bytes when the
+   * `<img>` the Queue renders asks for the same URL, with no `srcset` to choose another. Each side
+   * builds its URL on its own (the document script from the raw answer, the card through
+   * `GeneratedImageOutput` → `EdgeMedia2` → `resolveEdgeImageUrl`), so this pins one to the other.
+   */
+  // Both of the server's answer encodings: superjson, and the string its devalue writer produces
+  // for a web bundle that can decode it.
+  test.each([
+    { wire: 'superjson', encode: (data: unknown) => superjson.serialize(data) },
+    { wire: 'devalue', encode: (data: unknown) => pickServerWriteSerialize(true)(data) },
+  ])(
+    "with the image preload ($wire), preloads exactly the URLs the top card's images request",
+    async ({ encode }) => {
+      const at = (path: string) => `${location.origin}/__queue-preload/${path}`;
+      const output = (id: string, extra: Record<string, unknown>) => ({
+        ...image(id),
+        url: at(`${id}/original.png`),
+        ...extra,
+      });
+      const top = workflow('wf-top', 'top card prompt', []);
+      top.steps[0].output = [
+        output('p1', { previewUrl: at('p1/preview.webp') }),
+        output('p2', { previewUrl: null }),
+        // Shown on this domain (the request allows mature content), but the script cannot know that.
+        output('p3', { previewUrl: at('p3/preview.webp'), nsfwLevel: 'r' }),
+      ] as never;
+      const next = workflow('wf-next', 'next card prompt', []);
+      next.steps[0].output = [output('n1', { previewUrl: at('n1/preview.webp') })] as never;
+      fetchSpy = serverAnswer(200, { items: [top, next], nextCursor: undefined }, encode);
+      new Function(generatorQueueEarlyScript({ imagePreload: true }))();
+
+      await expect
+        .poll(() => document.head.querySelectorAll('link[rel="preload"][as="image"]').length)
+        .toBe(2);
+      const preloads = Array.from(
+        document.head.querySelectorAll<HTMLLinkElement>('link[rel="preload"][as="image"]')
+      );
+      const hrefs = preloads.map((link) => link.getAttribute('href'));
+      expect(hrefs).toEqual([at('p1/preview.webp'), at('p2/original.png')]);
+
+      renderWithProviders(
+        <Shell>
+          <GeneratePage prefetch />
+        </Shell>,
+        { user: { id: 1 } }
+      );
+      await page.getByRole('button', { name: 'Mount queue' }).click();
+      await expect.element(page.getByText('top card prompt')).toBeVisible();
+      const topCard = document.querySelector<HTMLElement>('#wf-top');
+      await expect.poll(() => topCard?.querySelectorAll('img').length).toBe(3);
+      const imgs = Array.from(topCard?.querySelectorAll('img') ?? []);
+
+      // The first preload, at high priority, is the top card's first image: the LCP candidate.
+      expect(preloads[0].getAttribute('fetchpriority')).toBe('high');
+      expect(imgs[0].getAttribute('src')).toBe(hrefs[0]);
+      // Every preloaded URL is an `<img>`'s own request, byte for byte, with no srcset to pick another.
+      for (const href of hrefs) {
+        const img = imgs.find((el) => el.getAttribute('src') === href);
+        expect(img, String(href)).toBeDefined();
+        expect(img?.getAttribute('srcset'), String(href)).toBeNull();
+      }
+      expect(imgs.map((el) => el.getAttribute('src'))).toEqual([
+        at('p1/preview.webp'),
+        at('p2/original.png'),
+        at('p3/preview.webp'),
+      ]);
+    }
+  );
 
   test('when the early request fails, the app sends its own once and the Queue renders it', async () => {
     fetchSpy = serverAnswer(500);

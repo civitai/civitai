@@ -4,6 +4,8 @@ import {
   adoptShellPageData,
   encodeShellMainImageHeader,
   SHELL_MAIN_IMAGE_HEADER,
+  SHELL_MAIN_IMAGE_SIZES_HEADER,
+  SHELL_MAIN_IMAGE_SRCSET_HEADER,
   SHELL_PAGE_DATA_REQUIRED_KEYS,
   shellPageDataPrefetchScript,
 } from '~/components/Shell/shell-page-data';
@@ -125,6 +127,84 @@ describe('the shell head script preloads the main image', () => {
       // not be reused by it.
       crossorigin: null,
     });
+    // No srcset header: the `<img>` has none, so neither has the preload.
+    expect(link.hasAttribute('imagesrcset')).toBe(false);
+    expect(link.hasAttribute('imagesizes')).toBe(false);
+  });
+
+  // A hi-DPI `<img>` (`srcset` with x-descriptors, spaces escaped as a srcset needs them).
+  const SRCSET =
+    'https://image.example/abc-123/width=800/My%20Picture%207%20café.jpeg 1x, ' +
+    'https://image.example/abc-123/width=1600/My%20Picture%207%20café.jpeg 2x';
+
+  it('with a srcset header: the same preload, carrying the srcset as imagesrcset', async () => {
+    stubFetch(async () =>
+      json(pageData(), 200, {
+        ...IMAGE_HEADER,
+        [SHELL_MAIN_IMAGE_SRCSET_HEADER]: encodeShellMainImageHeader(SRCSET),
+      })
+    );
+    runScript();
+    await settle();
+
+    const links = preloads();
+    expect(links).toHaveLength(1);
+    // Byte for byte what the `<img>` carries, so the browser picks the same candidate for both.
+    expect(links[0].getAttribute('imagesrcset')).toBe(SRCSET);
+    expect(links[0].getAttribute('href')).toBe(IMAGE_URL);
+    expect(links[0].getAttribute('fetchpriority')).toBe('high');
+  });
+
+  // The image page's sized main image: one `w` candidate, laid out by `sizes`.
+  const WIDTH_SRCSET = 'https://image.example/abc-123/width=800/My%20Picture%207%20café.jpeg 800w';
+
+  it('with srcset and sizes headers: the preload carries both, as imagesrcset and imagesizes', async () => {
+    stubFetch(async () =>
+      json(pageData(), 200, {
+        ...IMAGE_HEADER,
+        [SHELL_MAIN_IMAGE_SRCSET_HEADER]: encodeShellMainImageHeader(WIDTH_SRCSET),
+        [SHELL_MAIN_IMAGE_SIZES_HEADER]: encodeShellMainImageHeader('1024px'),
+      })
+    );
+    runScript();
+    await settle();
+
+    const links = preloads();
+    expect(links).toHaveLength(1);
+    expect({
+      href: links[0].getAttribute('href'),
+      imagesrcset: links[0].getAttribute('imagesrcset'),
+      imagesizes: links[0].getAttribute('imagesizes'),
+    }).toEqual({ href: IMAGE_URL, imagesrcset: WIDTH_SRCSET, imagesizes: '1024px' });
+  });
+
+  it.each([
+    // A preload without the srcset the `<img>` has would fetch the 1x file on a 2x display.
+    ['a srcset header that does not decode', { [SHELL_MAIN_IMAGE_SRCSET_HEADER]: '%E0%A4%A' }],
+    // Nor without its sizes: the preload would not size its candidate as the `<img>` does.
+    [
+      'a sizes header that does not decode',
+      {
+        [SHELL_MAIN_IMAGE_SRCSET_HEADER]: encodeShellMainImageHeader(WIDTH_SRCSET),
+        [SHELL_MAIN_IMAGE_SIZES_HEADER]: '%E0%A4%A',
+      },
+    ],
+  ])('adds nothing for %s', async (_, extra) => {
+    stubFetch(async () => json(pageData(), 200, { ...IMAGE_HEADER, ...extra }));
+    runScript();
+    await settle();
+    expect(preloads()).toEqual([]);
+  });
+
+  it('a srcset header alone adds nothing', async () => {
+    stubFetch(async () =>
+      json(pageData(), 200, {
+        [SHELL_MAIN_IMAGE_SRCSET_HEADER]: encodeShellMainImageHeader(SRCSET),
+      })
+    );
+    runScript();
+    await settle();
+    expect(preloads()).toEqual([]);
   });
 
   it('adds it from the headers alone, before the body has arrived', async () => {

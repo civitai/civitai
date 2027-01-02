@@ -147,7 +147,7 @@ const RULE_BLOCKED = sql<boolean>`(("Image"."metadata" -> 'ruleId') IS NOT NULL 
  *  false positive is restored. Never NULL, so `NOT` of it is safe. */
 const REMOVED_BY_MODERATOR = sql<boolean>`("ingestion" = 'Blocked' AND "blockedFor" IS NOT DISTINCT FROM ${BLOCKED_REASON_MODERATED} AND (NOT ${RULE_BLOCKED} OR ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NOT NULL))`;
 /** `isModerationBlocked` as a condition: a grace block is not one. Remove still blocks a grace-blocked image,
- *  which strips its breadcrumbs, so a later account restore cannot put it back. */
+ *  which strips its breadcrumbs, so it reads as the moderator's block. */
 const MODERATION_BLOCKED = sql<boolean>`(${REMOVED_BY_MODERATOR} AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL)`;
 const OWNER_BANNED = sql<boolean>`EXISTS (SELECT 1 FROM "User" u WHERE u.id = "Image"."userId" AND u."bannedAt" IS NOT NULL)`;
 /** A banned owner's image, blocked for anything but CSAM: a report verdict neither restores it nor blocks it
@@ -155,7 +155,7 @@ const OWNER_BANNED = sql<boolean>`EXISTS (SELECT 1 FROM "User" u WHERE u.id = "I
  *  only cause on record. */
 const BANNED_OWNER_BLOCKED = sql<boolean>`("ingestion" = 'Blocked' AND NOT ${CSAM_BLOCKED} AND ${OWNER_BANNED})`;
 /** What Remove leaves as it is: a banned owner's grace-blocked image still gets the real block, which
- *  clears the breadcrumbs an account restore reads, and so does an image a kept delete hid, whose
+ *  clears the grace breadcrumbs, and so does an image a kept delete hid, whose
  *  marker the block drops so the delete's release cannot lift it. */
 const KEPT_BY_REMOVE = sql<boolean>`(NOT COALESCE("metadata" ? ${KEPT_HIDE_MARKER}::text, false)
   AND (${MODERATION_BLOCKED} OR (${BANNED_OWNER_BLOCKED} AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL)))`;
@@ -772,7 +772,7 @@ async function acceptImageUnder(
 
 /**
  * True when the image already carries this app's moderation block. A block from anywhere else (an
- * account-deletion grace block, an automated reason) is weaker and reversible, so it does not count.
+ * account-deletion grace block, an automated reason) is weaker, so it does not count.
  */
 export async function isModerationBlocked(imageId: number): Promise<boolean> {
   const row = await dbWrite
@@ -1589,8 +1589,8 @@ export async function resolveImageAppeal({
   }
 
   const postId = img?.postId ?? null;
-  // An approval takes the pHash off the blocklist even while the owner is deleted: an account restore
-  // brings the image back but never revisits the blocklist.
+  // An approval takes the pHash off the blocklist even while the owner is deleted: the blocklist
+  // covers everyone's uploads.
   if (approved)
     await applyAcceptSideEffects({ pHash: img?.pHash ?? null, postId }, imageId, userId);
   else await applyVisibilitySideEffects(imageId, postId);

@@ -139,6 +139,14 @@ describe('deleteUser — what the soft delete scrubs', () => {
     });
   });
 
+  it('deletes every push subscription', async () => {
+    await deleteUser();
+
+    expect(dbMock.dbWrite.pushSubscription.deleteMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID },
+    });
+  });
+
   it('soft-deletes and removes the profile and links INSIDE one transaction', async () => {
     await deleteUser();
 
@@ -149,6 +157,7 @@ describe('deleteUser — what the soft delete scrubs', () => {
     const [ops] = dbMock.dbWrite.$transaction.mock.calls[0] as [unknown[]];
     expect(ops).toContain(dbMock.dbWrite.userProfile.deleteMany.mock.results[0].value);
     expect(ops).toContain(dbMock.dbWrite.userLink.deleteMany.mock.results[0].value);
+    expect(ops).toContain(dbMock.dbWrite.pushSubscription.deleteMany.mock.results[0].value);
     // The soft delete itself too: without this, awaiting it outside the array passed every test
     // here, including the ones that say "inside the transaction".
     expect(ops).toContain(dbMock.dbWrite.user.update.mock.results[scrubIndex()].value);

@@ -5,25 +5,21 @@ import { NsfwLevel } from './browsing-levels';
  * does while the owner is deleted. The lift's SQL is in `owner-deleted-lift.ts`.
  */
 
-/** The image's ingestion before the grace block, which an account restore puts back. */
+/** The image's ingestion before the grace block. Its presence marks the block as one. */
 export const GRACE_PRIOR_INGESTION_KEY = 'accountDeletionPriorIngestion';
 /** The image's blockedFor before the grace block. */
 export const GRACE_PRIOR_BLOCKED_FOR_KEY = 'accountDeletionPriorBlockedFor';
 /** The image's needsReview before the grace block. */
 export const GRACE_PRIOR_NEEDS_REVIEW_KEY = 'accountDeletionPriorNeedsReview';
 /**
- * The image's nsfwLevel and rating lock before the grace block, which forces the level to Blocked. A
- * restore reads them only while the row is still as the block left it: a locked or Blocked rating is
- * put back, an unlocked one comes back at the higher of it and a re-rate from current tags. Any other
- * row, and one without them (blocked before they were recorded, or a recorded Blocked rating lifted
- * while the owner was deleted), is re-rated from its current tags.
+ * The image's nsfwLevel and rating lock before the grace block, which forces the level to Blocked.
  */
 export const GRACE_PRIOR_NSFW_LEVEL_KEY = 'accountDeletionPriorNsfwLevel';
 export const GRACE_PRIOR_NSFW_LOCKED_KEY = 'accountDeletionPriorNsfwLevelLocked';
 
 /**
- * The recorded rating a moderator's re-rate of a grace-blocked image leaves: theirs, locked, so an account
- * restore puts back their rating rather than the one from before the deletion. Nothing for any other row.
+ * The recorded rating a moderator's re-rate of a grace-blocked image leaves: theirs, locked,
+ * rather than the one from before the deletion. Nothing for any other row.
  */
 export function ratingRecordedUnderGrace(
   metadata: Record<string, unknown> | null | undefined,
@@ -44,8 +40,7 @@ export const GRACE_PRIOR_KEYS = [
 
 /**
  * A lift (an approved appeal, an accept, an unblock) while the owner is deleted: the row keeps a block, and
- * the breadcrumbs record the lifted state, so an account restore brings it back and a purge removes it.
- * A deleted owner's image is never served.
+ * the breadcrumbs record the lifted state; the purge removes it. A deleted owner's image is never served.
  */
 export const LIFT_WHILE_OWNER_DELETED = {
   keeps: { ingestion: 'Blocked', blockedFor: 'moderated', nsfwLevel: NsfwLevel.Blocked },

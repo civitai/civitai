@@ -15,8 +15,10 @@ const {
   mockSignalClient,
   mockWithDistributedLock,
   mockKvGet,
+  mockKvSet,
 } = vi.hoisted(() => {
   return {
+    mockKvSet: vi.fn(async (_key: string, _value: unknown) => undefined),
     mockKvGet: vi.fn(async (_key: string, defaultValue?: unknown) => defaultValue),
     mockNowpaymentsCaller: {
       createPayment: vi.fn(),
@@ -51,7 +53,7 @@ vi.mock('~/server/services/notification.service', () => ({
 
 vi.mock('~/server/db/db-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof DbHelpers>()),
-  dbKV: { get: mockKvGet },
+  dbKV: { get: mockKvGet, set: mockKvSet },
 }));
 vi.mock('~/server/http/nowpayments/nowpayments.caller', () => ({
   default: mockNowpaymentsCaller,
@@ -99,6 +101,7 @@ import {
   processDeposit,
   getDepositHistory,
   reconcileDeposits,
+  creditLateDeposits,
   reconcileUserDeposits,
   retryFailedDeposits,
   watchOpenDeposits,
@@ -106,6 +109,14 @@ import {
   recordUnverifiedDeposit,
   eventFromPayment,
 } from '~/server/services/nowpayments.service';
+import {
+  LATE_DEPOSITS_KEY,
+  LATE_PROGRESS_KEY,
+  MEMBER_ASKED_KEY_PREFIX,
+  REFUSED_DEPOSITS_KEY,
+  WATCH_CREDIT_OK_KEY,
+  WATCH_PAYMENT_IDS_KEY,
+} from '~/server/services/nowpayments-late-deposits';
 import { findHandGrantsForDeposit } from '~/server/services/nowpayments-manual-credit';
 
 // The two clients stay split, exactly as the fixture they replace had them: the old `mockDbRead`
@@ -1192,6 +1203,8 @@ describe('reconcileUserDeposits', () => {
 function resetDepositMocks() {
   vi.clearAllMocks();
   mockDbRead.cryptoWallet.findUnique.mockResolvedValue({ chain: 'evm' });
+  mockDbRead.cryptoWallet.findMany.mockReset().mockResolvedValue([]);
+  mockKvGet.mockReset().mockImplementation(async (_key, defaultValue) => defaultValue);
   mockDbRead.cryptoDeposit.findUnique.mockReset().mockResolvedValue(null);
   mockDbRead.cryptoDeposit.findMany.mockReset().mockResolvedValue([]);
   mockDbRead.cryptoDeposit.count.mockReset().mockResolvedValue(0);
@@ -1341,6 +1354,891 @@ describe('in-flight and closing statuses on a deposit row', () => {
   });
 });
 
+const grantedKeys = () => mockGrantBuzzPurchase.mock.calls.map(([a]) => a.externalTransactionId);
+
+// Agreed for civitai/civitai#13154: what may be credited, who is left for a person, and how the
+// stored point moves are decisions, not details. Ask before loosening one of these.
+describe('late deposits, paid long after their address was created', () => {
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const ago = (ms: number) => new Date(Date.now() - ms);
+  const SINCE_HOURS = 12;
+
+  /** NowPayments' payments, served as its list and its by-id lookup do. */
+  let listed: NOWPayments.CreatePaymentResponse[];
+  /** The key-value table, holding JSON as the real one does. */
+  let stored: Map<string, string>;
+  const latePayment = (
+    payment_id: number,
+    overrides: Partial<NOWPayments.CreatePaymentResponse> = {}
+  ) =>
+    makePayment({
+      payment_id,
+      created_at: ago(90 * 24 * HOUR),
+      updated_at: ago(HOUR),
+      ...overrides,
+    });
+  /** NowPayments' list always goes on to years of older payments. */
+  const history = latePayment(1, {
+    payment_status: 'expired',
+    created_at: ago(999 * 24 * HOUR),
+    updated_at: ago(998 * 24 * HOUR),
+  });
+  const store = (key: string, value: unknown) => stored.set(key, JSON.stringify(value));
+  /** The hand-written rules; a null start time means no record. */
+  const rules = ({
+    sinceHours = SINCE_HOURS as number | null,
+    excluded = [] as number[],
+    dismissed = [] as number[],
+    watched = [] as unknown[],
+    creditOk = [] as number[],
+  } = {}) => {
+    stored.delete(LATE_DEPOSITS_KEY);
+    if (sinceHours !== null)
+      store(LATE_DEPOSITS_KEY, { since: ago(sinceHours * HOUR), excluded, dismissed });
+    store(WATCH_PAYMENT_IDS_KEY, watched);
+    store(WATCH_CREDIT_OK_KEY, creditOk);
+  };
+  const progress = () => JSON.parse(stored.get(LATE_PROGRESS_KEY) ?? 'null') as any;
+  const openReasons = () =>
+    Object.fromEntries(progress().open.map((e: any) => [e.paymentId, e.reason]));
+  const readTo = () => new Date(progress().readTo).getTime();
+  const run = (limits = {}) =>
+    creditLateDeposits({
+      listUntil: Date.now() + 25 * MINUTE,
+      creditUntil: Date.now() + 40 * MINUTE,
+      ...limits,
+    });
+  const serveRows = (rows: { paymentId: bigint; status: string; buzzCredited: number | null }[]) =>
+    mockDbRead.cryptoDeposit.findUnique.mockImplementation(
+      async ({ where }: any) => rows.find((row) => row.paymentId === where.paymentId) ?? null
+    );
+
+  beforeEach(() => {
+    resetDepositMocks();
+    listed = [];
+    stored = new Map();
+    mockKvGet.mockImplementation(async (key, defaultValue) =>
+      stored.has(key) ? JSON.parse(stored.get(key)!) : defaultValue
+    );
+    mockKvSet.mockReset().mockImplementation(async (key, value) => void store(key, value));
+    mockDbRead.keyValue.findMany.mockImplementation(async ({ where }: any) =>
+      [...stored]
+        .filter(([key]) => key.startsWith(where.key.startsWith))
+        .map(([key, value]) => ({ key, value: JSON.parse(value) }))
+    );
+    mockNowpaymentsCaller.getListPayments.mockImplementation(
+      async ({ page, limit, dateTo }: any) => {
+        const sorted = [...listed, history]
+          .filter((p) => p.created_at <= new Date(dateTo))
+          .sort((a, b) => b.updated_at.getTime() - a.updated_at.getTime());
+        return { data: sorted.slice(page * limit, (page + 1) * limit) };
+      }
+    );
+    mockNowpaymentsCaller.getPaymentStatus.mockImplementation(
+      async (id: number | string) => listed.find((p) => Number(p.payment_id) === Number(id)) ?? null
+    );
+    mockDbRead.cryptoWallet.findMany.mockResolvedValue([{ wallet: '0xTestAddr', userId: 42 }]);
+    // The ledger takes each key once.
+    const ledger = new Set<string>();
+    mockGetTransactionByExternalId.mockImplementation(async (id: string) =>
+      ledger.has(id) ? { amount: 5000 } : null
+    );
+    mockGrantBuzzPurchase.mockImplementation(async ({ externalTransactionId: id }: any) => {
+      if (ledger.has(id)) throw new Error('Request would conflict with the transaction');
+      ledger.add(id);
+      return `tx_${id}`;
+    });
+    rules();
+  });
+
+  it('credits one whose webhook never came, and a second run adds nothing', async () => {
+    listed = [latePayment(801)];
+
+    expect(await run()).toMatchObject({ credited: 1, open: 0, unread: null });
+    expect(await run()).toMatchObject({ credited: 0, open: 0 });
+    expect(grantedKeys()).toEqual(['np-deposit-801']);
+  });
+
+  it('credits it once when two runs overlap', async () => {
+    listed = [latePayment(801)];
+    const held = new Set<string>();
+    mockWithDistributedLock.mockImplementation(async ({ key }: any, fn: any) => {
+      if (held.has(key)) return null;
+      held.add(key);
+      try {
+        return await fn();
+      } finally {
+        held.delete(key);
+      }
+    });
+
+    try {
+      await Promise.all([run(), run()]);
+      await run();
+    } finally {
+      mockWithDistributedLock.mockImplementation(async (_o: any, fn: any) => fn());
+    }
+
+    expect(grantedKeys()).toEqual(['np-deposit-801']);
+    expect(openReasons()).toEqual({});
+  });
+
+  // The ledger alone must be enough: no row, and not the `creditedBy` a moderator's credit carries.
+  it('skips one another path has credited, whether just listed or on the open list', async () => {
+    mockGetTransactionByExternalId.mockImplementation(async (id: string) =>
+      ['np-deposit-801', 'np-deposit-802'].includes(id)
+        ? { externalTransactionId: id, amount: 5000, details: { type: 'crypto-deposit' } }
+        : null
+    );
+    listed = [latePayment(801), latePayment(802), latePayment(803)];
+    store(LATE_PROGRESS_KEY, {
+      readTo: ago(HOUR),
+      unread: null,
+      open: [{ paymentId: 802, status: 'finished', reason: 'failed', checkedAt: ago(HOUR) }],
+    });
+
+    expect(await run()).toMatchObject({ credited: 1, open: 0 });
+    expect(grantedKeys()).toEqual(['np-deposit-803']);
+  });
+
+  it('does nothing until the record is set', async () => {
+    rules({ sinceHours: null, watched: ['801'] });
+    listed = [latePayment(801)];
+
+    expect(await run()).toBeNull();
+    expect(mockNowpaymentsCaller.getListPayments).not.toHaveBeenCalled();
+    expect(mockKvSet).not.toHaveBeenCalled();
+    expect((await watchOpenDeposits()).late).toEqual({ items: [], problem: null });
+  });
+
+  it.each([
+    ['the record has no start time', LATE_DEPOSITS_KEY, { since: null, excluded: [] }, ['since']],
+    [
+      'the record lists something other than an id',
+      LATE_DEPOSITS_KEY,
+      { since: '2026-01-01T00:00:00Z', excluded: ['x'] },
+      ['excluded', 0],
+    ],
+    ['the watch list holds an id it cannot match', WATCH_PAYMENT_IDS_KEY, ['801'], [0]],
+    ['the stored progress is invalid', LATE_PROGRESS_KEY, { open: 'x' }, ['readTo']],
+  ])('credits nothing when %s', async (_name, key, value, badPath) => {
+    store(key, value);
+    listed = [latePayment(801)];
+
+    await expect(run()).rejects.toHaveProperty('issues.0.path', badPath);
+    expect(mockNowpaymentsCaller.getListPayments).not.toHaveBeenCalled();
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('leaves for a person what the rules or the address owner say, and why', async () => {
+    rules({ excluded: [801], watched: [802, 803], creditOk: [803] });
+    mockDbRead.cryptoWallet.findMany.mockImplementation(async ({ where }: any) =>
+      [
+        { wallet: '0xTestAddr', userId: 42 },
+        { wallet: '0xOther', userId: 99 },
+      ].filter((w) => where.wallet.in.includes(w.wallet))
+    );
+    listed = [
+      latePayment(801),
+      latePayment(802),
+      latePayment(803),
+      latePayment(804, { pay_address: '0xOther' }),
+      latePayment(805, { pay_address: '0xUnknown' }),
+      latePayment(806, { order_id: 'x' }),
+      latePayment(807, { payment_status: 'waiting' }),
+    ];
+
+    await run();
+
+    expect(grantedKeys()).toEqual(['np-deposit-803']);
+    expect(openReasons()).toEqual({
+      801: 'excluded',
+      802: 'awaiting_ok',
+      804: 'other_address_owner',
+      805: 'no_address_owner',
+      806: 'no_member',
+    });
+    const recorded = mockDbWrite.cryptoDeposit.upsert.mock.calls.map(([a]: any) =>
+      Number(a.create.paymentId)
+    );
+    expect(recorded).not.toContain(807);
+  });
+
+  it('credits none of several hundred excluded payments, old-style order ids included', async () => {
+    const ids = Array.from({ length: 400 }, (_, i) => 20_000 + i);
+    rules({ excluded: ids });
+    listed = [
+      ...ids.map((id) => latePayment(id, id % 10 ? {} : { order_id: `deposit-${id}` })),
+      latePayment(801),
+    ];
+
+    for (let i = 0; i < 2; i++)
+      expect(await run()).toMatchObject({ open: 400, failed: 0, notRechecked: 0, unread: null });
+
+    expect(grantedKeys()).toEqual(['np-deposit-801']);
+  });
+
+  it('drops one it may not credit once a hand credit names its payin hash', async () => {
+    rules({ excluded: [801, 802] });
+    mockGetTransactionByExternalId.mockImplementation(async (id: string) =>
+      id === 'np-payin-0xpaid' ? { amount: 5000 } : null
+    );
+    listed = [latePayment(801, { payin_hash: '0xpaid' }), latePayment(802)];
+
+    await run();
+
+    expect(openReasons()).toEqual({ 802: 'excluded' });
+  });
+
+  it('leaves newer payments, and ones unchanged since the start time, alone', async () => {
+    listed = [
+      latePayment(801, { created_at: ago(2 * HOUR) }),
+      latePayment(802, { updated_at: ago((SINCE_HOURS + 1) * HOUR) }),
+      latePayment(803),
+    ];
+    // Served whatever the date filter says, as if NowPayments ignored it.
+    mockNowpaymentsCaller.getListPayments.mockImplementation(async ({ page }: any) => ({
+      data: page ? [] : [listed[0], listed[2], listed[1], history],
+    }));
+
+    await run();
+
+    expect(grantedKeys()).toEqual(['np-deposit-803']);
+  });
+
+  it('reads back to where the last complete run started, with an overlap', async () => {
+    const before = Date.now();
+    await run();
+    expect(readTo()).toBeGreaterThanOrEqual(before);
+
+    store(LATE_PROGRESS_KEY, { readTo: ago(3 * HOUR), unread: null, open: [] });
+    listed = [
+      latePayment(801, { updated_at: ago(3.5 * HOUR) }),
+      latePayment(802, { updated_at: ago(5 * HOUR) }),
+    ];
+    await run();
+    expect(grantedKeys()).toEqual(['np-deposit-801']);
+  });
+
+  it('stores when the listing started, not when the run ended', async () => {
+    listed = [latePayment(801)];
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'], now: start });
+    mockGrantBuzzPurchase.mockImplementation(async () => {
+      vi.setSystemTime(start + 20 * MINUTE);
+      return 'tx';
+    });
+    try {
+      await run();
+      expect(readTo()).toBe(start);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('after a crash between crediting and saving, neither pays again nor loses a payment', async () => {
+    rules({ excluded: [802] });
+    listed = [latePayment(801), latePayment(802)];
+    mockKvSet.mockImplementation(async (key, value) => {
+      if (mockGrantBuzzPurchase.mock.calls.length) throw new Error('pod died');
+      store(key, value);
+    });
+
+    await expect(run()).rejects.toThrow('pod died');
+    expect(progress()).toBeNull();
+    mockKvSet.mockImplementation(async (key, value) => void store(key, value));
+
+    await run();
+    expect(grantedKeys()).toEqual(['np-deposit-801']);
+    expect(openReasons()).toEqual({ 802: 'excluded' });
+  });
+
+  it('moves on past a payment that fails, and credits it once it can', async () => {
+    mockGetTransactionByExternalId.mockRejectedValueOnce(new Error('buzz down'));
+    listed = [latePayment(801)];
+
+    expect(await run()).toMatchObject({ credited: 0, failed: 1, unread: null });
+    expect(openReasons()).toEqual({ 801: 'failed' });
+    expect(progress().readTo).not.toBeNull();
+
+    // Long past the overlap: only the open list still knows of it.
+    store(LATE_PROGRESS_KEY, { ...progress(), readTo: new Date() });
+    listed = [latePayment(801, { updated_at: ago(10 * HOUR) })];
+    expect(await run()).toMatchObject({ credited: 1, open: 0 });
+  });
+
+  it('keeps a failed grant on the list and still credits the rest', async () => {
+    mockGrantBuzzPurchase.mockRejectedValueOnce(new Error('buzz down'));
+    listed = [latePayment(801), latePayment(802)];
+
+    expect(await run()).toMatchObject({ credited: 1, failed: 1, open: 1 });
+  });
+
+  it('starts no credit past its time limit, and keeps what it did not reach', async () => {
+    listed = [latePayment(801), latePayment(802)];
+
+    await run({ creditUntil: Date.now() });
+
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+    expect(openReasons()).toEqual({ 801: 'deferred', 802: 'deferred' });
+  });
+
+  it('keeps an entry however old, until it is settled or dismissed', async () => {
+    const entry = (paymentId: number) => ({
+      paymentId,
+      status: 'finished',
+      reason: 'excluded',
+      checkedAt: ago(400 * 24 * HOUR),
+    });
+    store(LATE_PROGRESS_KEY, { readTo: ago(HOUR), unread: null, open: [801, 802, 803].map(entry) });
+    rules({ excluded: [801, 803], dismissed: [802] });
+    serveRows([{ paymentId: 803n, status: 'hand_paid', buzzCredited: null }]);
+    listed = [801, 802, 803].map((id) => latePayment(id, { updated_at: ago(300 * 24 * HOUR) }));
+
+    await run();
+    expect(openReasons()).toEqual({ 801: 'excluded' });
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('keeps an entry NowPayments no longer returns, or no longer calls paid', async () => {
+    const entry = { status: 'finished', reason: 'excluded', checkedAt: ago(HOUR) };
+    store(LATE_PROGRESS_KEY, {
+      readTo: ago(HOUR),
+      unread: null,
+      open: [
+        { ...entry, paymentId: 801 },
+        { ...entry, paymentId: 802 },
+      ],
+    });
+    listed = [latePayment(802, { payment_status: 'refunded', updated_at: ago(99 * HOUR) })];
+
+    await run();
+
+    expect(progress().open.map((e: any) => [e.paymentId, e.status])).toEqual([
+      [801, 'finished'],
+      [802, 'refunded'],
+    ]);
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('re-checks the longest-unchecked first, and says how many it did not reach', async () => {
+    const ids = [801, 802, 803, 804, 805, 806];
+    store(LATE_PROGRESS_KEY, {
+      readTo: ago(HOUR),
+      unread: null,
+      open: ids.map((paymentId, i) => ({
+        paymentId,
+        status: 'finished',
+        reason: 'failed',
+        checkedAt: ago((i + 1) * HOUR),
+      })),
+    });
+    const all = ids.map((id) => latePayment(id));
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => start);
+    const asked: number[] = [];
+    mockNowpaymentsCaller.getPaymentStatus.mockImplementation(async (id: number | string) => {
+      asked.push(Number(id));
+      clock.mockImplementation(() => start + HOUR);
+      return all.find((p) => p.payment_id === Number(id)) ?? null;
+    });
+    try {
+      const result = await run();
+      expect(asked[0]).toBe(806);
+      expect(result?.notRechecked).toBe(ids.length - asked.length);
+      expect(result?.notRechecked).toBeGreaterThan(0);
+      expect(result?.open).toBe(ids.length);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('takes over the payments the creation-date sweep refused', async () => {
+    store(REFUSED_DEPOSITS_KEY, [{ paymentId: 801, status: 'finished' }]);
+    mockDbRead.cryptoWallet.findMany.mockResolvedValue([{ wallet: '0xTestAddr', userId: 99 }]);
+    listed = [latePayment(801, { created_at: ago(2 * HOUR) })];
+
+    await run();
+    store(REFUSED_DEPOSITS_KEY, []);
+    await run();
+
+    expect(openReasons()).toEqual({ 801: 'other_address_owner' });
+  });
+
+  const unsureScan = {
+    handPaid: [],
+    unreadable: [],
+    covering: [],
+    possible: [],
+    overflowed: ['yellow Reward'],
+  };
+  const possibleGrant = (fromStaff: boolean) =>
+    ({
+      ...unsureScan,
+      overflowed: [],
+      possible: [{ ref: 'tip-1', strength: 'soft', why: 'mentions a deposit', fromStaff }],
+    } as unknown as Awaited<ReturnType<typeof findHandGrantsForDeposit>>);
+
+  it("holds one on a staff grant that may cover it, but not on another member's tip", async () => {
+    vi.mocked(findHandGrantsForDeposit).mockImplementation(async (_userId, { paymentId }) =>
+      possibleGrant(paymentId === 801)
+    );
+    listed = [latePayment(801), latePayment(802)];
+
+    expect(await run()).toMatchObject({ credited: 1, held: 1 });
+    expect(grantedKeys()).toEqual(['np-deposit-802']);
+  });
+
+  it('holds one when the hand-grant scan is incomplete', async () => {
+    vi.mocked(findHandGrantsForDeposit).mockResolvedValue(unsureScan);
+    listed = [latePayment(801)];
+
+    expect(await run()).toMatchObject({ credited: 0, held: 1 });
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  /** The other automatic paths that can credit a payment already known to us. */
+  const paths: [string, (payment: NOWPayments.CreatePaymentResponse) => Promise<unknown>][] = [
+    [
+      'the retry sweep',
+      (payment) => {
+        const row = { paymentId: 801n, retryCount: 0, status: 'buzz_failed' };
+        mockDbRead.cryptoDeposit.findMany.mockImplementation(async ({ where }: any) =>
+          where.status === 'buzz_failed' && !where.paymentId?.notIn?.includes(801n) ? [row] : []
+        );
+        mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(payment);
+        return retryFailedDeposits();
+      },
+    ],
+    [
+      'the daily poll',
+      (payment) => {
+        const row = { paymentId: 801n, status: 'confirming', createdAt: ago(80 * 24 * HOUR) };
+        mockDbRead.cryptoDeposit.findMany.mockResolvedValueOnce([row]);
+        mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(payment);
+        return watchOpenDeposits();
+      },
+    ],
+    [
+      "the daily poll's closed rows",
+      (payment) => {
+        const row = { paymentId: 801n, status: 'expired', createdAt: ago(5 * 24 * HOUR) };
+        mockDbRead.cryptoDeposit.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([row]);
+        mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(payment);
+        return watchOpenDeposits();
+      },
+    ],
+    [
+      "the member's own check",
+      (payment) => {
+        mockDbRead.cryptoWallet.findMany.mockResolvedValue([{ smartAccount: '801' }]);
+        mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(payment);
+        return reconcileUserDeposits(42);
+      },
+    ],
+    ["a moderator's date range", (payment) => overDateRange(payment)],
+  ];
+  const overDateRange = (payment: NOWPayments.CreatePaymentResponse) => {
+    mockNowpaymentsCaller.getListPayments.mockImplementation(async ({ page }: any) => ({
+      data: page ? [] : [payment],
+    }));
+    return reconcileDeposits({ dateFrom: '2026-01-01', dateTo: '2026-12-31' });
+  };
+
+  it('tells a moderator why a date range skipped a payment, and credits it when named', async () => {
+    rules({ excluded: [801] });
+    expect(await overDateRange(latePayment(801))).toMatchObject({
+      skipped: 1,
+      details: [{ action: 'skipped', error: 'Late deposit left alone: excluded or dismissed' }],
+    });
+
+    const readKv = mockKvGet.getMockImplementation()!;
+    mockKvGet.mockRejectedValue(new Error('db down'));
+    expect(await overDateRange(latePayment(801))).toMatchObject({
+      skipped: 1,
+      details: [{ action: 'skipped', error: expect.stringContaining('cannot be read') }],
+    });
+    mockKvGet.mockImplementation(readKv);
+
+    mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(latePayment(801));
+    await reconcileDeposits({ paymentIds: [801] });
+    expect(grantedKeys()).toEqual(['np-deposit-801']);
+  });
+
+  describe.each(paths)('%s', (_name, creditVia) => {
+    it('credits a late payment nobody objects to', async () => {
+      await creditVia(latePayment(801));
+      expect(grantedKeys()).toEqual(['np-deposit-801']);
+    });
+
+    it('leaves an excluded late payment as it is', async () => {
+      rules({ excluded: [801] });
+      await creditVia(latePayment(801));
+      expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+      expect(mockDbWrite.cryptoDeposit.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('holds a late payment when the scan is incomplete, and credits a newer one', async () => {
+      vi.mocked(findHandGrantsForDeposit).mockResolvedValue(unsureScan);
+      await creditVia(latePayment(801));
+      expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+
+      await creditVia(latePayment(801, { created_at: ago(2 * HOUR) }));
+      expect(grantedKeys()).toEqual(['np-deposit-801']);
+    });
+
+    // The release may go out before the record is written: nothing may change until it is.
+    it('treats a late payment as before while no record exists', async () => {
+      rules({ sinceHours: null });
+      vi.mocked(findHandGrantsForDeposit).mockResolvedValue(unsureScan);
+      await creditVia(latePayment(801));
+      expect(grantedKeys()).toEqual(['np-deposit-801']);
+    });
+
+    it('credits no late payment while the rules cannot be read', async () => {
+      mockKvGet.mockRejectedValue(new Error('db down'));
+      await creditVia(latePayment(801));
+      expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+    });
+  });
+
+  it('tells the digest when a member asks for an excluded payment, until it is settled', async () => {
+    const memberAsks = (payment: NOWPayments.CreatePaymentResponse) => {
+      mockDbRead.cryptoWallet.findMany.mockResolvedValueOnce([{ smartAccount: '801' }]);
+      mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(payment);
+      return reconcileUserDeposits(42);
+    };
+    const asked = async () =>
+      (await watchOpenDeposits()).late.items.map((i) => [i.paymentId, i.reason]);
+    rules({ excluded: [801] });
+    store(LATE_PROGRESS_KEY, { readTo: new Date(), unread: null, open: [] });
+
+    await memberAsks(latePayment(801));
+    expect(await asked()).toEqual([['801', 'member_asked']]);
+
+    serveRows([{ paymentId: 801n, status: 'hand_paid', buzzCredited: null }]);
+    expect(await asked()).toEqual([]);
+
+    serveRows([]);
+    await memberAsks(latePayment(801, { payin_hash: '0xpaid' }));
+    expect(await asked()).toEqual([['801', 'member_asked']]);
+    mockGetTransactionByExternalId.mockImplementation(async (id: string) =>
+      id === 'np-payin-0xpaid' ? { amount: 5000 } : null
+    );
+    expect(await asked()).toEqual([]);
+    mockGetTransactionByExternalId.mockResolvedValue(null);
+
+    // Another member's skipped payment is not this member's to report.
+    stored.delete(`${MEMBER_ASKED_KEY_PREFIX}801`);
+    serveRows([]);
+    await memberAsks(latePayment(801, { order_id: 'user:7' }));
+    expect(await asked()).toEqual([]);
+  });
+
+  it('still credits an excluded payment when a moderator names it', async () => {
+    rules({ excluded: [801] });
+    mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(latePayment(801));
+
+    await reconcileDeposits({ paymentIds: [801] });
+
+    expect(grantedKeys()).toEqual(['np-deposit-801']);
+  });
+
+  it("credits a payment to another member's address when a moderator names it", async () => {
+    mockDbRead.cryptoWallet.findMany.mockResolvedValue([{ wallet: '0xTestAddr', userId: 99 }]);
+    mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(latePayment(801));
+
+    await reconcileDeposits({ paymentIds: [801] });
+
+    expect(grantedKeys()).toEqual(['np-deposit-801']);
+  });
+
+  const filler = (n: number, updated_at: Date) =>
+    Array.from({ length: n }, (_, i) =>
+      latePayment(10_000 + i, { payment_status: 'waiting', updated_at })
+    );
+
+  it('reads on past the first page, even one shorter than asked for', async () => {
+    listed = [...filler(150, ago(HOUR)), latePayment(801, { updated_at: ago(2 * HOUR) })];
+    const list = mockNowpaymentsCaller.getListPayments.getMockImplementation()!;
+    mockNowpaymentsCaller.getListPayments.mockImplementation((params: any) =>
+      list({ ...params, limit: 100 })
+    );
+
+    expect(await run()).toMatchObject({ credited: 1, unread: null });
+  });
+
+  it.each(['runs out of time', 'gets an error'])(
+    'when it %s, credits what it read, says what it did not, and leaves the point',
+    async (name) => {
+      const before = ago(2.5 * HOUR).toISOString();
+      store(LATE_PROGRESS_KEY, { readTo: before, unread: null, open: [] });
+      listed = [latePayment(801), ...filler(600, ago(2 * HOUR))];
+      const list = mockNowpaymentsCaller.getListPayments.getMockImplementation()!;
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => start);
+      mockNowpaymentsCaller.getListPayments.mockImplementation(async (params: any) => {
+        if (params.page > 0) throw new Error('NP down');
+        if (name === 'runs out of time') clock.mockImplementation(() => start + 26 * MINUTE);
+        return list(params);
+      });
+      try {
+        const result = await run();
+        expect(result).toMatchObject({ credited: 1, pages: 1 });
+        expect(result?.unread?.to).toEqual(listed[1].updated_at);
+        expect(progress().readTo).toBe(before);
+      } finally {
+        clock.mockRestore();
+      }
+      const { late } = await watchOpenDeposits();
+      expect(late.problem).toContain(listed[1].updated_at.toISOString());
+    }
+  );
+
+  it('takes an empty page for a fault, and leaves the point', async () => {
+    mockNowpaymentsCaller.getListPayments.mockResolvedValue({ data: [] });
+
+    expect(await run()).toMatchObject({ listError: expect.stringContaining('empty') });
+    expect(progress().readTo).toBeNull();
+  });
+
+  it('puts a record it cannot read on the list, and reads on past it', async () => {
+    listed = [latePayment(801)];
+    const list = mockNowpaymentsCaller.getListPayments.getMockImplementation()!;
+    mockNowpaymentsCaller.getListPayments.mockImplementation(async (params: any, options: any) => {
+      options.onUnreadable({ payment_id: '802', payment_status: 'finished', updated_at: null });
+      options.onUnreadable({ payment_id: 803, updated_at: ago(HOUR).toISOString() });
+      options.onUnreadable({ payment_id: 804, payment_status: 'expired' });
+      options.onUnreadable({
+        payment_id: 805,
+        payment_status: 'finished',
+        updated_at: ago(99 * HOUR).toISOString(),
+      });
+      return list(params);
+    });
+
+    expect(await run()).toMatchObject({ credited: 1, unreadable: 2, unread: null });
+    expect(openReasons()).toEqual({ 802: 'unreadable', 803: 'unreadable' });
+  });
+
+  it('obeys an exclusion added while it was listing', async () => {
+    listed = [latePayment(801)];
+    const list = mockNowpaymentsCaller.getListPayments.getMockImplementation()!;
+    mockNowpaymentsCaller.getListPayments.mockImplementation((params: any) => {
+      rules({ excluded: [801] });
+      return list(params);
+    });
+
+    await run();
+
+    expect(openReasons()).toEqual({ 801: 'excluded' });
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('stops, saving nothing, when the record is removed while it lists', async () => {
+    rules({ excluded: [801] });
+    listed = [latePayment(801), latePayment(802)];
+    const list = mockNowpaymentsCaller.getListPayments.getMockImplementation()!;
+    mockNowpaymentsCaller.getListPayments.mockImplementation((params: any) => {
+      rules({ sinceHours: null });
+      return list(params);
+    });
+
+    expect(await run()).toBeNull();
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+    expect(progress()).toBeNull();
+  });
+
+  it('obeys a later start time set while it lists', async () => {
+    listed = [latePayment(801, { updated_at: ago(3 * HOUR) }), latePayment(802)];
+    const list = mockNowpaymentsCaller.getListPayments.getMockImplementation()!;
+    mockNowpaymentsCaller.getListPayments.mockImplementation((params: any) => {
+      rules({ sinceHours: 2 });
+      return list(params);
+    });
+
+    await run();
+    expect(grantedKeys()).toEqual(['np-deposit-802']);
+  });
+
+  it('credits nothing from the open list that changed before the start time, or has no date', async () => {
+    rules({ sinceHours: 2 });
+    listed = [
+      latePayment(801, { updated_at: ago(3 * HOUR) }),
+      latePayment(802, { updated_at: new Date(0) }),
+      latePayment(803),
+    ];
+    store(LATE_PROGRESS_KEY, {
+      readTo: ago(HOUR),
+      unread: null,
+      open: [801, 802, 803].map((paymentId) => ({
+        paymentId,
+        status: 'finished',
+        reason: 'failed',
+        checkedAt: ago(HOUR),
+      })),
+    });
+
+    await run();
+    expect(grantedKeys()).toEqual(['np-deposit-803']);
+    expect(openReasons()).toEqual({ 801: 'before_start', 802: 'before_start' });
+  });
+
+  it('reports a row with no usable id for a day, unless it is unpaid or too old', async () => {
+    const unnamed = (overrides: Partial<NOWPayments.CreatePaymentResponse> = {}) => ({
+      ...latePayment(1, overrides),
+      payment_id: '',
+    });
+    const serve = (...rows: NOWPayments.CreatePaymentResponse[]) =>
+      mockNowpaymentsCaller.getListPayments.mockResolvedValue({ data: [...rows, history] });
+    const problem = async () => (await watchOpenDeposits()).late.problem;
+
+    serve(
+      unnamed({ payment_status: 'expired' }),
+      unnamed({ updated_at: ago((SINCE_HOURS + 1) * HOUR) })
+    );
+    expect(await run()).toMatchObject({ unidentified: 0 });
+    expect(await problem()).toBeNull();
+
+    serve(unnamed({ order_id: 'user:77' }));
+    expect(await run()).toMatchObject({
+      unidentified: 1,
+      unidentifiedRows: [{ order_id: 'user:77', pay_address: '0xTestAddr' }],
+    });
+    expect(await problem()).toContain('no usable payment id');
+
+    // Gone from the next listing, still in the daily digest.
+    serve(latePayment(802));
+    await run();
+    expect(await problem()).toContain('no usable payment id');
+
+    store(LATE_PROGRESS_KEY, { ...progress(), unidentifiedAt: ago(24 * HOUR) });
+    expect(await problem()).toContain('no usable payment id');
+    store(LATE_PROGRESS_KEY, { ...progress(), unidentifiedAt: ago(26 * HOUR) });
+    expect(await problem()).toBeNull();
+
+    mockNowpaymentsCaller.getListPayments.mockImplementation(async (_: any, options: any) => {
+      options.onUnreadable('not a payment');
+      return { data: [latePayment(803), history] };
+    });
+    expect(await run()).toMatchObject({ credited: 1, unidentified: 1, unread: null });
+  });
+
+  it('reads past rows with no date or no usable id, and keeps what it can name', async () => {
+    const undated = latePayment(803, { updated_at: new Date(0) });
+    const unnamed = { ...latePayment(1), payment_id: '' };
+    const pages = [
+      [undated, unnamed],
+      [latePayment(801), undated],
+      [latePayment(802, { updated_at: ago(2 * HOUR) }), history],
+    ];
+    mockNowpaymentsCaller.getListPayments.mockImplementation(async ({ page }: any) => ({
+      data: pages[page],
+    }));
+
+    expect(await run()).toMatchObject({ credited: 2, pages: 3, unidentified: 1, unread: null });
+    expect(openReasons()).toEqual({ 803: 'unreadable' });
+  });
+
+  it('keeps one that another path held after this run looked at it', async () => {
+    mockDbWrite.cryptoDeposit.findUnique.mockResolvedValue({
+      status: 'held',
+      createdAt: ago(HOUR),
+    });
+    listed = [latePayment(801)];
+
+    expect(await run()).toMatchObject({ credited: 0, held: 1, open: 1 });
+  });
+
+  it('keeps one that NowPayments gives no amount for', async () => {
+    listed = [latePayment(801, { outcome_amount: 0 })];
+
+    expect(await run()).toMatchObject({ credited: 0, open: 1 });
+  });
+
+  it('credits nothing from a list that is not sorted by last change', async () => {
+    const unsorted = [latePayment(801, { updated_at: ago(3 * HOUR) }), latePayment(802)];
+    mockNowpaymentsCaller.getListPayments.mockImplementation(async ({ page }: any) => ({
+      data: page ? [] : unsorted,
+    }));
+
+    expect(await run()).toMatchObject({ listError: expect.stringContaining('not sorted') });
+    expect(progress().readTo).toBeNull();
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('digests the stored list without what has settled since, listing nothing itself', async () => {
+    rules({ excluded: [801, 802], dismissed: [805] });
+    serveRows([
+      { paymentId: 802n, status: 'finished', buzzCredited: 5000 },
+      { paymentId: 803n, status: 'finished', buzzCredited: 5000 },
+      { paymentId: 804n, status: 'held', buzzCredited: null },
+    ]);
+    store(LATE_PROGRESS_KEY, {
+      readTo: ago(HOUR),
+      unread: null,
+      open: [801, 802, 803, 804, 805].map((paymentId) => ({
+        paymentId,
+        status: 'finished',
+        reason: paymentId < 803 ? 'excluded' : 'failed',
+        checkedAt: ago(HOUR),
+      })),
+    });
+
+    const { late } = await watchOpenDeposits();
+
+    expect(Object.fromEntries(late.items.map((i) => [i.paymentId, i.reason]))).toEqual({
+      801: 'excluded',
+      802: 'since_credited',
+      804: 'held',
+    });
+    expect(late.problem).toBeNull();
+    expect(mockNowpaymentsCaller.getListPayments).not.toHaveBeenCalled();
+    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  it('digests a deposit held since the start time once, unless dismissed', async () => {
+    rules({ sinceHours: 48, dismissed: [803] });
+    const row = (paymentId: bigint, hoursAgo: number) => ({
+      paymentId,
+      status: 'held',
+      payAmount: 20,
+      createdAt: ago(200 * HOUR),
+      updatedAt: ago(hoursAgo * HOUR),
+    });
+    const table = [row(801n, 1), row(802n, 49), row(803n, 1), row(804n, 1)];
+    serveDepositTable(() => table);
+    mockDbRead.cryptoDeposit.findUnique.mockImplementation(
+      async ({ where }: any) => table.find((r) => r.paymentId === where.paymentId) ?? null
+    );
+    store(LATE_PROGRESS_KEY, {
+      readTo: ago(HOUR),
+      unread: null,
+      open: [{ paymentId: 804, status: 'finished', reason: 'failed', checkedAt: ago(HOUR) }],
+    });
+
+    expect((await watchOpenDeposits()).late.items).toEqual([
+      { paymentId: '804', status: 'finished', reason: 'held' },
+      { paymentId: '801', status: 'held', reason: 'held' },
+    ]);
+  });
+
+  it('warns in the digest when no run has completed lately, or ever', async () => {
+    expect((await watchOpenDeposits()).late.problem).toContain('not completed a run yet');
+
+    store(LATE_PROGRESS_KEY, { readTo: ago(4 * HOUR), unread: null, open: [] });
+    expect((await watchOpenDeposits()).late.problem).toContain('last completed a run');
+
+    store(LATE_PROGRESS_KEY, 'broken');
+    expect((await watchOpenDeposits()).late.problem).toContain('could not be read');
+
+    stored.delete(LATE_PROGRESS_KEY);
+    store(WATCH_CREDIT_OK_KEY, ['801']);
+    expect((await watchOpenDeposits()).late.problem).toContain('could not be read');
+  });
+});
+
 describe('reconcileDeposits with in-flight payments', () => {
   beforeEach(resetDepositMocks);
 
@@ -1377,6 +2275,51 @@ describe('reconcileDeposits with in-flight payments', () => {
     expect(created).toContainEqual([703, 'confirming']);
     expect(created.map(([id]: any) => id)).not.toContain(704);
     expect(created.map(([id]: any) => id)).not.toContain(705);
+  });
+
+  describe("with a payment to another member's address", () => {
+    const sweep = (record: unknown) => {
+      mockKvGet.mockImplementation(async (key) => {
+        if (key !== LATE_DEPOSITS_KEY) return undefined;
+        if (record instanceof Error) throw record;
+        return record;
+      });
+      mockDbRead.cryptoWallet.findMany.mockResolvedValue([
+        { wallet: '0xOther', userId: 99 },
+        { wallet: '0xTestAddr', userId: 42 },
+      ]);
+      mockNowpaymentsCaller.getListPayments.mockResolvedValueOnce({
+        data: [
+          makePayment({ payment_id: 711, pay_address: '0xOther' }),
+          makePayment({ payment_id: 712, pay_address: '0xOther', payment_status: 'confirming' }),
+          makePayment({ payment_id: 713, created_at: new Date(Date.now() - 60 * 60 * 1000) }),
+          makePayment({ payment_id: 714, order_id: 'user:' }),
+        ],
+      });
+      return reconcileDeposits({ dateFrom: '2026-03-01', dateTo: '2026-03-31' });
+    };
+    const refused = (result: Awaited<ReturnType<typeof reconcileDeposits>>) =>
+      result.details.filter((d) => d.refused).map((d) => d.paymentId);
+
+    it.each([
+      ['exists', { since: '2026-01-01T00:00:00.000Z', excluded: [] }],
+      ['cannot be read', new Error('db down')],
+    ])('refuses it, and credits the rest, when the late record %s', async (_name, record) => {
+      const result = await sweep(record);
+
+      expect(grantedKeys()).toEqual(['np-deposit-713']);
+      expect(result).toMatchObject({ newlyProcessed: 1, skipped: 2, recordedOpen: 0 });
+      expect(refused(result)).toEqual([711, 714]);
+    });
+
+    // The refusal and its line in the digest start together.
+    it('credits it as before while no late record exists', async () => {
+      const result = await sweep(undefined);
+
+      expect(grantedKeys()).toEqual(['np-deposit-711', 'np-deposit-713']);
+      expect(result).toMatchObject({ newlyProcessed: 2, skipped: 1, recordedOpen: 1 });
+      expect(refused(result)).toEqual([714]);
+    });
   });
 
   it('leaves an in-flight row alone when it already holds that status', async () => {
@@ -1924,6 +2867,50 @@ describe('watchOpenDeposits', () => {
         ]);
       }
     );
+
+    it('leaves an excluded late id alone even when it is on the credit-ok list', async () => {
+      mockKvGet.mockImplementation(async (key) =>
+        key === WATCH_PAYMENT_IDS_KEY || key === WATCH_CREDIT_OK_KEY
+          ? [917, 918]
+          : key === LATE_DEPOSITS_KEY
+          ? { since: '2026-01-01T00:00:00.000Z', excluded: [917] }
+          : undefined
+      );
+      const created_at = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+      serveDepositTable(() => []);
+      mockNowpaymentsCaller.getPaymentStatus.mockImplementation(async (id: number) =>
+        makePayment({ payment_id: id, created_at })
+      );
+
+      const result = await watchOpenDeposits();
+
+      expect(result.listed.map((l) => [l.paymentId, l.state])).toEqual([
+        ['917', 'left_alone'],
+        ['918', 'recorded'],
+      ]);
+      expect(grantedKeys()).toEqual(['np-deposit-918']);
+    });
+
+    it('says a listed id is credited once the ledger has its credit, with or without an open row', async () => {
+      listIds([914, 915, 916]);
+      mockGetTransactionByExternalId.mockImplementation(async (id: string) => {
+        if (id === 'np-deposit-916') throw new Error('buzz down');
+        return id === 'np-deposit-914' || id === 'np-deposit-915' ? { amount: 5000 } : null;
+      });
+
+      const result = await watch([openRow(915, 'confirming', 5)], {
+        914: 'finished',
+        915: 'finished',
+        916: 'finished',
+      });
+
+      expect(result.listed.map((l) => [l.paymentId, l.state])).toEqual([
+        ['914', 'credited'],
+        ['915', 'credited'],
+        ['916', 'awaiting_ok'],
+      ]);
+      expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
+    });
 
     it.each(['confirming', 'confirmed', 'sending'])(
       '(g) writes no row for a listed id %s at NowPayments until it is on the credit-ok list',

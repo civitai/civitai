@@ -15,12 +15,18 @@ export function previewFileControl(file: { type: string; purged: boolean }): Pre
   return training ? { kind: 'view' } : { kind: 'download' };
 }
 
+/** Whether a Pending pickle result means "not scanned yet". The SQL is the same rule for `getVersions`'
+ *  count, over `ModelFile as mf`: change both. */
+const pendingPickleCounts = (file: { type: string }) => file.type !== 'Training Data';
+export const PENDING_PICKLE_COUNTS_SQL = `mf."type" <> 'Training Data'`;
+
 export type FileScanFlag = { kind: 'danger' | 'failed' | 'pending'; label: string; class: string };
 
 /** The badge a file's scan results earn, or null for a clean file. Clean files say nothing: a column of
  *  "Success" badges would bury the one that is not. A purged file keeps only a Danger result; "not
  *  scanned yet" on bytes that are gone would read as pending. */
 export function fileScanFlag(file: {
+  type: string;
   pickleScan: string;
   virusScan: string;
   purged: boolean;
@@ -35,7 +41,7 @@ export function fileScanFlag(file: {
   const amber = 'border-amber-500/40 bg-amber-500/10 text-amber-300';
   if (file.pickleScan === 'Error' || file.virusScan === 'Error')
     return { kind: 'failed', label: 'Scan failed', class: amber };
-  if (file.pickleScan !== 'Success' || file.virusScan !== 'Success')
+  if (file.virusScan !== 'Success' || (file.pickleScan !== 'Success' && pendingPickleCounts(file)))
     return { kind: 'pending', label: 'Not scanned yet', class: amber };
   return null;
 }

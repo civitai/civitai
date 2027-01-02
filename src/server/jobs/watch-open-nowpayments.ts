@@ -9,7 +9,7 @@ export const watchOpenNowpaymentsJob = createJob(
   'watch-open-nowpayments',
   '0 13 * * *', // Daily
   async () => {
-    const { digest, listed, ledger, ...result } = await watchOpenDeposits();
+    const { digest, listed, ledger, late, ...result } = await watchOpenDeposits();
 
     let digestSent = 0;
     // A ledger check that failed or was cut short is news too: its counts are not a clean bill.
@@ -19,13 +19,14 @@ export const watchOpenNowpaymentsJob = createJob(
       ledger.notChecked > 0 ||
       !!ledger.error ||
       !!ledger.warning;
-    if (digest.length || listed.length || ledgerNews) {
+    if (digest.length || listed.length || ledgerNews || late.items.length || late.problem) {
       try {
         await openCryptoDepositDigestEmail.send({
           to: DIGEST_TO,
           items: digest,
           listed,
           ledger,
+          late,
           counts: result.counts,
         });
         digestSent = digest.length;
@@ -57,10 +58,12 @@ export const watchOpenNowpaymentsJob = createJob(
         ledgerLookupFailed: ledger.lookupFailed,
         ledgerNotChecked: ledger.notChecked,
         ledgerError: ledger.error,
+        lateNotCredited: late.items.length,
+        lateProblem: late.problem,
       },
     });
 
-    return { ...result, listed, ledger, digestSent };
+    return { ...result, listed, ledger, late, digestSent };
   },
   {
     lockExpiration: 30 * 60,

@@ -57,3 +57,38 @@ describe('modelPageDeferBelowFold is dark until Flipt turns it on', () => {
     expect(flags.modelPageDeferBelowFold).toBe(true);
   });
 });
+
+/**
+ * `imageDetailOptimizedMain` swaps the image page's main image for an optimized variant, so it
+ * ships dark for everyone and only the `image-detail-optimized-main` Flipt rollout turns it on.
+ * It shares this file because the Flipt seam it needs is mocked here already. Decided in #13163.
+ */
+describe('imageDetailOptimizedMain is dark until Flipt turns it on', () => {
+  afterEach(() => {
+    mocks.isFliptSync.mockReset();
+    mocks.isFliptSync.mockImplementation(() => null);
+  });
+
+  it('is off for a moderator and for an anonymous visitor when Flipt has no answer', async () => {
+    const mod = { id: 9121, isModerator: true, tier: 'free' } as SessionUser;
+    const modFlags = await getFeatureFlagsAsync({ user: mod });
+    // Control: the same context switches on a mod-available flag.
+    expect(modFlags.creatorShop).toBe(true);
+    expect(modFlags.imageDetailOptimizedMain).toBeUndefined();
+
+    const anonFlags = await getFeatureFlagsAsync({ host: 'civitai.com' });
+    // Control: a public flag is on for the same anonymous context.
+    expect(anonFlags.canWrite).toBe(true);
+    expect(anonFlags.imageDetailOptimizedMain).toBeUndefined();
+  });
+
+  it('is on when its own Flipt key says so', async () => {
+    // Key-aware, so a typo in `fliptKey` turns this red.
+    mocks.isFliptSync.mockImplementation(
+      (key?: string) => key === 'image-detail-optimized-main' || null
+    );
+    const tester = { id: 9323, isModerator: false, tier: 'free' } as SessionUser;
+    const flags = await getFeatureFlagsAsync({ user: tester });
+    expect(flags.imageDetailOptimizedMain).toBe(true);
+  });
+});

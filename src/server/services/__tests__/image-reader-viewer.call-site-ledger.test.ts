@@ -203,11 +203,6 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     sites: 1,
     evidence: 'ImageTag',
   },
-  'src/server/services/account-deletion-images.ts#restoreAccountDeletionImageBatch': {
-    decision: 'server-internal',
-    sites: 1,
-    evidence: 'write RETURNING',
-  },
   'src/server/services/apps/doc-rating-media.ts#resolveDocMediaLevel': {
     decision: 'gate-only',
     sites: 2,

@@ -1270,11 +1270,9 @@ export async function purgeUserAppStorage(args: {
  * call site remembering to spell it the same way.
  *
  * 🔴 WHY THE WIPE AND NOT `deleteUser`. `deleteUser` is a SOFT delete: it sets
- * `deletedAt`, scrubs the profile fields and reassigns models, and it has a live
- * inverse in `restoreUser` (same file) which explicitly documents what it brings
- * back. Hanging an irreversible cross-database purge off a reversible delete
- * would be a worse defect than the gap it closes — restore would return an
- * account whose app storage had been destroyed with no way back.
+ * `deletedAt`, scrubs the profile fields and reassigns models, and it keeps app
+ * data unless the owner asked for its removal, which has its own job
+ * (`remove-deleted-account-app-data`).
  * `removeAllContent` is the hard wipe (`deleteMany` across ~18 tables, S3 objects,
  * search-index deletes) and has no inverse, so it is the honest place for this.
  */

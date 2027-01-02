@@ -817,12 +817,14 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     }
   }
 
-  // Bot HTML cache (`~/server/bot-cache/bot-cache`): a verified crawler's render that the cache
-  // may store and serve to other crawlers, so nothing below may vary it per request.
+  // Bot HTML cache (`~/server/bot-cache/bot-cache`): a crawler's render (edge-verified or
+  // self-declared alike) that the cache may store and serve to other crawlers, so nothing below may
+  // vary it per request.
   let botCache: { route: BotCacheRouteName; seed: number } | undefined;
   if (typeof window === 'undefined') {
-    const { resolveBotCacheRoute, botCacheSeed } = await import('~/server/bot-cache/bot-cache');
-    const route = resolveBotCacheRoute(request, appContext.ctx.pathname, {
+    const { resolveBotCacheRender, botCacheSeed } = await import('~/server/bot-cache/bot-cache');
+    // Also notes the verdict on the request, for `_document` to count (`recordBotCacheRefusal`).
+    const { route } = resolveBotCacheRender(request, appContext.ctx.pathname, {
       degraded: settingsDegraded,
     });
     if (route) botCache = { route, seed: botCacheSeed(request.url) };

@@ -11,6 +11,7 @@
   import { LINK_CLASS, dateTime } from '$lib/format';
   import { OnboardingStep, hasOnboardingStep } from '$lib/onboarding';
   import { PROFILE_FIELDS } from './enforcement-options';
+  import { dropUnchangedFields, type IdentityFields } from './identity-edit';
   import ProfileContent from '$lib/components/ProfileContent.svelte';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
 
@@ -107,6 +108,8 @@
   // Retool's `Enable Edits` toggle over username / email / full name. Off by default and off again
   // after every save: these are the fields a mistyped edit is hardest to notice and worst to leave.
   let editing = $state(false);
+  // What the form opened with, so a page refresh mid-edit cannot turn an untouched field into a change.
+  let before: IdentityFields = { username: '', email: '', name: '' };
   let editUsername = $state('');
   let editEmail = $state('');
   let editName = $state('');
@@ -114,13 +117,19 @@
   // form that produced it, and this one's was invisible while both shared a slot only the other wrote.
   const editForm = new FormState({
     reload: true,
+    onSubmit: ({ formData }) => dropUnchangedFields(formData, before),
     onSuccess: () => (editing = false),
   });
 
   const startEditing = () => {
-    editUsername = identity.username ?? '';
-    editEmail = identity.email ?? '';
-    editName = identity.name ?? '';
+    before = {
+      username: identity.username ?? '',
+      email: identity.email ?? '',
+      name: identity.name ?? '',
+    };
+    editUsername = before.username;
+    editEmail = before.email;
+    editName = before.name;
     editing = true;
   };
 

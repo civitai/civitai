@@ -1288,7 +1288,7 @@ describe('grace mode delete queue', () => {
   });
 });
 
-describe('grace mode restore breadcrumbs', () => {
+describe('grace mode breadcrumbs', () => {
   it('records the ingestion it overwrote', async () => {
     seed({
       7: {
@@ -1303,8 +1303,7 @@ describe('grace mode restore breadcrumbs', () => {
 
     await run();
 
-    // Restoring these to a flat `Scanned` would promote an image past the scan it never had, and
-    // re-rating it would drop a moderator's rating lock.
+    // The prior state as it was, not a flat `Scanned`.
     expect(blockedRows()[0].metadata).toEqual({
       [PRIOR_INGESTION_KEY]: 'Pending',
       [PRIOR_BLOCKED_FOR_KEY]: null,
@@ -1314,7 +1313,7 @@ describe('grace mode restore breadcrumbs', () => {
     });
   });
 
-  it('keeps a CSAM reason a failed rescan left unblocked, and records it for the restore', async () => {
+  it('keeps a CSAM reason a failed rescan left unblocked, and records it', async () => {
     seed({
       7: {
         deletedAt: NEWER,
@@ -1360,7 +1359,7 @@ describe('grace mode restore breadcrumbs', () => {
     });
   });
 
-  it('records the review flag it cleared, for the restore to put back', async () => {
+  it('records the review flag it cleared', async () => {
     seed({
       7: {
         deletedAt: NEWER,
@@ -1393,9 +1392,8 @@ describe('removal choice re-read on the destructive path', () => {
 
     const result = await run();
 
-    // The worklist reads the choice off a replica; a restore plus a re-delete with a different
-    // choice inside the replication window resolves to the stale one, and the stale direction
-    // that hurts is `immediate`.
+    // The worklist reads the choice off a replica, and the stale direction that hurts is
+    // `immediate`.
     expect(mockDeleteImages).not.toHaveBeenCalled();
     expect(result.deletedImages).toBe(0);
     // Carried on the JOIN rather than only on the per-batch re-read: an id list the run is not

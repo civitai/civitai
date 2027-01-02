@@ -133,7 +133,7 @@ export const STORED_OBJECT_ANIMATED_META_KEY = 'storedAnimated' as const;
  *  - `judgeRating`: see `JUDGE_RATING_METADATA_KEY`.
  *  - `ruleId` / `ruleReason`: the moderation rule that matched the image; whether a removal counts as
  *    a rule's or a moderator's is read from them.
- *  - the prior state an account-deletion grace block records, which an account restore writes back.
+ *  - the prior state an account-deletion grace block records; its presence marks the block as one.
  *  - `storedEtag` / `storedAnimated`: see `STORED_OBJECT_ETAG_META_KEY`.
  *  - `csamHold`: see `SONG_CSAM_HOLD_KEY`; a release reads it.
  *  - `keptHide`: see `KEPT_HIDE_MARKER`; article rating reads it.

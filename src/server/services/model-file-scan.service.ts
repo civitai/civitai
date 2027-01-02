@@ -70,6 +70,7 @@ import {
   clamScannedEveryEntry,
   clamSignatures,
   extractedEntryBytes,
+  extractionIssue,
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { PUBLIC_MODEL_STATUSES } from '~/server/services/text-scan/public-content';
 import {
@@ -77,6 +78,7 @@ import {
   submitTrainingDataScanSafe,
   TRAINING_DATA_BLOB_SCAN,
   TRAINING_DATA_EXTRACTION_GAVE_UP,
+  TRAINING_DATA_REFUSED,
   trainingDataObjectUnchanged,
   uncountUnconfirmedResubmit,
 } from '~/server/services/training-data-scan.service';
@@ -203,6 +205,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
       replacedAt: true,
       pickleScanResult: true,
       virusScanResult: true,
+      virusScanMessage: true,
       modelVersion: {
         select: {
           modelId: true,
@@ -264,6 +267,16 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     );
     return;
   }
+
+  // A refused dataset is settled: only a Success or a Danger from another scan replaces it.
+  if (
+    isTrainingData &&
+    file.virusScanResult === ScanResultCode.Error &&
+    file.virusScanMessage === TRAINING_DATA_REFUSED &&
+    (outcome.virusScan?.result === ScanResultCode.Pending ||
+      outcome.virusScan?.result === ScanResultCode.Error)
+  )
+    return;
 
   // A Training Data write names the url checked above, so a zip swapped in meanwhile is untouched.
   const sameBytes =
@@ -1328,6 +1341,10 @@ async function handleScanWorkflow(event: WorkflowEvent) {
   const finished = (step: { status?: string } | undefined) =>
     event.status === 'succeeded' || step?.status === 'succeeded';
   const clamScan = steps.find((x) => x.$type === 'modelClamScan') as ModelClamScanStep | undefined;
+  const extraction = steps.find((x) => (x as { $type?: string }).$type === 'archiveExtraction') as
+    | { status?: string; output?: Parameters<typeof extractionRating>[0] & ArchiveExtractionOutput }
+    | undefined;
+  const issue = trainingDataUrl ? extractionIssue(extraction) : undefined;
 
   if (event.status !== 'succeeded') {
     logToAxiom(
@@ -1341,7 +1358,7 @@ async function handleScanWorkflow(event: WorkflowEvent) {
       },
       'webhooks'
     );
-    if (!trainingDataUrl || !finished(clamScan)) {
+    if (!trainingDataUrl || (!finished(clamScan) && issue !== 'blocked')) {
       await applyScanOutcome({ fileId, modelVersionId, trainingDataUrl, failed: true });
       if (data.metadata?.op === MAINTENANCE_RESCAN_OP)
         await recordMaintenanceResult(fileId, 'failed');
@@ -1357,10 +1374,6 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     | ModelParseMetadataStep
     | undefined;
 
-  const extraction = steps.find((x) => (x as { $type?: string }).$type === 'archiveExtraction') as
-    | { status?: string; output?: Parameters<typeof extractionRating>[0] & ArchiveExtractionOutput }
-    | undefined;
-
   const outcome: ScanOutcome = {
     fileId,
     modelVersionId,
@@ -1371,6 +1384,7 @@ async function handleScanWorkflow(event: WorkflowEvent) {
       source: 'orchestrator',
       workflowId: event.workflowId,
       ...(trainingDataUrl && { size: data.metadata?.size }),
+      ...(issue && { extractionIssue: issue }),
       steps: steps.map((step) =>
         step === extraction && extraction.output
           ? {
@@ -1389,7 +1403,12 @@ async function handleScanWorkflow(event: WorkflowEvent) {
   const unverified =
     clamScan?.output &&
     unverifiedVirusVerdict(clamScan.output, { trainingData: !!trainingDataUrl });
-  if (unverified === 'keep' && finished(clamScan)) outcome.virusUnverified = true;
+  if (issue === 'blocked')
+    outcome.virusScan =
+      clamScan?.output && deriveClamScanResult(clamScan.output) === ScanResultCode.Danger
+        ? { result: ScanResultCode.Danger, message: clamScan.output.output ?? null }
+        : { result: ScanResultCode.Error, message: TRAINING_DATA_REFUSED };
+  else if (unverified === 'keep' && finished(clamScan)) outcome.virusUnverified = true;
   else if (clamScan?.output && finished(clamScan)) {
     const derived =
       unverified === ScanResultCode.Pending ? unverified : deriveClamScanResult(clamScan.output);

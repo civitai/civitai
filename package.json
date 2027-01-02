@@ -1,6 +1,6 @@
 {
   "name": "model-share",
-  "version": "5.1.709",
+  "version": "5.1.712",
   "private": true,
   "packageManager": "pnpm@10.28.1",
   "engines": {
@@ -310,7 +310,7 @@
     "immer": "^9.0.15",
     "instantsearch.js": "4.64.1",
     "jose": "^6.0.11",
-    "js-yaml": "^4.3.0",
+    "js-yaml": "^4.4.1",
     "jsonwebtoken": "^9.0.1",
     "jssha": "^3.3.1",
     "jszip": "^3.10.1",

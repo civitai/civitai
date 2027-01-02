@@ -9,6 +9,7 @@ import { logToAxiom } from '~/server/logging/client';
 import {
   isDepositCredited,
   processDeposit,
+  readLateCreditPolicy,
   recordUnverifiedDeposit,
 } from '~/server/services/nowpayments.service';
 
@@ -97,7 +98,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // NOWPayments' own record of it. partially_paid is credited like finished; failed records the
     // status and credits nothing.
     // A credited deposit has nothing left to learn; a replay must not spend a lookup.
-    if (ACTIONABLE_STATUSES.includes(paymentStatus) && !(await isDepositCredited(event.payment_id))) {
+    if (
+      ACTIONABLE_STATUSES.includes(paymentStatus) &&
+      !(await isDepositCredited(event.payment_id))
+    ) {
       const { payment, status: lookupStatus } = await client
         .lookupPayment(event.payment_id)
         .catch((e) => {
@@ -141,8 +145,33 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
 
       const status = payment.payment_status;
+      let holdWhenUnsure = false;
+      if (isDepositComplete(status)) {
+        const policy = await readLateCreditPolicy();
+        const late = policy.forPayment(payment);
+        if (late.skip) {
+          // Left to a person, so nothing is left to retry. The late job lists an excluded one that
+          // changed after the record's start time.
+          if (policy.leaveAlone) {
+            log({ type: 'info', stage: 'late-deposit-left-alone', paymentId: event.payment_id });
+            return res.status(200).json({ received: true });
+          }
+          // Whether it is excluded is unknown: keep it for the retry sweep, and ask for redelivery.
+          await recordUnverifiedDeposit(verified);
+          throw new Error(
+            `Payment ${event.payment_id} not credited: late-deposit record unreadable`
+          );
+        }
+        holdWhenUnsure = late.holdWhenUnsure;
+        if (holdWhenUnsure) {
+          // Without it the hand-grant scan starts at the row's creation, which may be just now.
+          verified.created_at = payment.created_at;
+          // The scan can take a minute: save an open deposit first, so a restart does not lose it.
+          await recordUnverifiedDeposit(verified);
+        }
+      }
       if (ACTIONABLE_STATUSES.includes(status)) {
-        await processDeposit(event.payment_id, status, verified);
+        await processDeposit(event.payment_id, status, verified, undefined, { holdWhenUnsure });
       }
     }
   } catch (error: any) {

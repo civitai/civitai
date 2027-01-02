@@ -12,6 +12,23 @@ import { dbKV } from '~/server/db/db-helpers';
 import { withDistributedLock } from '~/server/utils/distributed-lock';
 import type { ManualCreditMatch } from '~/server/services/nowpayments-manual-credit';
 import {
+  assessLateDeposit,
+  getDepositAddressOwners,
+  isLateDeposit,
+  type LateProgress,
+  listLateDeposits,
+  readLateDepositRecord,
+  readLateDepositRules,
+  readLateProgress,
+  readMemberAsked,
+  readRefusedDeposits,
+  saveLateProgress,
+  saveMemberAsked,
+  settledState,
+  WATCH_CREDIT_OK_KEY,
+  WATCH_PAYMENT_IDS_KEY,
+} from '~/server/services/nowpayments-late-deposits';
+import {
   decideDepositCredit,
   HAND_PAID,
   HELD,
@@ -42,6 +59,8 @@ import {
 } from '~/server/common/chain-config';
 import { checkCreditedDepositsInLedger } from '~/server/services/nowpayments-ledger-watch';
 import type {
+  LateDepositDigest,
+  LateDepositReason,
   LedgerCheckReport,
   ListedPaymentDigestItem,
   ListedPaymentState,
@@ -105,6 +124,7 @@ const DEPOSIT_NO_RATE_HELD_MESSAGE =
 const UNPRICED_CURRENCY_RATES: Record<string, { usd: number } | { priceAs: string }> = {
   arcusdc: { usd: 1 }, // USDC on Arc
   btcb: { priceAs: 'btc' }, // Bitcoin on BNB Chain
+  dogebsc: { priceAs: 'doge' }, // Dogecoin on BNB Chain
   ethop: { priceAs: 'eth' }, // Ether on Optimism
   pyusd: { usd: 1 }, // PayPal USD on Ethereum
   pyusdsol: { usd: 1 }, // PayPal USD on Solana
@@ -299,7 +319,8 @@ export const processDeposit = async (
   webhookStatus: string,
   event: NOWPayments.WebhookEvent,
   /** A moderator crediting by hand; recorded on the ledger row. */
-  actor?: { modUserId: number; ticketId?: string }
+  actor?: { modUserId: number; ticketId?: string },
+  { holdWhenUnsure = false }: { holdWhenUnsure?: boolean } = {}
 ) => {
   const userId = userIdFromOrderId(event.order_id);
   if (!userId) {
@@ -318,6 +339,14 @@ export const processDeposit = async (
       where: { wallet: event.pay_address },
     });
     chain = wallet?.chain ?? null;
+    if (wallet?.userId && wallet.userId !== userId)
+      await log({
+        type: 'warning',
+        message: 'Deposit order names a different member than the address owner',
+        paymentId,
+        userId,
+        payload: { addressOwnerId: wallet.userId, status: webhookStatus },
+      });
   }
 
   // Compute buzz amount for finished/partially_paid deposits
@@ -382,6 +411,7 @@ export const processDeposit = async (
             paymentCreatedAt: event.created_at,
             row,
             lateStatus,
+            holdWhenUnsure,
             byModerator: !!actor,
           });
 
@@ -753,7 +783,7 @@ export const processDeposit = async (
     transactionId: transactionId || undefined,
   });
 
-  return { userId, buzzAmount, transactionId, heldReason, failure };
+  return { userId, buzzAmount, transactionId, held: held || undefined, heldReason, failure };
 };
 
 /** A webhook-like event built from NowPayments' own record of the payment (GET /payment/:id). */
@@ -790,6 +820,8 @@ type ReconcileDetail = {
   error?: string;
   userId?: number;
   buzzAmount?: number;
+  /** Paid, but this sweep will not credit it: the order names no member, or not the address owner. */
+  refused?: true;
 };
 
 /**
@@ -818,16 +850,33 @@ export const reconcileDeposits = async ({
   const openPayments = allPayments.filter(
     (p) => OPEN_DEPOSIT_STATUSES.includes(p.payment_status) && Number(p.actually_paid) > 0
   );
+  // A moderator naming payment ids has chosen them. A date range follows the late-deposit rules, and
+  // leaves another member's address alone once they are in force, because only then does the digest
+  // list what it refused.
+  const policy = paymentIds?.length ? null : await readLateCreditPolicy();
+  const owners = policy?.inForce
+    ? await getDepositAddressOwners([...completedPayments, ...openPayments])
+    : new Map<string, number>();
+  const isOtherMembersAddress = (p: NOWPayments.CreatePaymentResponse) => {
+    const owner = owners.get(p.pay_address);
+    const userId = userIdFromOrderId(p.order_id);
+    return owner !== undefined && userId !== null && owner !== userId;
+  };
 
   // 3. Process each completed payment with bounded concurrency
   const details = await mapWithConcurrency(
     completedPayments,
     RECONCILE_PROCESS_CONCURRENCY,
-    (payment) => reconcileSinglePayment(payment)
+    (payment) =>
+      reconcileSinglePayment(payment, isOtherMembersAddress(payment), policy?.forPayment(payment))
   );
 
   const recordedOpen = (
-    await mapWithConcurrency(openPayments, RECONCILE_PROCESS_CONCURRENCY, recordOpenPayment)
+    await mapWithConcurrency(
+      openPayments.filter((p) => !isOtherMembersAddress(p)),
+      RECONCILE_PROCESS_CONCURRENCY,
+      recordOpenPayment
+    )
   ).filter(Boolean).length;
 
   const results = {
@@ -919,7 +968,12 @@ async function fetchPaymentsByDateRange(
 
 /** Process a single payment: check idempotency, validate, grant buzz. */
 async function reconcileSinglePayment(
-  payment: NOWPayments.CreatePaymentResponse
+  payment: NOWPayments.CreatePaymentResponse,
+  otherMembersAddress: boolean,
+  { skip, holdWhenUnsure }: { skip: string | null; holdWhenUnsure: boolean } = {
+    skip: null,
+    holdWhenUnsure: false,
+  }
 ): Promise<ReconcileDetail> {
   const paymentId = payment.payment_id;
   const externalId = `np-deposit-${paymentId}`;
@@ -954,14 +1008,39 @@ async function reconcileSinglePayment(
   }
 
   // Validate order_id format
-  if (!payment.order_id?.startsWith('user:')) {
+  if (!userIdFromOrderId(payment.order_id)) {
     return {
       paymentId,
       status: payment.payment_status,
       action: 'skipped',
       error: `Invalid order_id: ${payment.order_id}`,
+      refused: true,
     };
   }
+
+  if (otherMembersAddress) {
+    await log({
+      type: 'warning',
+      message: 'Deposit not credited: order names a different member than the address owner',
+      paymentId,
+      status: payment.payment_status,
+    });
+    return {
+      paymentId,
+      status: payment.payment_status,
+      action: 'skipped',
+      error: 'Order names a different member than the address owner',
+      refused: true,
+    };
+  }
+
+  if (skip)
+    return {
+      paymentId,
+      status: payment.payment_status,
+      action: 'skipped',
+      error: `Late deposit left alone: ${skip}`,
+    };
 
   // Process the deposit
   try {
@@ -970,7 +1049,9 @@ async function reconcileSinglePayment(
     const depositResult = await processDeposit(
       typeof paymentId === 'string' ? parseInt(paymentId, 10) : paymentId,
       payment.payment_status,
-      event
+      event,
+      undefined,
+      { holdWhenUnsure }
     );
 
     return {
@@ -990,6 +1071,194 @@ async function reconcileSinglePayment(
   }
 }
 
+/** Re-read each run, so a payment that changed while the last one was listing is not missed. */
+const LATE_OVERLAP_MS = 60 * 60 * 1000;
+
+/**
+ * Credits paid deposits the creation-date sweep no longer lists and keeps the rest on the open list,
+ * which every run checks again. Holds when the hand-grant scan is unsure: months of grants may
+ * precede the money. The stored point moves once everything found is settled or on that list, so a
+ * payment that keeps failing does not stop it. Returns null while no record switches this on.
+ */
+export const creditLateDeposits = async ({
+  listUntil,
+  creditUntil,
+}: {
+  /** Epoch ms after which no new NowPayments page is read. */
+  listUntil: number;
+  /** Later than `listUntil`, so a slow listing still leaves time to credit what it found. */
+  creditUntil: number;
+}) => {
+  const { since: startTime } = await readLateDepositRecord();
+  if (!startTime) return null;
+  // Fails now, not after the listing, when a list cannot be read.
+  await readLateDepositRules();
+  const progress = await readLateProgress();
+
+  const overlapped = new Date((progress.readTo?.getTime() ?? 0) - LATE_OVERLAP_MS);
+  const since = overlapped > startTime ? overlapped : startTime;
+  const listing = await listLateDeposits(since, listUntil);
+
+  // Read again: a listing takes many minutes, and the record may have changed or been removed to
+  // stop this.
+  const rules = await readLateDepositRules();
+  const { since: startNow } = rules;
+  if (!startNow) return null;
+  const open = new Map(progress.open.map((entry) => [entry.paymentId, entry]));
+  for (const { paymentId, status } of await readRefusedDeposits())
+    if (!open.has(paymentId))
+      open.set(paymentId, {
+        paymentId,
+        status,
+        reason: 'deferred',
+        checkedAt: new Date(0),
+      });
+  for (const { paymentId, status } of listing.unreadable)
+    open.set(paymentId, { paymentId, status, reason: 'unreadable', checkedAt: new Date(0) });
+  for (const id of rules.dismissed) open.delete(id);
+
+  const settle = async (
+    payment: NOWPayments.CreatePaymentResponse
+  ): Promise<'credited' | 'settled' | LateDepositReason> => {
+    if (Date.now() >= creditUntil) return 'deferred';
+    const paymentId = Number(payment.payment_id);
+    try {
+      const verdict = await assessLateDeposit(payment, rules);
+      if (verdict !== 'credit') return verdict;
+      // Only an entry from the open list can fail this: what was just listed is filtered below.
+      if (payment.updated_at < startNow) return 'before_start';
+      const { transactionId, held } = await processDeposit(
+        paymentId,
+        payment.payment_status,
+        eventFromPayment(payment),
+        undefined,
+        { holdWhenUnsure: true }
+      );
+      if (held) return 'held';
+      // Settled only on proof: anything else stays on the list.
+      if (!transactionId) return 'failed';
+      return transactionId === 'already_granted' ? 'settled' : 'credited';
+    } catch (e) {
+      await log({
+        message: 'Late deposit failed',
+        paymentId,
+        error: e instanceof Error ? e.message : String(e),
+      });
+      return 'failed';
+    }
+  };
+
+  let credited = 0;
+  const settleAndRecord = async (payment: NOWPayments.CreatePaymentResponse) => {
+    const paymentId = Number(payment.payment_id);
+    const outcome = await settle(payment);
+    if (outcome === 'credited') credited++;
+    if (outcome === 'credited' || outcome === 'settled') open.delete(paymentId);
+    else
+      open.set(paymentId, {
+        paymentId,
+        status: payment.payment_status,
+        reason: outcome,
+        checkedAt: outcome === 'deferred' ? new Date(0) : new Date(),
+      });
+  };
+
+  const found = listing.payments.filter(
+    (p) => p.updated_at >= startNow && !rules.dismissed.has(Number(p.payment_id))
+  );
+  await mapWithConcurrency(found, RECONCILE_PROCESS_CONCURRENCY, settleAndRecord);
+
+  // Longest unchecked first, so a list too long for one run is still covered over several.
+  const foundIds = new Set(found.map((p) => Number(p.payment_id)));
+  const recheck = [...open.values()]
+    .filter((entry) => !foundIds.has(entry.paymentId))
+    .sort((a, b) => a.checkedAt.getTime() - b.checkedAt.getTime());
+  let notRechecked = 0;
+  await mapWithConcurrency(recheck, RECONCILE_PROCESS_CONCURRENCY, async (entry) => {
+    if (Date.now() >= creditUntil) {
+      notRechecked++;
+      return;
+    }
+    const { paymentId } = entry;
+    try {
+      const payment = await nowpaymentsCaller.getPaymentStatus(paymentId);
+      if (!payment || Number(payment.payment_id) !== paymentId)
+        throw new Error('not found on NowPayments');
+      if (isDepositComplete(payment.payment_status)) await settleAndRecord(payment);
+      else
+        open.set(paymentId, { ...entry, status: payment.payment_status, checkedAt: new Date() });
+    } catch (e) {
+      open.set(paymentId, { ...entry, checkedAt: new Date() });
+      await log({
+        message: 'Late deposit re-check failed',
+        paymentId,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  });
+
+  const unread = listing.complete ? null : { from: since, to: listing.readBackTo };
+  await saveLateProgress({
+    readTo: listing.complete ? listing.startedAt : progress.readTo,
+    unread,
+    unidentifiedAt: listing.unidentified.length ? listing.startedAt : progress.unidentifiedAt,
+    open: [...open.values()],
+  });
+
+  const countOpen = (reason: LateDepositReason) =>
+    [...open.values()].filter((entry) => entry.reason === reason).length;
+  return {
+    credited,
+    held: countOpen('held'),
+    failed: countOpen('failed'),
+    open: open.size,
+    notRechecked,
+    unread,
+    pages: listing.pages,
+    unreadable: countOpen('unreadable'),
+    unidentified: listing.unidentified.length,
+    unidentifiedRows: listing.unidentified.slice(0, 20),
+    listError: listing.error,
+  };
+};
+
+/**
+ * How an automatic path treats one payment. `skip`, the reason or null: a late one left to a person
+ * or dismissed by one, or any late one while the record cannot be read. `holdWhenUnsure`: late, so
+ * hand grants may already cover it. While no record exists neither applies: the paths then work as
+ * they did before late deposits.
+ */
+export const readLateCreditPolicy = async () => {
+  const record = await readLateDepositRecord().catch(async (e) => {
+    await log({
+      message: 'Late-deposit record unreadable; late deposits skipped',
+      error: e instanceof Error ? e.message : String(e),
+    });
+    return null;
+  });
+  const leaveAlone = record && new Set([...record.excluded, ...record.dismissed]);
+  return {
+    leaveAlone,
+    /** The record has a start time, or cannot be read and so counts as having one. */
+    inForce: !record || !!record.since,
+    forPayment: (payment: NOWPayments.CreatePaymentResponse) => {
+      const late = isLateDeposit(payment.created_at);
+      return {
+        skip: !late
+          ? null
+          : !leaveAlone
+          ? 'the late-deposit record cannot be read'
+          : leaveAlone.has(Number(payment.payment_id))
+          ? 'excluded or dismissed'
+          : null,
+        holdWhenUnsure: late && !!record?.since,
+      };
+    },
+  };
+};
+
+type LateCreditPolicy = Awaited<ReturnType<typeof readLateCreditPolicy>>;
+
 /** Max retries before marking a deposit as permanently failed (72 retries × 10 min = 12 hours). */
 const MAX_BUZZ_RETRIES = 72;
 const MAX_SWEEP_OWED = 50;
@@ -1000,10 +1269,15 @@ const MAX_SWEEP_UNVERIFIED = 25;
  * Re-fetches from the NP API for fresh data before each retry.
  */
 export const retryFailedDeposits = async () => {
+  const policy = await readLateCreditPolicy();
   // Owed deposits first, each status with its own cap, so unconfirmed claims never crowd them out.
   const sweep = (status: string, take: number) =>
     dbRead.cryptoDeposit.findMany({
-      where: { status, retryCount: { lt: MAX_BUZZ_RETRIES } },
+      where: {
+        status,
+        retryCount: { lt: MAX_BUZZ_RETRIES },
+        paymentId: { notIn: [...(policy.leaveAlone ?? [])].map(BigInt) },
+      },
       select: { paymentId: true, retryCount: true, status: true },
       orderBy: [{ retryCount: 'asc' }, { updatedAt: 'asc' }],
       take,
@@ -1024,6 +1298,11 @@ export const retryFailedDeposits = async () => {
     deposit: { paymentId: bigint; retryCount: number; status: string },
     error?: string
   ) => {
+    // With the record unreadable a late deposit cannot be credited, so no attempt is used up.
+    if (!policy.leaveAlone) {
+      failed++;
+      return;
+    }
     const where = { paymentId: deposit.paymentId, status: deposit.status };
     const newCount = deposit.retryCount + 1;
     if (newCount < MAX_BUZZ_RETRIES) {
@@ -1071,9 +1350,13 @@ export const retryFailedDeposits = async () => {
         continue;
       }
 
+      const { skip, holdWhenUnsure } = policy.forPayment(payment);
+      if (skip) continue;
       const event = eventFromPayment(payment);
 
-      await processDeposit(numericId, payment.payment_status, event);
+      await processDeposit(numericId, payment.payment_status, event, undefined, {
+        holdWhenUnsure,
+      });
 
       // Check if processDeposit succeeded (status should now be 'finished')
       const updated = await dbRead.cryptoDeposit.findUnique({
@@ -1165,10 +1448,7 @@ export const getOpenDepositReport = async () => {
   };
 };
 
-/** Payment ids whose IPN never arrived, so no CryptoDeposit row exists to poll. Kept out of the repo. */
-export const WATCH_PAYMENT_IDS_KEY = 'nowpayments:watch-payment-ids';
-/** Listed ids support has confirmed nobody paid by hand. */
-export const WATCH_CREDIT_OK_KEY = 'nowpayments:watch-payment-ids-credit-ok';
+export { WATCH_CREDIT_OK_KEY, WATCH_PAYMENT_IDS_KEY };
 
 const readPaymentIdList = async (key: string): Promise<number[]> => {
   let value: unknown;
@@ -1204,7 +1484,8 @@ const watchListedPayments = async (
   listed: number[],
   creditOk: Set<number>,
   polled: Set<number>,
-  heldBack: Map<number, string>
+  heldBack: Map<number, string>,
+  policy: LateCreditPolicy
 ) => {
   if (!listed.length) return [];
   const rows = await dbRead.cryptoDeposit.findMany({
@@ -1223,8 +1504,15 @@ const watchListedPayments = async (
         state,
         status,
       });
+      const reportPaid = async (status: string) => {
+        // An unreadable ledger must not hide a payment that may still need a confirmation.
+        const credit = await getTransactionByExternalId(`np-deposit-${paymentId}`).catch(
+          () => null
+        );
+        return report(credit ? 'credited' : 'awaiting_ok', status);
+      };
       const npStatusHeldBack = heldBack.get(paymentId);
-      if (npStatusHeldBack) return report('awaiting_ok', npStatusHeldBack);
+      if (npStatusHeldBack) return reportPaid(npStatusHeldBack);
       if (polled.has(paymentId)) return report('has_row', existing);
       if (existing === HELD) return report('held', existing);
       if (existing && !OPEN_DEPOSIT_STATUSES.includes(existing)) return report('has_row', existing);
@@ -1242,9 +1530,13 @@ const watchListedPayments = async (
             paymentId,
             status,
           });
-          return report(isDepositComplete(status) ? 'awaiting_ok' : 'in_flight', status);
+          return isDepositComplete(status) ? reportPaid(status) : report('in_flight', status);
         }
-        await processDeposit(paymentId, status, eventFromPayment(payment));
+        const { skip, holdWhenUnsure } = policy.forPayment(payment);
+        if (skip && isDepositComplete(status)) return report('left_alone', status);
+        await processDeposit(paymentId, status, eventFromPayment(payment), undefined, {
+          holdWhenUnsure,
+        });
         return report('recorded', status);
       } catch (e) {
         await log({
@@ -1278,12 +1570,15 @@ const lateFinishWhere = () => ({
 const processLateFinish = async (
   paymentId: number,
   row: { status: string; createdAt: Date },
-  payment: NOWPayments.CreatePaymentResponse
+  payment: NOWPayments.CreatePaymentResponse,
+  holdWhenUnsure: boolean
 ) => {
   const { userId, buzzAmount, transactionId, heldReason, failure } = await processDeposit(
     paymentId,
     payment.payment_status,
-    eventFromPayment(payment)
+    eventFromPayment(payment),
+    undefined,
+    { holdWhenUnsure }
   );
   const after = await dbWrite.cryptoDeposit.findUnique({
     where: { paymentId: BigInt(paymentId) },
@@ -1311,10 +1606,68 @@ const processLateFinish = async (
   return credited;
 };
 
+/** The late job runs hourly; past this, its open list may be missing new payments. */
+const LATE_STALE_HOURS = 3;
+
+/** Just over a day: the digest is daily, and by then later runs may no longer list the row. */
+const UNIDENTIFIED_REPORT_HOURS = 25;
+
+const lateProblem = ({ readTo, unread, unidentifiedAt }: LateProgress) => {
+  const notRead = unread
+    ? ` Payments changed between ${unread.from.toISOString()} and ${unread.to.toISOString()} have not all been read.`
+    : '';
+  if (!readTo) return `The search for late deposits has not completed a run yet.${notRead}`;
+  const problems: string[] = [];
+  if (unread || dayjs.utc().diff(readTo, 'hour') >= LATE_STALE_HOURS)
+    problems.push(
+      `The search for late deposits last completed a run at ${readTo.toISOString()}.${notRead}`
+    );
+  if (unidentifiedAt && dayjs.utc().diff(unidentifiedAt, 'hour') < UNIDENTIFIED_REPORT_HOURS)
+    problems.push(
+      `NowPayments last listed a deposit with no usable payment id at ${unidentifiedAt.toISOString()}. It is not in this list; the job's log has what is known of it.`
+    );
+  return problems.length ? problems.join(' ') : null;
+};
+
 /**
- * Polls NOWPayments once for each paid deposit still in flight. The reconcile job only lists
- * payments created in the last 72h, so a payment that settles later is otherwise credited only
- * if its IPN arrives. Settled payments go through processDeposit, closed ones record their status.
+ * What the late job could not settle, what members asked for, and every deposit held since the start
+ * time, late or not; without what is settled by now.
+ */
+const reportLateDeposits = async (): Promise<LateDepositDigest> => {
+  const { since } = await readLateDepositRecord();
+  if (!since) return { items: [], problem: null };
+  // Reads the watch lists too: a bad entry there stops the job, and this is where a person sees why.
+  const rules = await readLateDepositRules();
+  const progress = await readLateProgress();
+  type Entry = { paymentId: number; status: string; reason: LateDepositReason; payinHash?: string };
+  const entries = new Map<number, Entry>();
+  for (const entry of progress.open) entries.set(entry.paymentId, entry);
+  for (const entry of await readMemberAsked())
+    entries.set(entry.paymentId, { ...entry, reason: 'member_asked' });
+  // Read from our own rows: the late job lists no payment NowPayments last changed before the start.
+  const held = await dbRead.cryptoDeposit.findMany({
+    where: { status: HELD, updatedAt: { gte: since } },
+    select: { paymentId: true, status: true },
+  });
+  for (const { paymentId, status } of held)
+    if (!entries.has(Number(paymentId)))
+      entries.set(Number(paymentId), { paymentId: Number(paymentId), status, reason: 'held' });
+  const open = [...entries.values()].filter((entry) => !rules.dismissed.has(entry.paymentId));
+  const items = await mapWithConcurrency(
+    open,
+    RECONCILE_FETCH_CONCURRENCY,
+    async ({ paymentId, status, reason, payinHash }) => {
+      const state = await settledState(paymentId, rules, payinHash).catch(() => null);
+      if (state === 'settled') return [];
+      return [{ paymentId: String(paymentId), status, reason: state ?? reason }];
+    }
+  );
+  return { items: items.flat(), problem: lateProblem(progress) };
+};
+
+/**
+ * Polls NOWPayments once for each paid deposit still in flight, so one that settles long after it was
+ * created is credited even if its IPN never arrives. Settled payments go through processDeposit, closed ones record their status.
  * Then checks the listed ids (WATCH_PAYMENT_IDS_KEY) that have no row to poll. A listed id is
  * credited only once it is also on WATCH_CREDIT_OK_KEY, including one whose open row this loop polls.
  * Also re-polls failed/expired rows from the last LATE_FINISH_LOOKBACK_DAYS, crediting only those
@@ -1324,6 +1677,7 @@ export const watchOpenDeposits = async () => {
   const listed = await readPaymentIdList(WATCH_PAYMENT_IDS_KEY);
   const creditOk = new Set(listed.length ? await readPaymentIdList(WATCH_CREDIT_OK_KEY) : []);
   const awaitingOk = new Set(listed.filter((id) => !creditOk.has(id)));
+  const policy = await readLateCreditPolicy();
   // Listed ids whose row this loop would have credited: the row may predate the listing (an IPN).
   const heldBack = new Map<number, string>();
 
@@ -1353,14 +1707,22 @@ export const watchOpenDeposits = async () => {
         heldBack.set(paymentId, payment.payment_status);
         return { lookupFailed: false, closed: false, lateFinished: false };
       }
+      const { skip, holdWhenUnsure } = policy.forPayment(payment);
+      if (skip && complete) return { lookupFailed: false, closed: false, lateFinished: false };
       // A closed row only ever moves to a credit; any other NP status leaves it as it is.
       if (row.late) {
         if (!complete) return { lookupFailed: false, closed: false, lateFinished: false };
-        const lateFinished = await processLateFinish(paymentId, row, payment);
+        const lateFinished = await processLateFinish(paymentId, row, payment, holdWhenUnsure);
         return { lookupFailed: false, closed: false, lateFinished };
       }
       if (payment.payment_status !== row.status || complete) {
-        await processDeposit(paymentId, payment.payment_status, eventFromPayment(payment));
+        await processDeposit(
+          paymentId,
+          payment.payment_status,
+          eventFromPayment(payment),
+          undefined,
+          { holdWhenUnsure }
+        );
       }
       return {
         lookupFailed: false,
@@ -1381,7 +1743,8 @@ export const watchOpenDeposits = async () => {
     listed,
     creditOk,
     new Set(rows.map((r) => Number(r.paymentId))),
-    heldBack
+    heldBack,
+    policy
   );
 
   // A failure here must not cost the open-deposit digest.
@@ -1393,6 +1756,12 @@ export const watchOpenDeposits = async () => {
     }
   );
 
+  const late = await reportLateDeposits().catch(async (e): Promise<LateDepositDigest> => {
+    const error = e instanceof Error ? e.message : String(e);
+    await log({ message: 'Late deposit report failed', error });
+    return { items: [], problem: `The list of late deposits could not be read: ${error}` };
+  });
+
   const report = await getOpenDepositReport();
   return {
     checked: rows.length,
@@ -1403,6 +1772,7 @@ export const watchOpenDeposits = async () => {
     digest: report.items.filter((i) => !i.held && i.daysOpen >= OPEN_DEPOSIT_DIGEST_AFTER_DAYS),
     listed: listedReport,
     ledger,
+    late,
   };
 };
 
@@ -1623,6 +1993,7 @@ export const reconcileUserDeposits = async (userId: number) => {
 
   let found = 0;
   let processed = 0;
+  const policy = await readLateCreditPolicy();
 
   for (const wallet of wallets) {
     if (!wallet.smartAccount) continue;
@@ -1669,10 +2040,27 @@ export const reconcileUserDeposits = async (userId: number) => {
         continue;
       }
 
+      const { skip, holdWhenUnsure } = policy.forPayment(payment);
+      if (skip) {
+        // The member is told nothing, so the digest has someone follow up.
+        if (policy.leaveAlone)
+          await saveMemberAsked(payment).catch((e) =>
+            log({
+              message: 'User reconciliation: skipped payment not saved for the digest',
+              paymentId: numericId,
+              userId,
+              error: e instanceof Error ? e.message : String(e),
+            })
+          );
+        continue;
+      }
+
       try {
         const event = eventFromPayment(payment);
 
-        await processDeposit(numericId, payment.payment_status, event);
+        await processDeposit(numericId, payment.payment_status, event, undefined, {
+          holdWhenUnsure,
+        });
         processed++;
       } catch (e) {
         await log({

@@ -49,7 +49,7 @@ beforeEach(async () => {
       "requireAuth" boolean NOT NULL DEFAULT false, "generatorLoaded" boolean NOT NULL DEFAULT false,
       flags integer NOT NULL DEFAULT 0, "uploadType" text NOT NULL DEFAULT 'Created', meta jsonb);
     CREATE TABLE "ModelFile" ("modelVersionId" integer, "replacedAt" timestamptz,
-      "pickleScanResult" text, "virusScanResult" text);
+      type text NOT NULL DEFAULT 'Model', "pickleScanResult" text, "virusScanResult" text);
     CREATE TABLE "Post" (id integer PRIMARY KEY, "modelVersionId" integer);
     CREATE TABLE "ImageResourceNew" ("imageId" integer, "modelVersionId" integer);
     CREATE TABLE "Image" (id integer PRIMARY KEY, url text NOT NULL DEFAULT 'x', "postId" integer,

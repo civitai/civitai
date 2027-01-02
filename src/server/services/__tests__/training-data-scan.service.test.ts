@@ -21,6 +21,7 @@ vi.mock('~/utils/delivery-worker', () => ({
 
 import {
   extractionFailedTooOften,
+  TRAINING_DATA_REFUSED,
   TRAINING_DATA_SCAN_GAVE_UP,
   TrainingDataSourceUnreadable,
   uncountUnconfirmedResubmit,
@@ -947,6 +948,11 @@ describe('healStalledTrainingDataScans', () => {
       expect.objectContaining({ data: expect.objectContaining({ virusScanResult: 'Error' }) })
     );
   });
+});
+
+// Deliberate wording: ask before changing it.
+it('tells the owner of a refused zip only that it cannot be published', () => {
+  expect(TRAINING_DATA_REFUSED).toBe("This zip can't be published.");
 });
 
 describe('extractionFailedTooOften', () => {
