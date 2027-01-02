@@ -62,10 +62,13 @@ const image = (overrides: { id: number; name: string | null; url: string }) => (
 
 const noop = () => undefined;
 
-async function renderedImg(img: ReturnType<typeof image>) {
-  await page.viewport(1200, 800);
+async function renderedImg(
+  img: ReturnType<typeof image>,
+  box: { width: number; height: number } = { width: 400, height: 300 }
+) {
+  await page.viewport(Math.max(1200, box.width + 200), Math.max(800, box.height + 200));
   renderWithProviders(
-    <div style={{ width: 400, height: 300, display: 'flex' }}>
+    <div style={{ width: box.width, height: box.height, display: 'flex' }}>
       <ImageDetailCarousel
         images={[img]}
         index={0}
@@ -109,24 +112,60 @@ describe('the carousel’s main <img> requests the URL the shell preloads', () =
   });
 });
 
+/** A real `width`×`height` PNG the test browser can load (it serves no edge URL). */
+async function blobPng(width: number, height: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!)));
+  return URL.createObjectURL(blob);
+}
+
 describe('imageDetailOptimizedMain on: the <img> requests the variant the shell preloads', () => {
-  test('a 1024 px image: the 800 px variant, at density 800/1024, with no inline maxWidth', async () => {
+  test('a 1024×1536 image: the 800 px variant, laid out 1024 px wide as the original was', async () => {
     flags.current = { imageDetailOptimizedMain: true };
     const img = {
       ...image({ id: 4105, name: 'Tall Portrait.png', url: 'key-4105' }),
       width: 1024,
       height: 1536,
     };
-    const element = await renderedImg(img);
+    // Wider and taller than the source, so neither `max-w-full` nor `max-h-full` caps it: the
+    // width it lays out at is the `<img>`'s own.
+    const element = await renderedImg(img, { width: 1400, height: 1800 });
     const url = edge('key-4105', 'width=800,optimized=true', 'Tall Portrait.jpeg');
-    const srcSet = `${edge(
-      'key-4105',
-      'width=800,optimized=true',
-      'Tall%20Portrait.jpeg'
-    )} 0.78125x`;
-    expect(element.getAttribute('src')).toBe(url);
-    expect(element.getAttribute('srcset')).toBe(srcSet);
-    expect(imageDetailMainImage(img, { optimized: true })).toEqual({ url, srcSet });
+    const escaped = edge('key-4105', 'width=800,optimized=true', 'Tall%20Portrait.jpeg');
+    const src = element.getAttribute('src');
+    const srcSet = element.getAttribute('srcset') ?? '';
+    const sizes = element.getAttribute('sizes');
+
+    // The layout, with the rendered descriptors: nothing serves the edge URL here, so the same
+    // attributes are pointed at a real 800×1200 file, which is what the variant is. A density
+    // srcset ("<url> 0.78125x") without a 1x entry gets `src` as an implicit 1x candidate, which a
+    // 1x display picks: 800 px wide. The `w` candidate with `sizes` lays it out at 1024.
+    const file = await blobPng(800, 1200);
+    try {
+      element.setAttribute('srcset', srcSet.replace(escaped, file));
+      element.setAttribute('src', file);
+      await vi.waitFor(() => {
+        if (!element.complete || element.naturalWidth === 0) throw new Error('not loaded yet');
+      });
+      expect(element.currentSrc).toBe(file);
+      expect(Math.round(element.getBoundingClientRect().width)).toBe(1024);
+      expect(Math.round(element.getBoundingClientRect().height)).toBe(1536);
+    } finally {
+      URL.revokeObjectURL(file);
+    }
+
+    expect({ src, srcSet, sizes }).toEqual({
+      src: url,
+      srcSet: `${escaped} 800w`,
+      sizes: '1024px',
+    });
+    expect(imageDetailMainImage(img, { optimized: true })).toEqual({
+      url,
+      srcSet: `${escaped} 800w`,
+      sizes: '1024px',
+    });
     // EdgeImage's `maxWidth: <width>` would beat `max-w-full` and clip the image.
     expect(element.style.maxWidth).toBe('');
   });

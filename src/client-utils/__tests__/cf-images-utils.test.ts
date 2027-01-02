@@ -19,10 +19,10 @@ import {
   snapWidthToCommonSize,
 } from '~/client-utils/cf-images-utils';
 import {
-  densitySrcSet,
   getInferredMediaType,
   resolveEdgeUrl,
   toOriginalEdgeUrl,
+  widthSrcSet,
 } from '~/client-utils/edge-url';
 
 describe('snapWidthToCommonSize', () => {
@@ -227,36 +227,31 @@ describe('getEdgeUrlSrcSet', () => {
   });
 });
 
-describe('densitySrcSet', () => {
-  // The browser's intrinsic width for a density candidate is its pixel width / the density, so
-  // these densities make an 800 px file lay out as 1024, a 1600 px one as 4000, and so on.
+describe('widthSrcSet', () => {
   const VARIANT_URL = 'https://image.test/key/width=800/a.jpeg';
   it.each([
-    [800, 1024, `${VARIANT_URL} 0.78125x`],
-    [1600, 4000, `${VARIANT_URL} 0.4x`],
-    [1200, 1200, `${VARIANT_URL} 1x`],
-    // 1200 / 1216 = 0.98684210…: floored to 6 decimals, never rounded up.
-    [1200, 1216, `${VARIANT_URL} 0.986842x`],
-    // 450 / 449 = 1.00222717…
-    [450, 449, `${VARIANT_URL} 1.002227x`],
-  ])('%i px shown as %i px', (variantWidth, displayWidth, expected) => {
-    expect(densitySrcSet(VARIANT_URL, variantWidth, displayWidth)).toBe(expected);
+    [800, 1024, { srcSet: `${VARIANT_URL} 800w`, sizes: '1024px' }],
+    [1600, 4000, { srcSet: `${VARIANT_URL} 1600w`, sizes: '4000px' }],
+    [1200, 1200, { srcSet: `${VARIANT_URL} 1200w`, sizes: '1200px' }],
+  ])('%i px laid out at %i px', (variantWidth, layoutWidth, expected) => {
+    expect(widthSrcSet(VARIANT_URL, variantWidth, layoutWidth)).toStrictEqual(expected);
   });
 
   it('escapes whitespace in the URL, as a srcset candidate needs', () => {
-    expect(densitySrcSet('https://image.test/key/width=800/Field at Dawn.jpeg', 800, 1024)).toBe(
-      'https://image.test/key/width=800/Field%20at%20Dawn.jpeg 0.78125x'
-    );
+    expect(widthSrcSet('https://image.test/key/width=800/Field at Dawn.jpeg', 800, 1024)).toEqual({
+      srcSet: 'https://image.test/key/width=800/Field%20at%20Dawn.jpeg 800w',
+      sizes: '1024px',
+    });
   });
 
   it.each([
     [0, 1024],
     [800, 0],
     [800, Number.NaN],
-    // A density that floors to 0 is not a valid descriptor.
-    [1, 10_000_000],
-  ])('none for %s px shown as %s px', (variantWidth, displayWidth) => {
-    expect(densitySrcSet(VARIANT_URL, variantWidth, displayWidth)).toBeUndefined();
+    [800.5, 1024],
+    [800, 1024.5],
+  ])('none for %s px laid out at %s px', (variantWidth, layoutWidth) => {
+    expect(widthSrcSet(VARIANT_URL, variantWidth, layoutWidth)).toBeUndefined();
   });
 });
 

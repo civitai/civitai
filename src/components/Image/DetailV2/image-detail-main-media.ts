@@ -1,11 +1,12 @@
 import {
   COMMON_IMAGE_WIDTHS,
-  densitySrcSet,
   edgeMediaOptions,
   getInferredMediaType,
   MAX_EDGE_WIDTH,
   resolveEdgeImageUrl,
+  widthSrcSet,
 } from '~/client-utils/edge-url';
+import { isEdgeUrlPassthrough } from '~/shared/utils/edge-url-passthrough';
 import { decideGatedState } from '~/components/Gated/gated-state';
 import { imageDetailGateLevel } from '~/components/Image/DetailV2/image-detail-gate';
 import { isImageGuardNsfw } from '~/components/ImageGuard/image-guard-level';
@@ -13,7 +14,7 @@ import type { MediaType } from '~/shared/utils/prisma/enums';
 
 /**
  * The image page's main media, outside React: the `EdgeMedia` props the detail carousel renders it
- * with, the URL (and `srcset`) its `<img>` requests, and whether the page shows that `<img>` to a
+ * with, the URL (and `srcset`/`sizes`) its `<img>` requests, and whether the page shows that `<img>` to a
  * viewer at all.
  *
  * It exists for the static shell of `/images/[imageId]`, whose page data
@@ -53,8 +54,8 @@ export const IMAGE_DETAIL_MIN_VARIANT_WIDTH = 450;
  * would bill bytes for interpolated pixels) and at least `IMAGE_DETAIL_MIN_VARIANT_WIDTH`.
  *
  * Only a rung, never `MAX_EDGE_WIDTH` itself: the cacher snaps an off-ladder width UP to the next
- * rung, so a request for 1800 is delivered 2200 px wide, and the density `srcset` that keeps the
- * layout (`imageDetailMediaProps`) must know the delivered pixel width exactly.
+ * rung, so a request for 1800 is delivered 2200 px wide, and the `w` descriptor that keeps the
+ * layout (`imageDetailMediaProps`) must name the delivered pixel width exactly.
  */
 export function imageDetailVariantWidth(sourceWidth: number | null | undefined) {
   if (!sourceWidth || !(sourceWidth > 0)) return undefined;
@@ -70,24 +71,32 @@ export function imageDetailVariantWidth(sourceWidth: number | null | undefined) 
 /**
  * The variant width to serve `image` at under `optimized`, or `undefined` for the original: not
  * a video or audio (those keep their own paths), not a GIF (the one stored format known to be
- * animated from the row alone), and only with a known width and height.
+ * animated from the row alone), not a URL the edge passes through unresized (its "variant" would
+ * be the original file, mislabelled by the `w` descriptor), and only with a known width and height.
  */
-function optimizedVariantWidth(image: MainMediaImage, { optimized }: ImageDetailMainMediaOptions) {
+function optimizedVariantWidth(
+  image: MainMediaImage & { url: string },
+  { optimized }: ImageDetailMainMediaOptions
+) {
   if (!optimized || image.type !== 'image') return undefined;
   if (image.mimeType === 'image/gif') return undefined;
+  if (isEdgeUrlPassthrough(image.url)) return undefined;
   if (!image.width || !image.height) return undefined;
   return imageDetailVariantWidth(image.width);
 }
 
 /**
  * The props `ImageDetailCarousel` gives the main media's `EdgeMedia`: the URL-shaping ones and,
- * under `optimized` when a variant applies, the two that keep the layout.
+ * under `optimized` when a variant applies, the ones that keep the layout.
  *
  * Off (or no variant): exactly the original's props. On: `width` asks for the variant (and, as
- * any width does, the optimized format); `imageProps.srcSet` is that same URL at density
- * `variantWidth / image.width`, so the `<img>`'s intrinsic width stays the source's and the page
- * lays out as with the original; `style.maxWidth: undefined` cancels the inline `maxWidth`
- * `EdgeImage` derives from a `width`, which would beat `max-w-full` and clip the image.
+ * any width does, the optimized format); `imageProps` carries `srcSet="<that URL> <variantWidth>w"`
+ * and `sizes="<image.width>px"` (`widthSrcSet`), so the `<img>` lays out at the source's width, as
+ * with the original, and `max-w-full`/`max-h-full` cap it as before; `style.maxWidth: undefined`
+ * cancels the inline `maxWidth` `EdgeImage` derives from a `width`, which would beat `max-w-full`
+ * and clip the image. If the cacher cannot convert, it serves the original bytes at the variant
+ * URL: the `<img>` is then wider than `sizes` (file width × `sizes` / `variantWidth`), still capped
+ * by `max-w-full`/`max-h-full`.
  */
 export function imageDetailMediaProps(
   image: MainMediaImage & { url: string },
@@ -108,27 +117,26 @@ export function imageDetailMediaProps(
 
   const sized = { ...props, width: variantWidth };
   const { url } = resolveEdgeImageUrl(sized.src, edgeMediaOptions(sized));
-  const srcSet = densitySrcSet(url, variantWidth, image.width);
-  if (!srcSet) return props;
-  return { ...sized, style: { maxWidth: undefined }, imageProps: { srcSet } };
+  const sizing = widthSrcSet(url, variantWidth, image.width);
+  if (!sizing) return props;
+  return { ...sized, style: { maxWidth: undefined }, imageProps: sizing };
 }
 
 /**
- * The request the carousel's main `<img>` makes for `image` — its `src`, and its `srcSet` when it
- * has one — or `undefined` when its media is not an `<img>` (a video, or audio) or it has no URL.
+ * The request the carousel's main `<img>` makes for `image` — its `src`, and its `srcSet` and
+ * `sizes` when it has them — or `undefined` when its media is not an `<img>` (a video, or audio) or it has no URL.
  * `EdgeMedia` → `EdgeImage` → `useEdgeUrl`, step for step.
  */
 export function imageDetailMainImage(
   image: MainMediaImage,
   options: ImageDetailMainMediaOptions = {}
-): { url: string; srcSet?: string } | undefined {
+): { url: string; srcSet?: string; sizes?: string } | undefined {
   if (!image.url) return undefined;
   const props = imageDetailMediaProps({ ...image, url: image.url }, options);
   if (getInferredMediaType(props.src, props) !== 'image') return undefined;
   // No `hiDpi`, as the carousel passes none: the only `srcSet` is the variant's own.
   const { url } = resolveEdgeImageUrl(props.src, edgeMediaOptions(props));
-  const srcSet = 'imageProps' in props ? props.imageProps.srcSet : undefined;
-  return srcSet ? { url, srcSet } : { url };
+  return 'imageProps' in props ? { url, ...props.imageProps } : { url };
 }
 
 /** `imageDetailMainImage`'s `src` alone. */
@@ -150,7 +158,7 @@ export function isImageDetailPoiHidden(
 }
 
 /**
- * The request (`{ url, srcSet? }`) a shell page may preload for its main image:
+ * The request (`{ url, srcSet?, sizes? }`) a shell page may preload for its main image:
  * `imageDetailMainImage`, but only when the page will request it for this viewer on its first
  * render — the gate shows the page, the
  * guard shows the media unblurred whatever the viewer's blur settings, and it is not a hidden POI.

@@ -81,17 +81,14 @@ describe('imageDetailMediaProps', () => {
     expect(imageDetailMediaProps(image, options)).toStrictEqual(ORIGINAL_PROPS);
   });
 
-  it('the flag on: the variant width, its density srcSet and no inline maxWidth', () => {
+  it('the flag on: the variant width, its 800w srcSet, sizes at the source width, no maxWidth', () => {
     expect(imageDetailMediaProps(image, { optimized: true })).toStrictEqual({
       ...ORIGINAL_PROPS,
       width: 800,
       style: { maxWidth: undefined },
       imageProps: {
-        srcSet: `${edge(
-          'key-5150',
-          'width=800,optimized=true',
-          'Field%20at%20Dawn.jpeg'
-        )} 0.78125x`,
+        srcSet: `${edge('key-5150', 'width=800,optimized=true', 'Field%20at%20Dawn.jpeg')} 800w`,
+        sizes: '1024px',
       },
     });
   });
@@ -102,6 +99,8 @@ describe('imageDetailMediaProps', () => {
     ['no width', { ...image, width: null }],
     ['no height', { ...image, height: null }],
     ['a source narrower than the smallest variant', { ...image, width: 400, height: 600 }],
+    // The edge forwards these untouched: the "variant" would be the original file, mislabelled.
+    ['a URL the edge passes through', { ...image, url: 'https://elsewhere.test/a.png' }],
   ])('the flag on, %s: unchanged', (_, input) => {
     expect(imageDetailMediaProps(input, { optimized: true })).toStrictEqual(
       imageDetailMediaProps(input)
@@ -118,7 +117,8 @@ describe('imageDetailMainImage with the flag on', () => {
       )
     ).toEqual({
       url: edge('key-5150', 'width=800,optimized=true', 'Field at Dawn.jpeg'),
-      srcSet: `${edge('key-5150', 'width=800,optimized=true', 'Field%20at%20Dawn.jpeg')} 0.78125x`,
+      srcSet: `${edge('key-5150', 'width=800,optimized=true', 'Field%20at%20Dawn.jpeg')} 800w`,
+      sizes: '1024px',
     });
   });
 
@@ -130,7 +130,8 @@ describe('imageDetailMainImage with the flag on', () => {
       )
     ).toEqual({
       url: edge('key-5150', 'width=1600,optimized=true', 'Field at Dawn.jpeg'),
-      srcSet: `${edge('key-5150', 'width=1600,optimized=true', 'Field%20at%20Dawn.jpeg')} 0.4x`,
+      srcSet: `${edge('key-5150', 'width=1600,optimized=true', 'Field%20at%20Dawn.jpeg')} 1600w`,
+      sizes: '4000px',
     });
   });
 
@@ -163,7 +164,7 @@ describe('imageDetailPreloadUrl', () => {
     ).toEqual({ url: edge('key-5150', 'original=true', 'Field at Dawn.jpeg') });
   });
 
-  it('a PG image for a signed-in viewer, the flag on: the variant and its srcSet', () => {
+  it('a PG image for a signed-in viewer, the flag on: the variant, its srcSet and sizes', () => {
     expect(
       imageDetailPreloadUrl({
         image: { ...image(NsfwLevel.PG), width: 1024, height: 1536 },
@@ -173,7 +174,8 @@ describe('imageDetailPreloadUrl', () => {
       })
     ).toEqual({
       url: edge('key-5150', 'width=800,optimized=true', 'Field at Dawn.jpeg'),
-      srcSet: `${edge('key-5150', 'width=800,optimized=true', 'Field%20at%20Dawn.jpeg')} 0.78125x`,
+      srcSet: `${edge('key-5150', 'width=800,optimized=true', 'Field%20at%20Dawn.jpeg')} 800w`,
+      sizes: '1024px',
     });
   });
 

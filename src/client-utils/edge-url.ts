@@ -147,21 +147,24 @@ export function getEdgeUrlSrcSet(src: string, options: Omit<EdgeUrlProps, 'src'>
 }
 
 /**
- * A one-candidate `srcset` that serves `url` — a variant `variantWidth` px wide — at the intrinsic
- * width of a `displayWidth` px image: `"<url> <variantWidth / displayWidth>x"`.
+ * `srcset` + `sizes` that serve `url` — ONE variant, `variantWidth` px wide — laid out
+ * `layoutWidth` CSS px wide: `{ srcSet: "<url> <variantWidth>w", sizes: "<layoutWidth>px" }`.
  *
- * For a page whose layout is sized by the `<img>`'s natural width (the source's), so that swapping
- * in a smaller file leaves the rendered box exactly as it was: the browser divides the file's
- * pixel width by the density. The density is floored to 6 decimals, computed from integers so an
- * exact ratio is exact, and never written in exponent form. `undefined` for a width that is not a
- * positive number. The URL is escaped as `getEdgeUrlSrcSet`'s candidates are (`srcSetSafe`).
+ * For a page whose layout is sized by the `<img>`'s own width (the source's), so swapping in a
+ * smaller file leaves the rendered box as it was: the browser takes the candidate's density as
+ * `variantWidth / sizes` and the intrinsic width as the file's pixel width over that density, i.e.
+ * `layoutWidth` when the file is `variantWidth` wide.
+ *
+ * 🔴 A WIDTH descriptor, never an x one: a density `srcset` with no `1x` candidate gets `src` added
+ * as an implicit `1x`, so `src=u srcset="u 0.78x"` is two candidates and a 1x display picks the
+ * implicit one — at the file's natural width, not `layoutWidth`. With `w` descriptors `src` is
+ * never a candidate. The URL is escaped as `getEdgeUrlSrcSet`'s candidates are (`srcSetSafe`).
+ * `undefined` unless both widths are positive integers.
  */
-export function densitySrcSet(url: string, variantWidth: number, displayWidth: number) {
-  if (!(variantWidth > 0) || !(displayWidth > 0)) return undefined;
-  const micro = Math.floor((variantWidth * 1_000_000) / displayWidth);
-  if (micro < 1) return undefined; // "0x" is not a valid descriptor
-  const density = (micro / 1_000_000).toFixed(6).replace(/\.?0+$/, '');
-  return `${srcSetSafe(url)} ${density}x`;
+export function widthSrcSet(url: string, variantWidth: number, layoutWidth: number) {
+  if (!Number.isInteger(variantWidth) || variantWidth <= 0) return undefined;
+  if (!Number.isInteger(layoutWidth) || layoutWidth <= 0) return undefined;
+  return { srcSet: `${srcSetSafe(url)} ${variantWidth}w`, sizes: `${layoutWidth}px` };
 }
 
 /**

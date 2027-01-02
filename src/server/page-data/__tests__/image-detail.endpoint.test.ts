@@ -16,6 +16,7 @@ import {
 import {
   adoptShellPageData,
   SHELL_MAIN_IMAGE_HEADER,
+  SHELL_MAIN_IMAGE_SIZES_HEADER,
   SHELL_MAIN_IMAGE_SRCSET_HEADER,
   SHELL_PAGE_DATA_REQUIRED_KEYS,
 } from '~/components/Shell/shell-page-data';
@@ -410,19 +411,25 @@ describe('page-data main image preload URL', () => {
     const { res } = await fetchPageData({ user: USERS.viewer, imageId: 110, host: 'civitai.com' });
     expect(mainImageUrlOf(res)).toBe(edge('media-110', 'original=true', 'Tall Portrait.jpeg'));
     expect(res.getHeader(SHELL_MAIN_IMAGE_SRCSET_HEADER.toLowerCase())).toBeUndefined();
+    expect(res.getHeader(SHELL_MAIN_IMAGE_SIZES_HEADER.toLowerCase())).toBeUndefined();
   });
 
-  it('a sized PG image, imageDetailOptimizedMain on: the variant and its density srcset', async () => {
+  it('a sized PG image, imageDetailOptimizedMain on: the variant, its srcset and sizes', async () => {
     h.optimizedOn.current = true;
     const { res } = await fetchPageData({ user: USERS.viewer, imageId: 110, host: 'civitai.com' });
     expect(res.statusCode).toBe(200);
     expect(mainImageUrlOf(res)).toBe(
       edge('media-110', 'width=800,optimized=true', 'Tall Portrait.jpeg')
     );
-    const srcSet = res.getHeader(SHELL_MAIN_IMAGE_SRCSET_HEADER.toLowerCase());
-    expect(srcSet === undefined ? undefined : decodeURIComponent(String(srcSet))).toBe(
-      `${edge('media-110', 'width=800,optimized=true', 'Tall%20Portrait.jpeg')} 0.78125x`
+    const decoded = (name: string) => {
+      const value = res.getHeader(name.toLowerCase());
+      return value === undefined ? undefined : decodeURIComponent(String(value));
+    };
+    expect(decoded(SHELL_MAIN_IMAGE_SRCSET_HEADER)).toBe(
+      `${edge('media-110', 'width=800,optimized=true', 'Tall%20Portrait.jpeg')} 800w`
     );
+    expect(decoded(SHELL_MAIN_IMAGE_SIZES_HEADER)).toBe('1024px');
+    expect(res.getHeader(SHELL_MAIN_IMAGE_SIZES_HEADER.toLowerCase())).toBe('1024px');
   });
 
   it('a PG image with no name is named by its id', async () => {

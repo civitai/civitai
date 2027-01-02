@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import {
   encodeShellMainImageHeader,
   SHELL_MAIN_IMAGE_HEADER,
+  SHELL_MAIN_IMAGE_SIZES_HEADER,
   SHELL_MAIN_IMAGE_SRCSET_HEADER,
 } from '~/components/Shell/shell-page-data';
 import { logToAxiom } from '~/server/logging/client';
@@ -121,13 +122,13 @@ export function shellViewerBlurLevels({
 
 const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
 
-/** The request the page's main `<img>` makes: its `src`, and its `srcset` when it has one. */
-export type ShellMainImage = { url: string; srcSet?: string };
+/** The request the page's main `<img>` makes: its `src`, and its `srcset`/`sizes` when it has them. */
+export type ShellMainImage = { url: string; srcSet?: string; sizes?: string };
 
 /**
  * Sends a 200's headers now, ahead of its body: the page's main image for this viewer
- * (`SHELL_MAIN_IMAGE_HEADER`, and `SHELL_MAIN_IMAGE_SRCSET_HEADER` when the `<img>` has a
- * `srcset`), so the shell's head script can start the image while the body is still being
+ * (`SHELL_MAIN_IMAGE_HEADER`, and `SHELL_MAIN_IMAGE_SRCSET_HEADER` / `SHELL_MAIN_IMAGE_SIZES_HEADER`
+ * when the `<img>` has a `srcset` / `sizes`), so the shell's head script can start the image while the body is still being
  * computed. Per viewer, so a response header and never part of the cached shell HTML.
  *
  * `Cache-Control` is set again, last: a procedure may have written its own on the way here, and
@@ -144,6 +145,9 @@ export function flushShellPageDataHeaders(
     res.setHeader(SHELL_MAIN_IMAGE_HEADER, encodeShellMainImageHeader(image.url));
     if (image.srcSet) {
       res.setHeader(SHELL_MAIN_IMAGE_SRCSET_HEADER, encodeShellMainImageHeader(image.srcSet));
+    }
+    if (image.sizes) {
+      res.setHeader(SHELL_MAIN_IMAGE_SIZES_HEADER, encodeShellMainImageHeader(image.sizes));
     }
   }
   res.setHeader('Content-Type', JSON_CONTENT_TYPE);
