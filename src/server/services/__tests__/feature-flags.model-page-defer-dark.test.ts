@@ -61,7 +61,7 @@ describe('modelPageDeferBelowFold is dark until Flipt turns it on', () => {
 /**
  * `imageDetailOptimizedMain` swaps the image page's main image for an optimized variant, so it
  * ships dark for everyone and only the `image-detail-optimized-main` Flipt rollout turns it on.
- * It shares this file because the Flipt seam it needs is mocked here already.
+ * It shares this file because the Flipt seam it needs is mocked here already. Decided in #13163.
  */
 describe('imageDetailOptimizedMain is dark until Flipt turns it on', () => {
   afterEach(() => {

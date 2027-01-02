@@ -502,10 +502,8 @@ function ImageContent({
             <WithheldMedia />
           ) : (
             <EdgeMedia
-              // The props that shape the request (`src`, `name`, `type`, `anim`, `original`; under
-              // `imageDetailOptimizedMain` also the variant's `width`, its `w` `srcSet`, the `sizes`
-              // and `style` that keep the layout), shared with the shell's preload of this image (see
-              // `image-detail-main-media`) so the two cannot ask for different URLs.
+              // Shared with the shell's preload (see `image-detail-main-media`) so the two cannot
+              // ask for different URLs.
               {...imageDetailMediaProps(
                 { ...image, url: image.url },
                 { optimized: !!features.imageDetailOptimizedMain }

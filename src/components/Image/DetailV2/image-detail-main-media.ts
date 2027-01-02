@@ -160,8 +160,8 @@ export function isImageDetailPoiHidden(
 /**
  * The request (`{ url, srcSet?, sizes? }`) a shell page may preload for its main image:
  * `imageDetailMainImage`, but only when the page will request it for this viewer on its first
- * render — the gate shows the page, the
- * guard shows the media unblurred whatever the viewer's blur settings, and it is not a hidden POI.
+ * render — the gate shows the page, the guard shows the media unblurred whatever the viewer's blur
+ * settings, and it is not a hidden POI.
  * Otherwise `undefined`: a preload of media the page then hides would be a download nobody sees,
  * and of media the guard blurs, one it should not have made.
  *
