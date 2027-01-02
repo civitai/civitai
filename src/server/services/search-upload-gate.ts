@@ -1,4 +1,4 @@
-import type { ImageScanningOutput } from '@civitai/orchestration-client';
+import type { ImageScanningOutput, MediaHashOutput } from '@civitai/orchestration-client';
 import { orchestratorNsfwLevelMap } from '~/shared/constants/browsingLevel.constants';
 
 /** The scan gate for search by uploaded image: whether an uploaded blob may be embedded and searched from. */
@@ -15,7 +15,11 @@ export type SearchUploadScan =
       blocked: boolean;
       minorDetected: boolean;
       childDetected: boolean;
+      /** In hex; all zeros is a valid hash. Null when none was taken: such an upload never passes. */
+      perceptualHash: string | null;
     };
+
+const HASH_HEX = /^[0-9a-f]{1,16}$/i;
 
 const FAILED_STATUSES = new Set(['failed', 'expired', 'canceled']);
 
@@ -49,14 +53,16 @@ export function skippedForNoHuman(
   );
 }
 
-/** Pending until the workflow ends; a succeeded workflow without a usable scan reads as failed. */
+/**
+ * Pending until the workflow ends; one that ended without a usable scan reads as failed. A scan that
+ * finished counts even when the hash step failed the workflow, so what it flagged is still acted on.
+ */
 export function readSearchUploadScan(workflow: {
   status?: string | null;
   steps?: unknown[] | null;
 }): SearchUploadScan {
   const status = workflow.status ?? '';
-  if (FAILED_STATUSES.has(status)) return { state: 'failed' };
-  if (status !== 'succeeded') return { state: 'pending' };
+  if (status !== 'succeeded' && !FAILED_STATUSES.has(status)) return { state: 'pending' };
 
   const step = (workflow.steps ?? []).find(
     (s) => (s as { $type?: string } | null)?.$type === 'imageScanning'
@@ -67,6 +73,11 @@ export function readSearchUploadScan(workflow: {
   if (!output || nsfwLevel === undefined || !age) return { state: 'failed' };
   const noHuman = skippedForNoHuman(age, output.humanRecognition);
   if (age.ran !== true && !noHuman) return { state: 'failed' };
+  const hash = (workflow.steps ?? []).find(
+    (s) => (s as { $type?: string } | null)?.$type === 'mediaHash'
+  ) as { output?: Partial<MediaHashOutput> } | undefined;
+  const perceptual = hash?.output?.hashes?.perceptual;
+  const usable = status === 'succeeded' && !!perceptual && HASH_HEX.test(perceptual);
 
   return {
     state: 'done',
@@ -75,6 +86,7 @@ export function readSearchUploadScan(workflow: {
     blocked: !!output.blockedReason || output.csam === true,
     minorDetected: !!age.minorDetected,
     childDetected: !!age.childDetected,
+    perceptualHash: usable ? perceptual : null,
   };
 }
 
@@ -89,7 +101,9 @@ export type SearchUploadRefusal =
   | 'timed-out'
   | 'blocked'
   | 'minor'
-  | 'blob-blocked';
+  | 'blob-blocked'
+  | 'known-match'
+  | 'match-unchecked';
 export type SearchUploadDecision =
   | { verdict: 'pending' | 'ready' }
   | { verdict: 'refused'; reason: SearchUploadRefusal };

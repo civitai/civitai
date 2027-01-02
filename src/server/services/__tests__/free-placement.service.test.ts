@@ -654,6 +654,9 @@ describe('the advisory locks have exactly one call site', () => {
   // image-owner-minor takes one per owner (0x4f4d0001) as the first statement of an owner's minor
   // flag write, around the daily budget read and the Image update; the only advisory lock in its
   // transaction.
+  // image-search-upload takes one per upload workflow (one-arg hashtextextended of a prefixed workflow
+  // id) as the first statement of its alert row write, around the row lookup and the insert. The only
+  // advisory lock in its transaction.
   const ALLOWED = [
     // Tree Farm: its own lock classes (0x74ee0010/11), each taken first in its transaction.
     'events/tree-farm/line.service.ts',
@@ -680,6 +683,7 @@ describe('the advisory locks have exactly one call site', () => {
     'services/free-placement.service.ts',
     'services/game-frame-report.service.ts',
     'services/image-owner-minor.service.ts',
+    'services/image-search-upload.service.ts',
     'services/item-holder-lock.ts',
     'services/membership-gift-comp.service.ts',
     'services/model-version-gift.service.ts',

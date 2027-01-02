@@ -249,8 +249,8 @@ function imageScanSteps({
 }
 
 /**
- * Scans a consumer blob with the imageScanning step and nothing else: no Image row, no callback. The
- * caller reads the result with getWorkflow. Returns the workflow id, or undefined when the submit failed.
+ * Scans a consumer blob and takes the same perceptual hash as image ingestion: no Image row, no
+ * callback. The caller reads the result with getWorkflow. Returns the workflow id, or undefined when the submit failed.
  */
 export async function submitSearchUploadScan({ blobUrl }: { blobUrl: string }) {
   // Backstop: the caller has already checked it is an uploaded blob; nothing else is scanned here.
@@ -263,6 +263,12 @@ export async function submitSearchUploadScan({ blobUrl }: { blobUrl: string }) {
     currencies: [],
     steps: [
       { $type: 'imageScanning', name: 'scan', priority: 'normal', input: { image: blobUrl } },
+      {
+        $type: 'mediaHash',
+        name: 'hash',
+        priority: 'normal',
+        input: { mediaUrl: blobUrl, hashTypes: ['perceptual'] },
+      },
     ],
   };
   const result = await submitWorkflowWithRetry(

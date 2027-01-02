@@ -1,8 +1,10 @@
 import { SEARCH_UPLOAD_CAPACITY_MESSAGE } from '~/shared/constants/site-usage-limits';
 import { usageLimits } from '~/shared/constants/usage-limits';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import type { DB } from '@civitai/db-schema/kysely';
 import { TRPCError } from '@trpc/server';
 import { createHash, randomUUID } from 'crypto';
+import { type Insertable, sql } from 'kysely';
 import type { NextApiRequest } from 'next';
 import { dbRead } from '~/server/db/client';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
@@ -19,9 +21,16 @@ import {
   type RedisKeyTemplateCache,
 } from '~/server/redis/client';
 import { notifyModAlert } from '~/server/common/mod-alert';
+import {
+  findBlockedImageMatch,
+  type BlockedImageMatch,
+} from '~/server/services/blocked-image-hash';
 import { uploadedSourceBlobId } from '~/server/services/blocks/block-generation-source.service';
 import { readBlobState } from '~/server/services/orchestrator/blobRatings';
-import { submitSearchUploadScan } from '~/server/services/orchestrator/orchestrator.service';
+import {
+  computePerceptualHash,
+  submitSearchUploadScan,
+} from '~/server/services/orchestrator/orchestrator.service';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import {
   readSearchUploadScan,
@@ -33,6 +42,8 @@ import {
 } from '~/server/services/search-upload-gate';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import { rateLimitMetaFor, throwRateLimited } from '~/server/utils/rate-limit-error';
+import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
+import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import type { SessionUser } from '~/types/session';
 
 /** The only thing a refused upload's owner is told. */
@@ -80,7 +91,13 @@ export type SearchUploadRecord = {
   blobBlockedReason?: string | null;
   /** The blob's verdict first came in after the timeout. */
   blobLate?: boolean;
+  /** The image matched nothing on the blocklist, so a later page's failed read cannot undo a pass. */
+  matchCleared?: boolean;
 };
+
+/** The image was never judged, so the uploader may try again. */
+const checkFailed = (reason: SearchUploadRefusal | null) =>
+  reason === 'scan-failed' || reason === 'match-unchecked';
 
 const hashUrl = (url: string) => createHash('sha256').update(url).digest('hex');
 // Matches host and parameter names only: values vary per signing, but a new or foreign parameter or
@@ -282,9 +299,9 @@ export async function prepareSearchUpload({
         redis.packed.get<SearchUploadRefusal>(refusedKey(existing)),
       ])
     : [null, null];
-  // A record written before urlShape was kept is never reused, nor one whose scan failed: the
+  // A record written before urlShape was kept is never reused, nor one whose check failed: the
   // uploader was told to try again.
-  if (existing && reused && reused.urlShape === urlShape(url) && reusedRefusal !== 'scan-failed') {
+  if (existing && reused && reused.urlShape === urlShape(url) && !checkFailed(reusedRefusal)) {
     const urlHash = hashUrl(url);
     if (urlHash !== reused.urlHash)
       await redis.set(urlKey(existing, urlHash), '1', { EX: secondsLeft(reused.createdAt) });
@@ -362,7 +379,9 @@ async function releaseBusy(uploadId: string, userId: number) {
 
 /** The scan's result, read from the workflow until it ends and then kept on the record. */
 async function scanFor(uploadId: string, record: SearchUploadRecord): Promise<SearchUploadScan> {
-  if (record.scan) return record.scan;
+  // A scan kept before hashes were taken lacks the field, and is read again.
+  if (record.scan && (record.scan.state === 'failed' || record.scan.perceptualHash !== undefined))
+    return record.scan;
   const workflow = await getWorkflow({
     client: internalOrchestratorClient,
     path: { workflowId: record.workflowId },
@@ -409,6 +428,8 @@ export const NO_SOURCE_ALERT_TITLE = 'Upload search refusal (no source)';
 const NO_SOURCE_ALERT_READ_DAYS = 7;
 const NO_SOURCE_ALERTS_MAX = 1000;
 
+type AlertRow = Insertable<DB['SearchUploadAlert']> & { createdAt: Date };
+
 /** Ids, the reason and the time only: never the image's URL or blob id. */
 export type NoSourceRefusalAlert = {
   reason: NoSourceAlertReason;
@@ -417,17 +438,34 @@ export type NoSourceRefusalAlert = {
   at: string;
 };
 
+/**
+ * Writes an upload's one row, or leaves the one it has: a write is tried again when an earlier try
+ * failed or only seemed to. The lock is held to commit, so of two writers the second sees the row.
+ */
+async function writeAlertRow(row: AlertRow) {
+  await kyselyWrite.transaction().execute(async (trx) => {
+    const lockKey = `search-upload-alert:${row.workflowId}`;
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`.execute(trx);
+    const kept = await trx
+      .selectFrom('SearchUploadAlert')
+      .select('id')
+      .where('workflowId', '=', row.workflowId)
+      // Bounds the read to the createdAt index; an upload is decided within hours.
+      .where('createdAt', '>=', new Date(Date.now() - 24 * 60 * 60 * 1000))
+      .limit(1)
+      .executeTakeFirst();
+    if (!kept) await trx.insertInto('SearchUploadAlert').values(row).execute();
+  });
+}
+
 async function keepNoSourceAlert(alert: NoSourceRefusalAlert) {
   try {
-    await kyselyWrite
-      .insertInto('SearchUploadAlert')
-      .values({
-        userId: alert.userId,
-        reason: alert.reason,
-        workflowId: alert.workflowId,
-        createdAt: new Date(alert.at),
-      })
-      .execute();
+    await writeAlertRow({
+      userId: alert.userId,
+      reason: alert.reason,
+      workflowId: alert.workflowId,
+      createdAt: new Date(alert.at),
+    });
     return true;
   } catch (error) {
     logToAxiom({
@@ -473,6 +511,7 @@ export async function getNoSourceRefusalAlerts(): Promise<NoSourceRefusalAlert[]
     .selectFrom('SearchUploadAlert')
     .select(['reason', 'userId', 'workflowId', 'createdAt'])
     .where('createdAt', '>=', since)
+    .where('reason', '!=', KNOWN_MATCH)
     .orderBy('createdAt', 'desc')
     .orderBy('id', 'desc')
     .limit(NO_SOURCE_ALERTS_MAX)
@@ -487,11 +526,100 @@ export async function getNoSourceRefusalAlerts(): Promise<NoSourceRefusalAlert[]
 export async function purgeNoSourceRefusalAlerts() {
   const before = new Date();
   before.setUTCFullYear(before.getUTCFullYear() - 1);
+  const matchesBefore = new Date(Date.now() - KNOWN_MATCH_RETENTION_DAYS * 24 * 60 * 60 * 1000);
   const { numDeletedRows } = await kyselyWrite
     .deleteFrom('SearchUploadAlert')
-    .where('createdAt', '<', before)
+    .where((eb) =>
+      eb.or([
+        eb.and([eb('reason', '!=', KNOWN_MATCH), eb('createdAt', '<', before)]),
+        eb.and([eb('reason', '=', KNOWN_MATCH), eb('createdAt', '<', matchesBefore)]),
+      ])
+    )
     .executeTakeFirst();
   return Number(numDeletedRows);
+}
+
+const KNOWN_MATCH = 'known-match' satisfies SearchUploadRefusal;
+/** How long a known-match row is kept, apart from the other rows in its table. */
+export const KNOWN_MATCH_RETENTION_DAYS = 365;
+/** A blocklist read slower than this refuses the upload. */
+export const SEARCH_UPLOAD_MATCH_DEADLINE_MS = 5000;
+const MATCHED_IMAGE_DEADLINE_MS = 2000;
+
+/** The blocked entry the upload matches, null when none does, or undefined when that is unknown. */
+async function matchFor(
+  uploadId: string,
+  record: SearchUploadRecord,
+  perceptualHash: string | null
+): Promise<BlockedImageMatch | null | undefined> {
+  if (record.matchCleared) return null;
+  let failure = perceptualHash ? 'timed out' : 'no hash';
+  const lookup = async () =>
+    perceptualHash ? findBlockedImageMatch(computePerceptualHash(perceptualHash)!) : undefined;
+  const match = await withTimeoutFallback(
+    lookup().catch((error) => {
+      failure = error instanceof Error ? error.name : 'unknown';
+      return undefined;
+    }),
+    SEARCH_UPLOAD_MATCH_DEADLINE_MS,
+    undefined
+  );
+  if (match === undefined)
+    logToAxiom({
+      type: 'error',
+      name: 'search-upload-match-unchecked',
+      message: failure,
+      userId: record.userId,
+      workflowId: record.workflowId,
+    });
+  if (match === null) {
+    record.matchCleared = true;
+    await saveRecord(uploadId, record);
+  }
+  return match;
+}
+
+const NOT_FOUND = 'not found';
+
+/** A blocked image that has the entry's hash; the blocklist itself names none. */
+async function matchedImageId(hash: string) {
+  const find = kyselyRead
+    .selectFrom('Image')
+    .select('id')
+    .where('pHash', '=', hash)
+    .where('ingestion', '=', ImageIngestionStatus.Blocked)
+    .orderBy('id')
+    .limit(1)
+    .executeTakeFirst()
+    .then((row) => (row ? String(row.id) : NOT_FOUND))
+    .catch(() => NOT_FOUND);
+  return withTimeoutFallback(find, MATCHED_IMAGE_DEADLINE_MS, NOT_FOUND);
+}
+
+/** The match is kept apart from the logs, which get no hash. */
+async function keepMatch(record: SearchUploadRecord, match: BlockedImageMatch) {
+  const imageId = await matchedImageId(match.hash);
+  try {
+    await writeAlertRow({
+      userId: record.userId,
+      reason: KNOWN_MATCH,
+      workflowId: record.workflowId,
+      createdAt: new Date(),
+      matchedHash: match.hash,
+      matchedReason: match.reason,
+      matchedImageId: imageId,
+    });
+    return true;
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'search-upload-match-row-failed',
+      message: (error as { code?: string })?.code ?? 'unknown',
+      userId: record.userId,
+      workflowId: record.workflowId,
+    });
+    return false;
+  }
 }
 
 async function decide(uploadId: string, record: SearchUploadRecord) {
@@ -505,17 +633,24 @@ async function decide(uploadId: string, record: SearchUploadRecord) {
   const scan = await scanFor(uploadId, record);
   const blob =
     scan.state === 'done' ? await blobFor(uploadId, record) : { verdict: 'pending' as const };
-  const decision: SearchUploadDecision =
+  let decision: SearchUploadDecision =
     finishedLate(scan, record.createdAt) || record.blobLate
       ? { verdict: 'refused', reason: 'timed-out' }
       : searchUploadVerdict(scan, blob, {
           timedOut: Date.now() - record.createdAt > SEARCH_UPLOAD_SCAN_TIMEOUT_MS,
         });
-  // A no-source refusal still to be alerted: the sweep keeps the upload until it is.
+  let match: BlockedImageMatch | null | undefined = null;
+  if (decision.verdict === 'ready' && scan.state === 'done') {
+    match = await matchFor(uploadId, record, scan.perceptualHash);
+    if (match !== null)
+      decision = { verdict: 'refused', reason: match ? KNOWN_MATCH : 'match-unchecked' };
+  }
+  // A no-source refusal whose row is still to be kept: the sweep keeps the upload until it is.
   let unsettled = false;
   if (decision.verdict === 'refused') {
+    const { reason } = decision;
     const keep = () =>
-      redis.packed.set(refusedKey(uploadId), decision.reason, {
+      redis.packed.set(refusedKey(uploadId), reason, {
         EX: secondsLeft(record.createdAt),
         NX: true,
       });
@@ -539,6 +674,24 @@ async function decide(uploadId: string, record: SearchUploadRecord) {
             await keep();
             unsettled = false;
             void notifyNoSourceAlert(alert);
+          }
+        } finally {
+          await redis.del(alertClaimKey(uploadId));
+        }
+      }
+    } else if (match) {
+      // A row that could not be written is tried again by the sweep for an upload with no source. Any
+      // other upload is written again only if it is read again; until then there is the logged error.
+      unsettled = true;
+      const claimed = await redis.set(alertClaimKey(uploadId), '1', {
+        NX: true,
+        EX: ALERT_CLAIM_SECONDS,
+      });
+      if (claimed !== null) {
+        try {
+          if (await keepMatch(record, match)) {
+            await keep();
+            unsettled = false;
           }
         } finally {
           await redis.del(alertClaimKey(uploadId));
@@ -645,12 +798,14 @@ export async function sweepNoSourceUploads(now = Date.now()) {
     }
     let decided = false;
     let vanished = false;
+    let matched = false;
     let lateReason: SearchUploadRefusal | null = null;
     try {
       const record = await redis.packed.get<SearchUploadRecord>(recordKey(entry.uploadId));
       if (!record) vanished = true;
       else {
         const { decision, unsettled } = await decide(entry.uploadId, record);
+        matched = decision.verdict === 'refused' && decision.reason === KNOWN_MATCH;
         if (decision.verdict === 'refused' && decision.reason === 'timed-out') {
           const late = await lateContent(entry.uploadId, record);
           decided = late !== undefined;
@@ -676,7 +831,8 @@ export async function sweepNoSourceUploads(now = Date.now()) {
         });
       counts.decided++;
     } else if (vanished || now - entry.createdAt >= NO_SOURCE_SWEEP_DEADLINE_MS) {
-      if (await sysRedis.zRem(SWEEP_KEY, member)) {
+      // A match raises no alert, even when its row could not be written by now.
+      if ((await sysRedis.zRem(SWEEP_KEY, member)) && !matched) {
         await alertNoSourceRefusal({
           reason: 'scan-incomplete',
           userId: entry.userId,
@@ -700,11 +856,11 @@ export async function sweepNoSourceUploads(now = Date.now()) {
   return { ...counts, left };
 }
 
-/** `failed`: the scan failed, so the image was never judged; the uploader may try again. */
+/** `failed`: a check failed, so the image was never judged; the uploader may try again. */
 export type SearchUploadStatus = SearchUploadVerdict | 'failed';
 
 const refusalMessage = (reason: SearchUploadRefusal) =>
-  reason === 'scan-failed' ? SEARCH_UPLOAD_SCAN_FAILED_MESSAGE : SEARCH_UPLOAD_REFUSED_MESSAGE;
+  checkFailed(reason) ? SEARCH_UPLOAD_SCAN_FAILED_MESSAGE : SEARCH_UPLOAD_REFUSED_MESSAGE;
 
 export async function getSearchUploadStatus({
   userId,
@@ -717,7 +873,7 @@ export async function getSearchUploadStatus({
   const { decision } = await decide(uploadId, record);
   if (decision.verdict === 'refused')
     return {
-      status: decision.reason === 'scan-failed' ? 'failed' : 'refused',
+      status: checkFailed(decision.reason) ? 'failed' : 'refused',
       message: refusalMessage(decision.reason),
     };
   return { status: decision.verdict };
