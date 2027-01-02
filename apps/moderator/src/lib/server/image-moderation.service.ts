@@ -83,6 +83,7 @@ import {
   reviewKeptWhenLiftedSql,
 } from '@civitai/shared/rule-hold-review';
 import { csamHeldImageSql } from '@civitai/shared/csam-held';
+import { csamReportListsImageSql } from '@civitai/shared/held-media';
 
 // The negation of `isFlagOnlyRemaining`, written null-safe: `NOT (needsReview = x AND ...)` is NULL,
 // not true, for every row with no flag, and would refuse every ordinary accept.
@@ -158,6 +159,17 @@ const BANNED_OWNER_BLOCKED = sql<boolean>`("ingestion" = 'Blocked' AND NOT ${CSA
  *  marker the block drops so the delete's release cannot lift it. */
 const KEPT_BY_REMOVE = sql<boolean>`(NOT COALESCE("metadata" ? ${KEPT_HIDE_MARKER}::text, false)
   AND (${MODERATION_BLOCKED} OR (${BANNED_OWNER_BLOCKED} AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL)))`;
+
+/** Listed on any CsamReport, sent or not. */
+const ON_CSAM_REPORT = sql<boolean>`${sql.raw(csamReportListsImageSql('"Image".id'))}`;
+/** The owner is the subject or the second account of any CsamReport, sent or not. Inlined because the
+ *  shared helpers (`heldUserSql`, `ownerReportedText`) throw on a quoted table name. */
+const OWNER_ON_CSAM_REPORT = sql<boolean>`EXISTS (SELECT 1 FROM "CsamReport" cr
+  WHERE cr."userId" = "Image"."userId" OR cr."details" ->> 'secondaryUserId' = "Image"."userId"::text)`;
+/** Under the review flag, removed by a moderator and not dismissed. A dismissed image is left alone:
+ *  its set-aside row would keep it out of the queue if it were flagged and removed again. */
+const RESTORABLE_FROM_CSAM_REVIEW = sql<boolean>`("needsReview" IS NOT DISTINCT FROM ${FLAG_KEPT_THROUGH_BLOCK}
+  AND ${MODERATION_BLOCKED} AND NOT ${CSAM_BLOCKED} AND ${HELD_IMAGE})`;
 
 const acceptLift = imageLiftSql();
 const appealLift = imageLiftSql({ settlesAppeal: true });
@@ -332,6 +344,15 @@ export class ConfirmedSongHoldError extends Error {
   }
 }
 
+/** Why the CSAM queue's restore left an image as it was. */
+export type RestoreRefusal = 'changed' | 'reported' | 'ownerReported' | 'keptBlocked';
+
+export class CsamRestoreRefusedError extends Error {
+  constructor(readonly imageId: number, readonly reason: RestoreRefusal) {
+    super(`Image ${imageId} was not restored: ${reason}`);
+  }
+}
+
 /** An explicit restore of an image that does not exist. */
 export class ImageNotFoundError extends Error {
   constructor(readonly imageId: number) {
@@ -380,6 +401,54 @@ export function acceptCsamReviewedImage(input: Omit<AcceptImageInput, 'restoreRe
   return acceptImageUnder(input, true);
 }
 
+/** Its ModActivity row. Never one of the main app's MODERATOR_TAKEDOWN_ACTIVITIES. */
+export const RESTORE_FROM_CSAM_QUEUE_ACTIVITY = 'restoreFromCsamQueue';
+
+/**
+ * The CSAM queue's restore of one image a moderator removed: flag and block come off in one statement,
+ * and the block's deferred effects are dropped unfired in the same transaction. `version` is the
+ * `imageVersion` the moderator was shown. Throws `CsamRestoreRefusedError`, leaving the image as it
+ * was, when it changed since, a CSAM report names it or its owner, or it would stay blocked anyway.
+ */
+export async function restoreFromCsamQueue({
+  imageId,
+  version,
+  userId,
+  csamReview,
+}: {
+  imageId: number;
+  version: string;
+  userId: number;
+  csamReview: boolean;
+}): Promise<void> {
+  await acceptImageUnder(
+    { imageId, userId, restoreRemoved: true, releasedFrom: 'csam', csamReview },
+    true,
+    { version }
+  );
+}
+
+async function restoreRefusal(
+  trx: Transaction<DB>,
+  imageId: number,
+  version: string
+): Promise<RestoreRefusal | undefined> {
+  const row = await trx
+    .selectFrom('Image')
+    .select([
+      ON_CSAM_REPORT.as('reported'),
+      OWNER_ON_CSAM_REPORT.as('ownerReported'),
+      sql<boolean>`(${RESTORABLE_FROM_CSAM_REVIEW} AND ${imageVersion('Image')} = ${version})`.as(
+        'asShown'
+      ),
+    ])
+    .where('id', '=', imageId)
+    .executeTakeFirst();
+  if (row?.reported) return 'reported';
+  if (row?.ownerReported) return 'ownerReported';
+  return row?.asShown ? undefined : 'changed';
+}
+
 async function acceptImageUnder(
   {
     imageId,
@@ -392,7 +461,8 @@ async function acceptImageUnder(
     releasedFrom,
     csamReview,
   }: AcceptImageInput,
-  clearsCsamReview: boolean
+  clearsCsamReview: boolean,
+  restore?: { version: string }
 ): Promise<AcceptOutcome | undefined> {
   const readImage = (db: Kysely<DB>) =>
     db
@@ -401,7 +471,8 @@ async function acceptImageUnder(
       .where('id', '=', imageId)
       .executeTakeFirst();
   // A replica miss is usually lag, not a deleted image: then every read here goes to the primary.
-  const fromReplica = await readImage(dbRead);
+  // A restore reads the primary: a lagging flag here would pick another queue's columns below.
+  const fromReplica = restore ? undefined : await readImage(dbRead);
   const reader = fromReplica ? dbRead : dbWrite;
   const img = fromReplica ?? (await readImage(dbWrite));
   if (!img) {
@@ -427,6 +498,10 @@ async function acceptImageUnder(
   // committed by whoever held the row, not as it found them before waiting.
   const updated = await dbWrite.transaction().execute(async (trx) => {
     await trx.selectFrom('Image').select('id').where('id', '=', imageId).forUpdate().execute();
+    if (restore) {
+      const refusal = await restoreRefusal(trx, imageId, restore.version);
+      if (refusal) throw new CsamRestoreRefusedError(imageId, refusal);
+    }
     const row = await trx
       .updateTable('Image')
       .set({
@@ -506,6 +581,18 @@ async function acceptImageUnder(
         details: { minor: !!row.minor },
         stampOnWrite: true,
       });
+    if (restore) {
+      // Lifting the flag alone would leave the image removed and out of review: roll back instead.
+      if (!row || row.keptBlocked)
+        throw new CsamRestoreRefusedError(imageId, row ? 'keptBlocked' : 'changed');
+      await dropDeferredBlockEffects(trx, [imageId]);
+      await insertModActivityBatch(trx, {
+        userId,
+        entityType: 'image',
+        entityIds: [imageId],
+        activity: RESTORE_FROM_CSAM_QUEUE_ACTIVITY,
+      });
+    }
     return row;
   });
   if (!updated) {
@@ -634,21 +721,23 @@ async function acceptImageUnder(
     await trackImageRestore({ imageId, actorUserId: userId, db: reader });
 
   // A kept row must not log 'review': that is a takedown activity, which licenses retraction.
-  await recordModActivity({
-    userId,
-    entityType: 'image',
-    entityId: imageId,
-    activity: restored
-      ? 'review'
-      : updated.ruleBlocked
-      ? LIFT_RULE_BLOCKED_ACTIVITY
-      : LIFT_KEPT_ACTIVITY,
-    // Not under `queue`: a `review` row with `queue: 'minor'` reads as a ruling (`minorRuledSql`).
-    details: {
-      releasedFrom: releasedFrom ?? null,
-      clearedFlag: updated.priorReview === updated.needsReview ? null : updated.priorReview,
-    },
-  });
+  // A restore logged its own row with the lift.
+  if (!restore)
+    await recordModActivity({
+      userId,
+      entityType: 'image',
+      entityId: imageId,
+      activity: restored
+        ? 'review'
+        : updated.ruleBlocked
+        ? LIFT_RULE_BLOCKED_ACTIVITY
+        : LIFT_KEPT_ACTIVITY,
+      // Not under `queue`: a `review` row with `queue: 'minor'` reads as a ruling (`minorRuledSql`).
+      details: {
+        releasedFrom: releasedFrom ?? null,
+        clearedFlag: updated.priorReview === updated.needsReview ? null : updated.priorReview,
+      },
+    });
 
   // A row the lift put under its rule Block stays blocked, so its pHash stays on the blocklist.
   await applyAcceptSideEffects(
