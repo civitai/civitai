@@ -122,6 +122,13 @@ describe('who may call it', () => {
 });
 
 describe('input', () => {
+  it('passes removeBadges on, and refuses a value that is not a boolean', async () => {
+    await call({ ...VALID, removeBadges: true });
+    expect(endBuzzMembership).toHaveBeenCalledWith(expect.objectContaining({ removeBadges: true }));
+    expect((await call({ ...VALID, removeBadges: 'false' })).status).toBe(400);
+    expect(endBuzzMembership).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['no reason', { reason: undefined }],
     ['a blank reason', { reason: '   ' }],

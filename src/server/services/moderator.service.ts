@@ -181,6 +181,8 @@ type UserModActivity = {
     | `revokeMembershipCode:${string}`
     // Support ended a Buzz-purchased membership early (`endBuzzMembership:<productId>`).
     | `endBuzzMembership:${string}`
+    // A badge taken off with it; the same activity the moderator app writes for a removal by hand.
+    | `removeCosmetic:${number}`
     // A moderator awarded Creator Score (`grantCreatorScore:<grantId>:<amount>`) or withdrew a grant
     // (`revokeCreatorScore:<grantId>`). The grant itself lives on CreatorScoreGrant.
     | `grantCreatorScore:${string}`

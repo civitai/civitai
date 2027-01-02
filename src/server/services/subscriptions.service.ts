@@ -31,6 +31,7 @@ import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHa
 import { clickhouse } from '~/server/clickhouse/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
+import type { RemovedUserCosmetic } from '~/server/redis/caches';
 import { CacheTTL } from '~/server/common/constants';
 import {
   BUZZ_AMOUNT_TO_TIER,
@@ -1096,29 +1097,87 @@ export const supersedeBuzzMembershipForPaidSubscription = async ({
   return { superseded: count };
 };
 
+type RemovedMembershipBadge = RemovedUserCosmetic & { id: number; name: string };
+
+/**
+ * Deletes the monthly badges a Buzz membership's current period delivered. Keeps a badge obtained
+ * before the period, and one a code or referral membership also earned. Those are read from the
+ * history: the live row is rewritten in place, so it forgets earlier periods and tiers.
+ */
+const removeBuzzPeriodBadges = (
+  tx: Prisma.TransactionClient,
+  row: { userId: number; productId: string; currentPeriodStart: Date },
+  now: Date
+) => tx.$queryRaw<RemovedMembershipBadge[]>`
+  DELETE FROM "UserCosmetic" uc
+  USING "Cosmetic" c
+  JOIN "Product" badge ON badge.id = c."productId"
+  JOIN "Product" ended ON ended.id = ${row.productId}
+  WHERE uc."userId" = ${row.userId}
+    AND uc."cosmeticId" = c.id
+    AND uc."claimKey" = 'claimed'
+    AND c.source = 'Membership'
+    AND c.type = 'Badge'
+    AND badge.provider = ended.provider
+    AND (badge.metadata->>'level')::int <= (ended.metadata->>'level')::int
+    AND c."availableStart"::date <= ${now}::timestamp::date
+    AND c."availableEnd"::date >= ${row.currentPeriodStart}::timestamp::date
+    -- The period start is the app's clock and obtainedAt the database's: a badge delivered at
+    -- purchase can be stamped just before its own period.
+    AND uc."obtainedAt" >= ${row.currentPeriodStart}::timestamp - interval '1 minute'
+    AND NOT EXISTS (
+      SELECT 1
+      FROM "CustomerSubscriptionHistory" other
+      JOIN "Product" op ON op.id = other."productId"
+      WHERE other."userId" = uc."userId"
+        AND other."buzzType" <> ${BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE}
+        AND other.status NOT IN ('incomplete', 'incomplete_expired')
+        AND op.provider = badge.provider
+        AND (op.metadata->>'level')::int >= (badge.metadata->>'level')::int
+        AND other."startedAt"::date <= c."availableEnd"::date
+        -- Nothing is delivered on a membership's last day. A reactivated referral keeps the
+        -- endedAt of its earlier run, so that only counts on an ended row, after its start.
+        AND LEAST(
+          other."currentPeriodEnd",
+          other."closedAt",
+          CASE
+            WHEN other.status = 'canceled' AND other."endedAt" >= other."startedAt"
+              THEN other."endedAt"
+          END
+        )::date > c."availableStart"::date
+    )
+  RETURNING uc."userId", uc."equippedAt", uc."equippedToId", c.id, c.name
+`;
+
 /**
  * Ends a Buzz-purchased membership on a moderator's behalf, e.g. after support refunds the Buzz.
  *
  * Moves no Buzz: refunding the purchase and clawing back any membership Buzz are separate steps.
  * Cancelled rather than deleted, like `supersedeBuzzMembershipForPaidSubscription`.
+ * Badges stay unless `removeBadges`: ending is not always a refund.
  */
 export const endBuzzMembership = async ({
   userId,
   moderatorId,
+  removeBadges,
 }: {
   userId: number;
   moderatorId: number;
+  removeBadges?: boolean;
 }) => {
   const { trackModActivity } = await import('~/server/services/moderator.service');
 
   const now = new Date();
   const ended = await dbWrite.$transaction(async (tx) => {
+    // The lock `commitBuzzMembership` takes, so a month bought meanwhile is not the one ended.
+    await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
     const row = await tx.customerSubscription.findFirst({
       where: liveBuzzMembershipWhere(userId),
       select: {
         id: true,
         status: true,
         productId: true,
+        currentPeriodStart: true,
         currentPeriodEnd: true,
       },
     });
@@ -1134,8 +1193,25 @@ export const endBuzzMembership = async ({
       tx
     );
 
-    return row;
+    const removed = removeBadges ? await removeBuzzPeriodBadges(tx, { ...row, userId }, now) : [];
+    for (const { id } of removed)
+      await trackModActivity(
+        moderatorId,
+        { entityType: 'user', entityId: userId, activity: `removeCosmetic:${id}` },
+        tx
+      );
+
+    return { ...row, removed };
   });
+
+  if (ended.removed.length) {
+    const { refreshUserCosmeticCacheForRemoved, wornUserIds } = await import(
+      '~/server/redis/caches'
+    );
+    const { queueWornCosmeticsUpdate } = await import('~/server/search-index/users.search-index');
+    await refreshUserCosmeticCacheForRemoved(ended.removed);
+    await queueWornCosmeticsUpdate(wornUserIds(ended.removed));
+  }
 
   const { invalidateSubscriptionCaches } = await import('~/server/utils/subscription.utils');
   await invalidateSubscriptionCaches(userId);
@@ -1152,6 +1228,7 @@ export const endBuzzMembership = async ({
     currentPeriodEnd: ended.currentPeriodEnd,
     endedAt: now,
     freshdeskSynced,
+    ...(removeBadges && { removedBadges: ended.removed.map(({ id, name }) => ({ id, name })) }),
   };
 };
 
