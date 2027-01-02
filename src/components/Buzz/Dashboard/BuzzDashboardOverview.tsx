@@ -33,6 +33,7 @@ import { DaysFromNow } from '~/components/Dates/DaysFromNow';
 import { UserBuzz } from '~/components/User/UserBuzz';
 import { BuzzTopUpCard } from '~/components/Buzz/BuzzTopUpCard';
 import { formatDate } from '~/utils/date-helpers';
+import { BuzzTipDescription } from '~/components/Buzz/BuzzTipDescription';
 import { buzzTransactionLabel, getAccountTypeLabel } from '~/utils/buzz';
 import { useBuzzCurrencyConfig } from '~/components/Currency/useCurrencyConfig';
 import { hexToRgbOpenEnded } from '~/utils/mantine-css-helpers';
@@ -496,9 +497,13 @@ export const BuzzDashboardOverview = ({
                             '1px solid light-dark(var(--mantine-color-gray-3), var(--mantine-color-dark-4))',
                         }}
                       >
-                        <Stack gap={0}>
+                        <Stack gap={0} miw={0}>
                           <Text size="sm" fw="500" lh={1.2}>
-                            {buzzTransactionLabel(transaction)}
+                            {transaction.tipAttribution ? (
+                              <BuzzTipDescription {...transaction.tipAttribution} />
+                            ) : (
+                              buzzTransactionLabel(transaction)
+                            )}
                           </Text>
                           <Text size="xs" c="dimmed">
                             <DaysFromNow date={date} />

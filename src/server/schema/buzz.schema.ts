@@ -126,6 +126,16 @@ export const getUserBuzzTransactionsResponse = z.object({
   transactions: getBuzzTransactionResponse.array(),
 });
 
+export const getUserBuzzTransactionsWithLedgerTypeResponse = getUserBuzzTransactionsResponse.extend(
+  {
+    transactions: getBuzzTransactionResponse
+      .and(
+        z.object({ type: z.unknown().optional() }).transform(({ type }) => ({ ledgerType: type }))
+      )
+      .array(),
+  }
+);
+
 export const buzzTransactionSchema = z.object({
   // To user id (0 is central bank)
   fromAccountType: z.enum(buzzAccountTypes).optional(),

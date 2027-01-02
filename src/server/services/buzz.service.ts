@@ -44,7 +44,7 @@ import type {
   // RefundMultiAccountTransactionResponse,
 } from '~/server/schema/buzz.schema';
 import {
-  getUserBuzzTransactionsResponse,
+  getUserBuzzTransactionsWithLedgerTypeResponse,
   createMultiAccountBuzzTransactionResponse,
   refundMultiAccountTransactionResponse,
   previewMultiAccountTransactionResponse,
@@ -88,6 +88,7 @@ import { numberWithCommas } from '~/utils/number-helpers';
 import { grantCosmetics } from '~/server/services/cosmetic.service';
 import { getBuzzBulkMultiplier } from '~/server/utils/buzz-helpers';
 import { toPascalCase } from '~/utils/string-helpers';
+import { withBuzzTipAttribution } from '~/server/services/buzz-tip-attribution';
 import { redactTransactionCounterparty } from '~/server/services/buzz-transaction-redaction';
 import { createBalanceDisplayReader } from '~/server/services/buzz-balance-display';
 import { buzzService } from '~/server/services/buzz-client';
@@ -205,8 +206,13 @@ export async function getUserBuzzAccount({
 export async function getUserBuzzTransactions({
   accountId,
   accountType,
+  includeTipAttribution = false,
   ...query
-}: GetUserBuzzTransactionsSchema & { accountId: number; accountType?: BuzzAccountType }) {
+}: GetUserBuzzTransactionsSchema & {
+  accountId: number;
+  accountType?: BuzzAccountType;
+  includeTipAttribution?: boolean;
+}) {
   // Parse incoming data
   const data = await buzzService.getAccountTransactions(accountId, {
     accountType,
@@ -220,7 +226,7 @@ export async function getUserBuzzTransactions({
     },
   });
 
-  const { cursor, transactions } = getUserBuzzTransactionsResponse.parse(data);
+  const { cursor, transactions } = getUserBuzzTransactionsWithLedgerTypeResponse.parse(data);
 
   // Return early if no transactions
   if (transactions.length === 0) return { cursor, transactions: [] };
@@ -236,23 +242,20 @@ export async function getUserBuzzTransactions({
   toUserIds.delete(0);
   fromUserIds.delete(0);
 
-  const toUsers = toUserIds.size > 0 ? await getUsers({ ids: [...toUserIds] }) : [];
-  const fromUsers = fromUserIds.size > 0 ? await getUsers({ ids: [...fromUserIds] }) : [];
+  const userIds = [...new Set([...toUserIds, ...fromUserIds])];
+  const users = userIds.length ? await getUsers({ ids: userIds }) : [];
+  const usersById = new Map(users.map((user) => [user.id, user]));
 
   return {
     cursor,
-    transactions: transactions.map((t) =>
-      redactTransactionCounterparty({
+    transactions: transactions.map(({ ledgerType, ...t }) => {
+      const row = redactTransactionCounterparty({
         ...t,
-        // Assign each user to their corresponding transaction
-        toUser: isUserAccount(t.toAccountType)
-          ? toUsers.find((u) => u.id === t.toAccountId)
-          : undefined,
-        fromUser: isUserAccount(t.fromAccountType)
-          ? fromUsers.find((u) => u.id === t.fromAccountId)
-          : undefined,
-      })
-    ),
+        toUser: isUserAccount(t.toAccountType) ? usersById.get(t.toAccountId) : undefined,
+        fromUser: isUserAccount(t.fromAccountType) ? usersById.get(t.fromAccountId) : undefined,
+      });
+      return withBuzzTipAttribution(includeTipAttribution ? ledgerType : undefined, accountId, row);
+    }),
   };
 }
 
@@ -454,14 +457,15 @@ async function hydrateTransactions(rows: ClickhouseBuzzTransaction[], accountId:
   const users = userIds.size ? await getUsers({ ids: [...userIds] }) : [];
   const usersById = new Map(users.map((u) => [u.id, u]));
 
-  return rows.map((row) =>
-    redactTransactionCounterparty({
+  return rows.map((row) => {
+    const transaction = redactTransactionCounterparty({
       ...toSignedTransaction(row, accountId),
       bankable: row.bankable || null,
       fromUser: isUserAccount(row.fromAccountType) ? usersById.get(row.fromAccountId) : undefined,
       toUser: isUserAccount(row.toAccountType) ? usersById.get(row.toAccountId) : undefined,
-    })
-  );
+    });
+    return withBuzzTipAttribution(row.type, accountId, transaction);
+  });
 }
 
 // A ClickHouse row as the account sees it: the list and the CSV export both start here.

@@ -18,6 +18,7 @@ import {
 import { DatePickerInput } from '@mantine/dates';
 import { IconDownload } from '@tabler/icons-react';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
+import { BuzzTipDescription } from '~/components/Buzz/BuzzTipDescription';
 import { BankableCutoverNote, BankableMarkBadge } from '~/components/Buzz/BankableMarkBadge';
 import dayjs from '~/shared/utils/dayjs';
 import { useMemo, useState } from 'react';
@@ -304,7 +305,12 @@ export default function UserTransactions() {
                         </Group>
                       </Text>
                     </Group>
-                    {fromUser && fromUser.id !== currentUser?.id && (
+                    {transaction.tipAttribution && (
+                      <Text c="dimmed">
+                        <BuzzTipDescription {...transaction.tipAttribution} />
+                      </Text>
+                    )}
+                    {!transaction.tipAttribution && fromUser && fromUser.id !== currentUser?.id && (
                       <Text c="dimmed">
                         <Group gap={4}>
                           {'From: '}
@@ -314,7 +320,7 @@ export default function UserTransactions() {
                         </Group>
                       </Text>
                     )}
-                    {toUser && toUser.id !== currentUser?.id && (
+                    {!transaction.tipAttribution && toUser && toUser.id !== currentUser?.id && (
                       <Text c="dimmed">
                         <Group gap={4}>
                           {'To: '}
