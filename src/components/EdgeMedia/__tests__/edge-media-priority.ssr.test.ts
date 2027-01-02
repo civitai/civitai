@@ -61,7 +61,7 @@ describe('EdgeMedia priority — video', () => {
     expect(preloads(doc)).toEqual([]);
   });
 
-  it('renders no preload for the seamless player, which never shows the poster', () => {
+  it('renders no preload when the seamless player is wanted', () => {
     const doc = render({
       src: VIDEO_SRC,
       type: 'video',

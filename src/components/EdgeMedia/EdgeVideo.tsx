@@ -672,7 +672,9 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       >
         {priority && !disablePoster && !seamlessWanted && coverUrl && (
           // A body `<link rel="preload">` is valid and the preload scanner reads it from the HTML.
-          // Not for the seamless player: it draws on a canvas and never shows the poster.
+          // Not when the seamless player is wanted: it draws on a canvas. Whether it falls back to
+          // the <video> (which does show the poster) is only known after mount, so a fallback
+          // viewer goes without the preload.
           <link {...POSTER_PRELOAD_ATTRIBUTES} href={coverUrl} />
         )}
         {awaitingPlayerChoice ? null : playerActive && seamlessLoop && videoUrl ? (
