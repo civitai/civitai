@@ -141,6 +141,17 @@ describe('a file row in the model preview', () => {
     ]);
   });
 
+  it.each([
+    ['Pending', 'Success', []],
+    ['Pending', 'Pending', ['Not scanned yet']],
+    ['Pending', 'Error', ['Scan failed']],
+    ['Pending', 'Danger', ['Virus detected']],
+    ['Error', 'Success', ['Scan failed']],
+    ['Danger', 'Success', ['Unsafe pickle']],
+  ])('flags training data with pickle %s and virus %s as %j', (pickleScan, virusScan, flags) => {
+    expect(show(file({ pickleScan, virusScan })).badges).toEqual(['Private', ...flags]);
+  });
+
   it('spells out a scan that is not clean on a live file', () => {
     const badges = (over: Partial<ModelPreviewFile>) =>
       show(file({ type: 'Model', visibility: 'Public', ...over })).badges;

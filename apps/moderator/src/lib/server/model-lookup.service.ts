@@ -438,7 +438,14 @@ export async function getVersions(modelId: number): Promise<ModelVersionRow[]> {
         .where('mf.replacedAt', 'is', null)
         .where((inner) =>
           inner.or([
-            inner.eb('mf.pickleScanResult', 'not in', ['Success', 'Danger']),
+            // Training Data goes by its virus scan, as in `fileScanFlag`.
+            inner.and([
+              inner.eb('mf.pickleScanResult', 'not in', ['Success', 'Danger']),
+              inner.or([
+                inner.eb('mf.type', '!=', 'Training Data'),
+                inner.eb('mf.pickleScanResult', '!=', 'Pending'),
+              ]),
+            ]),
             inner.eb('mf.virusScanResult', 'not in', ['Success', 'Danger']),
           ])
         )
