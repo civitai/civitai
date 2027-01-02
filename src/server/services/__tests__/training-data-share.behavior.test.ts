@@ -52,6 +52,7 @@ const SCHEMA =
     type text NOT NULL,
     metadata jsonb,
     "virusScanResult" text NOT NULL DEFAULT 'Pending',
+    "pickleScanResult" text NOT NULL DEFAULT 'Pending',
     visibility text NOT NULL DEFAULT 'Public'
   );
   CREATE TABLE "Post" (
@@ -303,6 +304,21 @@ describe('trainingDataListing', () => {
       ]);
     }
   );
+
+  it('a Danger pickle scan unlists the dataset to others, and no other pickle result does', async () => {
+    await rate(PLAIN, { nsfwLevel: 1 }, 'Success');
+    for (const [pickle, listed] of [
+      ['Danger', false],
+      ['Error', true],
+      ['Pending', true],
+    ] as const) {
+      await db.query('UPDATE "ModelFile" SET "pickleScanResult" = $1', [pickle]);
+      expect({ pickle, listed: (await listedFor(PLAIN, { redCapable: true }))[0] }).toEqual({
+        pickle,
+        listed,
+      });
+    }
+  });
 
   it('unlists every dataset when the check cannot be read', async () => {
     const broken = {

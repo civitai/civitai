@@ -283,6 +283,8 @@ describe('archiveStudioDataset', () => {
     expect(data).toMatchObject({
       virusScanResult: 'Pending',
       virusScanMessage: null,
+      pickleScanResult: 'Pending',
+      pickleScanMessage: null,
       scannedAt: null,
     });
     expect(submitTrainingDataScanSafe).toHaveBeenCalledWith(

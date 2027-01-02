@@ -41,7 +41,7 @@ var trainingDataListingSQL string
 // TRAINING_DATA_LISTING_RULES_VERSION (training-data-restricted.service.ts), which
 // feed-go-training-data-listing.parity.test.ts holds to the Node source it versions and to this
 // constant. Bump both when Node's decision changes, and port the change here in the same PR.
-const TrainingDataRulesVersion = 3
+const TrainingDataRulesVersion = 4
 
 // TrainingDataSQLHash is the rule set this build lists Training Data files by, as Node names its own
 // (trainingDataListingRulesId, header TrainingDataSQLHeader): the SHA-256 (hex) of
@@ -182,14 +182,18 @@ func (d *Deps) trainingDataListing(ctx context.Context, versions []superjson.Obj
 }
 
 // trainingDataRowRefused is the row's own half of the refusal: `r.restricted !== false` (a restricted
-// owner or content, and NULL, which the statement yields when it cannot say) or
-// `r.virusScanResult !== ScanResultCode.Success`.
+// owner or content, and NULL, which the statement yields when it cannot say),
+// `r.virusScanResult !== ScanResultCode.Success` or `r.pickleScanResult === ScanResultCode.Danger`.
 func trainingDataRowRefused(r map[string]any) bool {
 	if b, ok := r["restricted"].(bool); !ok || b {
 		return true
 	}
 	s, ok := textOf(r["virusScanResult"])
-	return !ok || s != "Success"
+	if !ok || s != "Success" {
+		return true
+	}
+	pickle, _ := textOf(r["pickleScanResult"])
+	return pickle == "Danger"
 }
 
 // trainingDataServableOnHost is trainingDataServableOnHost (src/shared/utils/training-data-visibility.ts)

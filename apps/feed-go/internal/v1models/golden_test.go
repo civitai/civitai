@@ -307,7 +307,7 @@ type goldenEnv struct {
 }
 
 // trainingDataColumns are the training data statement's columns.
-var trainingDataColumns = []string{"id", "virusScanResult", "nsfwLevel", "fullyRated", "restricted"}
+var trainingDataColumns = []string{"id", "virusScanResult", "pickleScanResult", "nsfwLevel", "fullyRated", "restricted"}
 
 // descriptionImageColumns are descriptionImagesSQL's columns, in its order.
 var descriptionImageColumns = []string{"entityId", "entityType", "id", "url", "userId", "ingestion", "nsfwLevel",

@@ -4733,7 +4733,7 @@ refusal reason, requiring the same rows. The predicate over the rows is pinned p
 
 **Drift.** feed-go and the Node app deploy separately, so a Node change to the rules would otherwise
 leave feed-go listing by the old ones. The rules are two parts: the statement (the restriction legs) and the JS decision over its rows (`trainingDataServableOnHost`, the
-`restricted !== false` and virus-scan tests, the listed predicate). Every model sample carries the
+`restricted !== false`, virus-scan and pickle-scan tests, the listed predicate). Every model sample carries the
 Node build's rule set id, `<sha256 of the statement text>;rules=<TRAINING_DATA_LISTING_RULES_VERSION>`
 (`trainingDataListingRulesId`, header `x-feed-go-training-data-sql`, added by the sampler); a body
 with a Training Data candidate is answered only when it equals this build's
@@ -4743,8 +4743,8 @@ with no Training Data file needs no id. A public request carries no such id (§1
 the one the Node app published (`v1models.TrainingDataRules`, written by the jobs pool's build). `feed-go-training-data-listing.parity.test.ts` records, per
 version, the SHA-256 of exactly: `training-data-visibility.ts`, the body of `trainingDataListing`
 between its `feed-go-rules` markers (the owner/moderator return, the candidate filter, the read, its
-fail-closed return and the predicate), and the values of `sfwBrowsingLevelsFlag` and
-`ScanResultCode.Success`. It fails when that changes without a bump, and requires the Go constant to
+fail-closed return and the predicate), and the values of `sfwBrowsingLevelsFlag`,
+`ScanResultCode.Success` and `ScanResultCode.Danger`. It fails when that changes without a bump, and requires the Go constant to
 equal Node's. Outside the hash: the call sites' inputs, `isRedCapableHost(req.headers.host)` in
 `src/pages/api/v1/models/[id].ts` and in `model-search.service.ts` (`redCapable`), and feed-go's
 `redCapable`; a change there needs the same bump by hand (the test's failure message lists them).

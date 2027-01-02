@@ -51,6 +51,7 @@ export function assertFileTypeChangeAllowed(
   file: {
     type: string;
     virusScanResult: ScanResultCode;
+    pickleScanResult: ScanResultCode;
     modelVersion: { uploadType: ModelUploadType; trainingStatus: TrainingStatus | null };
   },
   nextType: string | undefined,
@@ -69,7 +70,11 @@ export function assertFileTypeChangeAllowed(
     throw throwBadRequestError("A file can't be changed to or from training data.");
   if (file.type === 'Training Data' && !isModerator)
     throw throwBadRequestError(TRAINING_DATA_RELABEL_MESSAGE);
-  if (file.type === 'Training Data' && file.virusScanResult !== ScanResultCode.Success)
+  if (
+    file.type === 'Training Data' &&
+    (file.virusScanResult !== ScanResultCode.Success ||
+      file.pickleScanResult === ScanResultCode.Danger)
+  )
     throw throwBadRequestError(TRAINING_DATA_SCAN_PENDING_MESSAGE);
 }
 
@@ -114,7 +119,7 @@ export function assertFormatChangeAllowed(
 }
 
 /**
- * Training Data goes back to unscanned when it is relabelled, since it has only had a virus scan.
+ * Training Data goes back to unscanned when it is relabelled, since its scans are not a model file's.
  * Any other file does when it becomes a type a loader opens, or its name's extension or its format
  * changes. A verdict that is not clean stands.
  */
@@ -148,7 +153,10 @@ export function scanResetForFileChange(file: ScanResetFile, change: FileChange) 
 export function scanResetWriteGuard(file: ScanResetFile, change: FileChange) {
   if (!resetsScan(file, change)) return {};
   return file.type === 'Training Data'
-    ? { virusScanResult: ScanResultCode.Success }
+    ? {
+        virusScanResult: ScanResultCode.Success,
+        pickleScanResult: { not: ScanResultCode.Danger },
+      }
     : { virusScanResult: file.virusScanResult, pickleScanResult: file.pickleScanResult };
 }
 

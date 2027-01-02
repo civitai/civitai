@@ -268,6 +268,14 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     return;
   }
 
+  // So does a Danger from its pickle scan, while the virus verdict is still written.
+  if (
+    isTrainingData &&
+    file.pickleScanResult === ScanResultCode.Danger &&
+    outcome.pickleScan?.result !== ScanResultCode.Danger
+  )
+    outcome = { ...outcome, pickleScan: undefined };
+
   // A refused dataset is settled: only a Success or a Danger from another scan replaces it.
   if (
     isTrainingData &&
@@ -933,6 +941,7 @@ type ModelClamScanStep = {
 
 type ModelPickleScanStep = {
   $type: 'modelPickleScan';
+  status?: string;
   output?: {
     exitCode?: number | null;
     output?: string | null;
@@ -1250,6 +1259,23 @@ function pickleOutcomeFrom(pickleOut: PickleScanOutput): NonNullable<ScanOutcome
   };
 }
 
+/**
+ * A Training Data zip passes only on a finished scan reported as clean. Every scan writes a verdict,
+ * Error when there is none to read, so a clean virus verdict never stands beside a Pending pickle one.
+ */
+function trainingDataPickleOutcome(
+  output: PickleScanOutput | undefined,
+  finished: boolean
+): NonNullable<ScanOutcome['pickleScan']> {
+  const scan = output && pickleOutcomeFrom(output);
+  if (
+    scan?.result === ScanResultCode.Danger ||
+    (scan && finished && output.status?.toLowerCase() === 'clean')
+  )
+    return scan;
+  return { result: ScanResultCode.Error, message: PICKLE_NOT_READ_MESSAGE };
+}
+
 function derivePickleScanResult(output: PickleScanOutput): ScanResultCode {
   if (output.dangerousImportsFound === true) return ScanResultCode.Danger;
   const status = output.status?.toLowerCase();
@@ -1524,7 +1550,9 @@ async function handleScanWorkflow(event: WorkflowEvent) {
   )
     outcome.trainingDataRating = await extractionRating(extraction.output, event.workflowId);
 
-  if (pickleScan?.output) outcome.pickleScan = pickleOutcomeFrom(pickleScan.output);
+  if (trainingDataUrl)
+    outcome.pickleScan = trainingDataPickleOutcome(pickleScan?.output, finished(pickleScan));
+  else if (pickleScan?.output) outcome.pickleScan = pickleOutcomeFrom(pickleScan.output);
   // Never set for a dataset: its unverified scan is Pending, not 'keep'.
   if (outcome.virusUnverified && clamScan?.output)
     outcome.virusSizeLimited =

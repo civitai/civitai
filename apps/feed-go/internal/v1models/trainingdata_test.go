@@ -28,7 +28,7 @@ import (
 // tdRow is a row the statement returns for a Training Data file: clean unless edited.
 func tdRow(id int, restricted any) map[string]any {
 	return map[string]any{
-		"id": int64(id), "virusScanResult": "Success", "nsfwLevel": float64(1), "fullyRated": true,
+		"id": int64(id), "virusScanResult": "Success", "pickleScanResult": "Success", "nsfwLevel": float64(1), "fullyRated": true,
 		"restricted": restricted,
 	}
 }
@@ -45,7 +45,7 @@ func nodeAt(host string) listingRequest {
 
 // tdDeps answers the training-data statement with rows (or err), recording each read's candidates.
 func tdDeps(rows []map[string]any, err error, reads *[][]int) *Deps {
-	cols := []string{"id", "virusScanResult", "nsfwLevel", "fullyRated", "restricted"}
+	cols := []string{"id", "virusScanResult", "pickleScanResult", "nsfwLevel", "fullyRated", "restricted"}
 	db := &testkit.DB{Routes: []testkit.Route{{Match: `AS restricted`, SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
 		if sql != trainingDataListingSQL {
 			return nil, errors.New("not the training data statement")
@@ -114,6 +114,11 @@ func TestTrainingDataListingRefusals(t *testing.T) {
 		{"scan NULL", edit("virusScanResult", nil), false, false},
 		{"scan lowercase", edit("virusScanResult", "success"), false, false},
 		{"scan as bytes", edit("virusScanResult", []byte("Success")), true, true},
+		// `r.pickleScanResult === ScanResultCode.Danger`, on any host; nothing else refuses.
+		{"pickle scan Danger", edit("pickleScanResult", "Danger"), false, false},
+		{"pickle scan Danger as bytes", edit("pickleScanResult", []byte("Danger")), false, false},
+		{"pickle scan Error", edit("pickleScanResult", "Error"), true, true},
+		{"pickle scan Pending", edit("pickleScanResult", "Pending"), true, true},
 		// trainingDataServableOnHost: off a red-capable host, a mature or partly rated dataset.
 		{"rated R", edit("nsfwLevel", float64(4)), false, true},
 		{"rated PG and R", edit("nsfwLevel", float64(5)), false, true},

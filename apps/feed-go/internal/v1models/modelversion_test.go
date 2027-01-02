@@ -141,7 +141,7 @@ func (w *versionWorld) deps(t *testing.T) *Deps {
 			return rows([]string{"fileId", "type", "hash"}, []any{int32(7999), "SHA256", "H"}), nil
 		}},
 		{Match: `AS restricted`, Rows: func([]any) (*testkit.Rows, error) {
-			cols := []string{"id", "virusScanResult", "nsfwLevel", "fullyRated", "restricted"}
+			cols := []string{"id", "virusScanResult", "pickleScanResult", "nsfwLevel", "fullyRated", "restricted"}
 			vals := make([][]any, 0, len(w.td))
 			for _, r := range w.td {
 				row := make([]any, len(cols))

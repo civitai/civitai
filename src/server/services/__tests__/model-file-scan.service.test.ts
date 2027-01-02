@@ -706,7 +706,7 @@ describe('model-file-scan.service', () => {
         setupScanWrite({ pickleScanResult: ScanResultCode.Success }, { status: 'Draft' });
         mockDbWrite.modelFile.findUnique.mockResolvedValue({
           ...baseFile,
-          type: 'Training Data',
+          type: 'Config',
           pickleScanResult: ScanResultCode.Danger,
           virusScanResult: ScanResultCode.Success,
         });
@@ -2453,6 +2453,149 @@ describe('model-file-scan.service', () => {
             },
           });
           expect((await written('failed')).result).toBe(ScanResultCode.Danger);
+        });
+      });
+
+      describe('with a pickle scan step', () => {
+        const NOT_READ = {
+          pickle: ScanResultCode.Error,
+          pickleMessage: 'The pickle scan could not read this file',
+        };
+        const pickleStep = (status: string, output?: Record<string, unknown>) => ({
+          $type: 'modelPickleScan',
+          status,
+          ...(output && { output }),
+        });
+        const CLEAN_PICKLE = pickleStep('succeeded', { status: 'clean', scannedFileCount: 0 });
+        const DANGER = { status: 'dangerous', dangerousImportsFound: true };
+        const submitted = (
+          pickle: Record<string, unknown> | null,
+          clam: Record<string, unknown> = {}
+        ) => {
+          mockGetWorkflow.mockResolvedValue({
+            data: {
+              metadata: {
+                fileId: 1,
+                scan: 'training-data-blob',
+                url: ZIP,
+                etag: '"e1"',
+                size: 2048,
+              },
+              steps: [
+                {
+                  $type: 'modelClamScan',
+                  status: 'succeeded',
+                  output: { status: 'clean', scannedFileCount: 1, output: WHOLE_ZIP },
+                  ...clam,
+                },
+                ...(pickle ? [pickle] : []),
+                extraction([1024]),
+              ],
+            },
+          });
+        };
+        const stored = (row: Record<string, unknown>) =>
+          mockDbWrite.modelFile.findUnique.mockResolvedValue({
+            id: 1,
+            type: 'Training Data',
+            url: ZIP,
+            modelVersionId: 100,
+            modelVersion: { modelId: 200 },
+            ...row,
+          });
+        const written = async (status = 'succeeded') => {
+          await deliver(status);
+          const { data } = mockDbWrite.modelFile.update.mock.calls[0][0];
+          return {
+            virus: data.virusScanResult,
+            pickle: data.pickleScanResult,
+            pickleMessage: data.pickleScanMessage,
+          };
+        };
+
+        it('passes a zip whose finished scan is clean, in the same write as its virus verdict', async () => {
+          submitted(CLEAN_PICKLE);
+          expect(await written()).toMatchObject({
+            virus: ScanResultCode.Success,
+            pickle: ScanResultCode.Success,
+          });
+          expect(mockDbWrite.modelFile.update).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([
+          ['no step', null],
+          ['a step with no output', pickleStep('succeeded')],
+          ['a parse error', pickleStep('succeeded', { status: 'parseError' })],
+          ['an unknown status', pickleStep('succeeded', { status: 'somethingNew' })],
+          ['a skipped file', pickleStep('succeeded', { status: 'skippedUnknown', skipped: true })],
+          ['a skipped format', pickleStep('succeeded', { status: 'skippedSafetensors' })],
+        ])('stores an Error beside a clean virus verdict for %s', async (_, pickle) => {
+          submitted(pickle);
+          expect(await written()).toEqual({ virus: ScanResultCode.Success, ...NOT_READ });
+        });
+
+        it.each(['failed', 'expired', 'canceled'])(
+          'stores an Error when the step did not finish in a %s workflow',
+          async (status) => {
+            submitted(pickleStep(status, { status: 'clean' }));
+            expect(await written(status)).toEqual({ virus: ScanResultCode.Success, ...NOT_READ });
+          }
+        );
+
+        it.each(['failed', 'expired', 'canceled'])(
+          'keeps both verdicts Pending when the virus scan did not finish in a %s workflow',
+          async (status) => {
+            submitted(CLEAN_PICKLE, { status, output: undefined });
+            await deliver(status);
+            expect(mockDbWrite.modelFile.update.mock.calls[0][0].data).toEqual({
+              scanRequestedAt: expect.any(Date),
+            });
+          }
+        );
+
+        it.each([
+          ['succeeded', 'succeeded'],
+          ['failed', 'failed'],
+        ])('stores a Danger from a %s step', async (stepStatus, status) => {
+          submitted(pickleStep(stepStatus, DANGER));
+          expect((await written(status)).pickle).toBe(ScanResultCode.Danger);
+        });
+
+        it('stores both verdicts of a rescan over Pending ones', async () => {
+          stored({
+            virusScanResult: ScanResultCode.Pending,
+            pickleScanResult: ScanResultCode.Pending,
+          });
+          submitted(CLEAN_PICKLE);
+          expect(await written()).toMatchObject({
+            virus: ScanResultCode.Success,
+            pickle: ScanResultCode.Success,
+          });
+        });
+
+        it.each([
+          ['clean', CLEAN_PICKLE],
+          ['unfinished', null],
+        ])('keeps a stored Danger over a later %s scan of the same zip', async (_, pickle) => {
+          stored({
+            virusScanResult: ScanResultCode.Pending,
+            pickleScanResult: ScanResultCode.Danger,
+          });
+          submitted(pickle);
+          expect(await written()).toEqual({
+            virus: ScanResultCode.Success,
+            pickle: undefined,
+            pickleMessage: undefined,
+          });
+        });
+
+        it('replaces a stored Error with the verdict of a later scan', async () => {
+          stored({
+            virusScanResult: ScanResultCode.Success,
+            pickleScanResult: ScanResultCode.Error,
+          });
+          submitted(CLEAN_PICKLE);
+          expect((await written()).pickle).toBe(ScanResultCode.Success);
         });
       });
 
