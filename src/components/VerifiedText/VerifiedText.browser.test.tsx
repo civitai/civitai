@@ -34,7 +34,7 @@ describe('VerifiedText icon', () => {
     expect(icons()).toEqual([{ icon, color: `var(--mantine-color-${color}-6)` }]);
   });
 
-  // Training Data is never pickle-scanned, so its pickle result stays Pending for good.
+  // Only the virus scan applies to Training Data.
   test.each([
     ['Training Data', ScanResultCode.Success, ScanResultCode.Pending, 'Verified:'],
     ['Training Data', ScanResultCode.Pending, ScanResultCode.Pending, 'Unverified:'],
@@ -55,5 +55,15 @@ describe('VerifiedText icon', () => {
     expect(icons()).toEqual([
       { icon: 'tabler-icon-alert-triangle', color: 'var(--mantine-color-red-6)' },
     ]);
+  });
+
+  test('a clean Training Data zip says it passed a virus scan', async () => {
+    renderWithProviders(
+      <VerifiedText file={file(ScanResultCode.Success, ScanResultCode.Pending, 'Training Data')} />
+    );
+    await page.getByText(/ago$/).click();
+    await expect.element(page.getByText('File Verified')).toBeVisible();
+    expect(document.body.textContent).toContain('This file passed a virus scan.');
+    expect(document.body.textContent).not.toContain('appears to be safe');
   });
 });

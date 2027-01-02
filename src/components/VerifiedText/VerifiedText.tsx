@@ -48,17 +48,16 @@ export function VerifiedText({ file, iconOnly }: Props) {
     scannedAt,
   } = file;
 
-  // Training Data is only virus-scanned, so its pickle result stays Pending.
-  const results =
-    type === 'Training Data' && pickleScanResult === ScanResultCode.Pending
-      ? [virusScanResult]
-      : [virusScanResult, pickleScanResult];
+  // Only the virus scan applies to Training Data.
+  const virusScanOnly = type === 'Training Data' && pickleScanResult === ScanResultCode.Pending;
+  const results = virusScanOnly ? [virusScanResult] : [virusScanResult, pickleScanResult];
   const minimumStatus =
     StatusCodeOrder.find((code) => results.includes(code)) ?? ScanResultCode.Pending;
   const color = statusColors[minimumStatus];
   const icon = statusIcon[minimumStatus];
-  const defaultMessage = statusMessage[minimumStatus];
   const verified = minimumStatus === ScanResultCode.Success;
+  const defaultMessage =
+    virusScanOnly && verified ? 'This file passed a virus scan.' : statusMessage[minimumStatus];
   const scannedDate = !scannedAt ? null : dayjs(scannedAt);
 
   return (
