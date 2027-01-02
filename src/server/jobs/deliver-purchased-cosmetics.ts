@@ -3,6 +3,10 @@ import { dbWrite } from '~/server/db/client';
 import type { RemovedUserCosmetic } from '~/server/redis/caches';
 import { refreshUserCosmeticCacheForRemoved, wornUserIds } from '~/server/redis/caches';
 import { queueWornCosmeticsUpdate } from '~/server/search-index/users.search-index';
+import {
+  isRefundedBadgePeriodSql,
+  removeRefundedMembershipBadges,
+} from '~/server/services/membership-badge-refund.service';
 
 // Civitai memberships (bought with Buzz, redeemed from a code) never get a cancelAt; they revoke
 // once their period ends, but only for periods ending on or after this date. Product decision
@@ -24,7 +28,8 @@ export async function deliverMembershipCosmetics({
         cs."productId",
         cs."currentPeriodStart",
         cs."currentPeriodEnd",
-        cs."createdAt"
+        cs."createdAt",
+        ${isRefundedBadgePeriodSql} "refunded"
       FROM "CustomerSubscription" cs
       JOIN "Product" pd ON pd.id = cs."productId"
       WHERE cs.status = 'active'
@@ -38,7 +43,8 @@ export async function deliverMembershipCosmetics({
         pd.provider,
         s."currentPeriodStart",
         s."currentPeriodEnd",
-        s."createdAt"
+        s."createdAt",
+        s."refunded"
       FROM active_subscriptions s
       JOIN "Product" pd ON pd.id = s."productId"
       LEFT JOIN "Product" pdl
@@ -71,6 +77,7 @@ export async function deliverMembershipCosmetics({
           -- Date granularity: availableStart carries a time of day, so a timestamp compare
           -- misses a renewal earlier that day (e.g. 00:30 on the 1st).
           AND s."currentPeriodStart"::date >= c."availableStart"::date
+          AND NOT s."refunded"
         )
       )
       AND (c."availableEnd" IS NULL OR s."currentPeriodStart"::date <= c."availableEnd"::date)
@@ -154,6 +161,10 @@ export async function deliverMembershipCosmetics({
   `;
   await refreshUserCosmeticCacheForRemoved(revoked);
   await queueWornCosmeticsUpdate(wornUserIds(revoked));
+
+  // Again: a delivery already running when a refund was recorded can insert the badge after the
+  // webhook removed it.
+  await removeRefundedMembershipBadges();
 }
 
 export const deliverPurchasedCosmetics = createJob(

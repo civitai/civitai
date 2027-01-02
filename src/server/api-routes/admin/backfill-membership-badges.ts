@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { Prisma } from '@prisma/client';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { isRefundedBadgePeriodSql } from '~/server/services/membership-badge-refund.service';
 import { liveDay } from '~/server/services/product-badge.service';
 
 type EligibleUser = {
@@ -163,6 +164,7 @@ export default WebhookEndpoint(async function (req: NextApiRequest, res: NextApi
               )
             `
         }
+        ${cosmetic.availableStart ? Prisma.sql`AND NOT ${isRefundedBadgePeriodSql}` : Prisma.empty}
         -- User doesn't already have this cosmetic
         AND NOT EXISTS (
           SELECT 1 FROM "UserCosmetic" uc

@@ -24,6 +24,7 @@ const { mockStripe, ledger, banSideEffects } = vi.hoisted(() => ({
   mockStripe: {
     webhooks: { constructEvent: vi.fn() },
     paymentIntents: { retrieve: vi.fn() },
+    invoices: { retrieve: vi.fn() },
     subscriptions: { retrieve: vi.fn(), del: vi.fn(), deleteDiscount: vi.fn() },
     coupons: { del: vi.fn() },
   },
@@ -522,6 +523,13 @@ beforeEach(() => {
     invoice: id === 'pi_membership' ? 'in_1' : null,
     customer: CUSTOMERS[id] ?? null,
   }));
+  mockStripe.invoices.retrieve.mockImplementation(async (id: string) => ({
+    id,
+    object: 'invoice',
+    customer: 'cus_referee',
+    subscription: 'sub_1',
+    lines: { data: [] },
+  }));
 });
 
 const banOf = (id: number) => users.get(id)!.meta.banDetails;
@@ -622,6 +630,27 @@ describe('stripe webhook: charge.refunded', () => {
 
   // Stripe redelivers an event that did not get a 2xx, for up to three days. A 200 after a failed
   // step tells Stripe the event is handled, and what that step missed is never revisited.
+  // Which badges come off is covered by membership-badge-refund.behavior.test.ts.
+  it('looks for badges to take off on a full refund, and never on a lost dispute', async () => {
+    seedMembershipInvoice();
+    await deliver('charge.dispute.closed', dispute('pi_membership', 1000, 'lost'));
+    await deliver('charge.refunded', charge('pi_membership', 1000, 500), 'evt_partial');
+    expect(mockStripe.invoices.retrieve).not.toHaveBeenCalled();
+
+    await deliver('charge.refunded', charge('pi_membership', 1000, 1000), 'evt_full');
+    expect(mockStripe.invoices.retrieve).toHaveBeenCalledExactlyOnceWith('in_1');
+  });
+
+  it('runs the other steps when the badge removal fails, and asks Stripe to retry', async () => {
+    seedMembershipInvoice();
+    mockStripe.invoices.retrieve.mockRejectedValueOnce(new Error('api down'));
+    const res = await deliver('charge.refunded', charge('pi_membership', 1000, 1000));
+    expect(res.statusCode).toBe(400);
+    expect(
+      subscriptionAttributions.some((a) => a.entryType !== 'charge' || a.status !== 'tracked')
+    ).toBe(true);
+  });
+
   it('runs the other steps when the PaymentIntent lookup fails, asks Stripe to retry, and completes on the retry', async () => {
     seedBuzzPurchase('pi_membership');
     seedMembershipInvoice('in_1');
