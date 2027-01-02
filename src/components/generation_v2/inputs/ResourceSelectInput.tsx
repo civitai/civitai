@@ -339,7 +339,7 @@ export function ResourceSelectInput({
   if (!resourceData) {
     return (
       <Input.Wrapper {...inputWrapperProps}>
-        <ResourceCardSkeleton />
+        <ResourceCardSkeleton flush={flush}>{children}</ResourceCardSkeleton>
       </Input.Wrapper>
     );
   }
