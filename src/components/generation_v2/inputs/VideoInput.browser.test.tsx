@@ -1,4 +1,4 @@
-import { describe, expect, test, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, test, vi, beforeEach } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
 import type * as AuthHelpers from '~/utils/auth-helpers';
@@ -262,5 +262,229 @@ describe('VideoInput — picking a video', () => {
     );
     expect(auth.uploadConsumerBlob).toHaveBeenCalledTimes(1);
     expect(auth.openLoginPopup).not.toHaveBeenCalled();
+  });
+});
+
+describe('VideoInput — giving a video address', () => {
+  const CIVITAI_URL = 'https://image.civitai.com/account/video-id/original=true/clip.mp4';
+  const TOO_LARGE = 64 * 1024 ** 2 + 1;
+  const mp4 = () => new Response(new Uint8Array([1]), { headers: { 'content-type': 'video/mp4' } });
+  const fetchMock = vi.fn<typeof fetch>();
+
+  const respond = (get: () => Response | Promise<Response>, head = () => new Response()) =>
+    fetchMock.mockImplementation(async (_url, init) => (init?.method === 'HEAD' ? head() : get()));
+  const downloads = () => fetchMock.mock.calls.filter(([, init]) => init?.method !== 'HEAD');
+
+  beforeEach(() => {
+    useQueryMock.mockReset();
+    useQueryMock.mockReturnValue(queryResult());
+    auth.currentUser = { id: 1 };
+    auth.openLoginPopup.mockReset();
+    auth.uploadConsumerBlob.mockReset().mockResolvedValue({ url: ORCH_URL, available: true });
+    fetchMock.mockReset();
+    respond(mp4);
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function dropAddress(target: HTMLElement, url: string) {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('text/uri-list', url);
+    target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+  }
+
+  async function dragIntoDropzone(url: string) {
+    const text = page.getByText('Drag a video here or click to select');
+    await expect.element(text).toBeInTheDocument();
+    await dropAddress(text.element() as HTMLElement, url);
+  }
+
+  const field = () => page.getByPlaceholder('Drop a video or provide a URL');
+
+  const waysIn = [
+    { way: 'dragged into the dropzone', layout: 'default', give: dragIntoDropzone },
+    {
+      way: 'dragged onto the address field',
+      layout: 'url-input',
+      give: async (url: string) => {
+        await expect.element(field()).toBeInTheDocument();
+        await dropAddress(field().element() as HTMLElement, url);
+      },
+    },
+    {
+      way: 'typed',
+      layout: 'url-input',
+      give: async (url: string) => {
+        await field().fill(url);
+        await userEvent.keyboard('{Enter}');
+      },
+    },
+    {
+      way: 'pasted',
+      layout: 'url-input',
+      give: async (url: string) => {
+        await expect.element(field()).toBeInTheDocument();
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', url);
+        field()
+          .element()
+          .dispatchEvent(
+            new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData })
+          );
+      },
+    },
+  ] as const;
+
+  test.each(waysIn)('a Civitai address $way is uploaded and replaced', async ({ layout, give }) => {
+    const onChange = vi.fn();
+    renderWithProviders(<VideoInput value={undefined} onChange={onChange} layout={layout} />);
+    await give(CIVITAI_URL);
+
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalled());
+    expect(onChange.mock.calls).toEqual([[{ url: ORCH_URL, metadata: undefined }]]);
+    expect(downloads().map(([url]) => url)).toEqual([CIVITAI_URL]);
+    expect(auth.uploadConsumerBlob.mock.calls[0][0].type).toBe('video/mp4');
+  });
+
+  test.each([
+    ['an uploaded address', ORCH_URL],
+    ["another site's address", NON_ORCH_URL],
+    ['a lookalike host', 'https://image.civitai.com.example.com/clip.mp4'],
+    ['a Civitai host in the query', 'https://example.com/clip.mp4?from=image.civitai.com'],
+  ])('%s is used as given', async (_name, url) => {
+    const onChange = vi.fn();
+    renderWithProviders(<VideoInput value={undefined} onChange={onChange} />);
+    await dragIntoDropzone(url);
+
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalled());
+    expect(onChange.mock.calls).toEqual([[{ url, metadata: undefined }]]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(auth.uploadConsumerBlob).not.toHaveBeenCalled();
+  });
+
+  test('the size check failing to answer does not stop the upload', async () => {
+    respond(mp4, () => {
+      throw new TypeError('Failed to fetch');
+    });
+    const onChange = vi.fn();
+    renderWithProviders(<VideoInput value={undefined} onChange={onChange} />);
+    await dragIntoDropzone(CIVITAI_URL);
+
+    await vi.waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith({ url: ORCH_URL, metadata: undefined })
+    );
+  });
+
+  test.each([
+    {
+      name: 'a failed load',
+      setup: () => respond(() => new Response(null, { status: 404 })),
+      message: 'Failed to load the video from that address',
+    },
+    {
+      name: 'a picture',
+      setup: () => respond(() => new Response('x', { headers: { 'content-type': 'image/jpeg' } })),
+      message: 'That address is not an MP4 or WebM video',
+    },
+    {
+      name: 'a download over the size limit',
+      setup: () =>
+        respond(
+          () =>
+            new Response(new Uint8Array(TOO_LARGE), { headers: { 'content-type': 'video/mp4' } })
+        ),
+      message: /^Video must be smaller than/,
+    },
+    {
+      name: 'a failed upload',
+      setup: () => auth.uploadConsumerBlob.mockRejectedValue(new Error('Upload stalled.')),
+      message: 'Upload stalled.',
+    },
+  ])('$name shows an error and sets nothing', async ({ setup, message }) => {
+    setup();
+    const onChange = vi.fn();
+    renderWithProviders(<VideoInput value={undefined} onChange={onChange} />);
+    await dragIntoDropzone(CIVITAI_URL);
+
+    await expect.element(page.getByText(message)).toBeInTheDocument();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  test('a video reported over the size limit is refused without downloading it', async () => {
+    respond(mp4, () => new Response(null, { headers: { 'content-length': `${TOO_LARGE}` } }));
+    const onChange = vi.fn();
+    renderWithProviders(<VideoInput value={undefined} onChange={onChange} />);
+    await dragIntoDropzone(CIVITAI_URL);
+
+    await expect.element(page.getByText(/^Video must be smaller than/)).toBeInTheDocument();
+    expect(downloads()).toEqual([]);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  test('signed out: a Civitai address opens sign-in and sets nothing', async () => {
+    auth.currentUser = null;
+    const onChange = vi.fn();
+    renderWithProviders(<VideoInput value={undefined} onChange={onChange} />);
+    await dragIntoDropzone(CIVITAI_URL);
+
+    await vi.waitFor(() => expect(auth.openLoginPopup).toHaveBeenCalledTimes(1));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  // Starts an upload and hands back the control that finishes it.
+  async function startUpload() {
+    let finish!: () => void;
+    auth.uploadConsumerBlob.mockReturnValue(
+      new Promise((resolve) => {
+        finish = () => resolve({ url: ORCH_URL, available: true });
+      })
+    );
+    await dragIntoDropzone(CIVITAI_URL);
+    await vi.waitFor(() => expect(auth.uploadConsumerBlob).toHaveBeenCalled());
+    return async () => {
+      finish();
+      await new Promise((r) => setTimeout(r, 50));
+    };
+  }
+
+  test('a late upload does not overwrite a newer choice', async () => {
+    const onChange = vi.fn();
+    const { rerender } = await renderWithProviders(
+      <VideoInput value={undefined} onChange={onChange} />
+    );
+    const finishUpload = await startUpload();
+    await rerender(<VideoInput value={{ url: NON_ORCH_URL }} onChange={onChange} />);
+    await expect.element(page.getByTestId('edge-video')).toBeInTheDocument();
+
+    await finishUpload();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  test('a late upload does not land after the box is removed', async () => {
+    const onChange = vi.fn();
+    const { unmount } = await renderWithProviders(
+      <VideoInput value={undefined} onChange={onChange} />
+    );
+    const finishUpload = await startUpload();
+    await unmount();
+
+    await finishUpload();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  // ControlVideoInput's onChange spreads the entry it closed over, so an old one undoes edits.
+  test('the upload is reported to the current onChange, not the one it started with', async () => {
+    const first = vi.fn();
+    const latest = vi.fn();
+    const { rerender } = await renderWithProviders(
+      <VideoInput value={undefined} onChange={first} />
+    );
+    const finishUpload = await startUpload();
+    await rerender(<VideoInput value={undefined} onChange={latest} />);
+
+    await finishUpload();
+    expect(latest).toHaveBeenCalledWith({ url: ORCH_URL, metadata: undefined });
+    expect(first).not.toHaveBeenCalled();
   });
 });

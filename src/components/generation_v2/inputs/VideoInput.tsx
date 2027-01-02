@@ -4,7 +4,8 @@
  * A form input component for uploading/selecting a video with metadata.
  * Uses trpc to fetch video metadata (fps, dimensions, duration) when a video URL is provided.
  * Includes a dropzone for uploading new videos.
- * For videos already from orchestrator URLs, no re-upload is needed.
+ * For videos already from orchestrator URLs, no re-upload is needed. A video address on a Civitai
+ * media host is uploaded like a dropped file; any other address is used as given.
  *
  * Value format: { url: string, metadata?: VideoMetadata } | undefined
  */
@@ -29,13 +30,16 @@ import type { DragEvent } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EdgeVideo } from '~/components/EdgeMedia/EdgeVideo';
 import { useSignInToUpload } from '~/components/Login/useSignInToUpload';
+import { env } from '~/env/client';
 import { isOrchestratorUrl, maxVideoFileSize } from '~/server/common/constants';
 import { VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
+import { isMediaHost } from '~/shared/utils/media-host';
 import { TimeSpan } from '@civitai/orchestration-client';
 import { trpc } from '~/utils/trpc';
 import { getVideoData } from '~/utils/media-preprocessors';
 import { formatByteLimit } from '~/utils/number-helpers';
 import { uploadConsumerBlob } from '~/utils/consumer-blob-upload';
+import { fetchBlob, MEDIA_IDLE_TIMEOUT_MS } from '~/utils/file-utils';
 
 // =============================================================================
 // Types
@@ -68,6 +72,49 @@ export interface VideoInputProps extends Omit<InputWrapperProps, 'children' | 'o
   urlPlaceholder?: string;
   /** Hint text below URL input (only used when layout='url-input') */
   urlHint?: string;
+}
+
+// =============================================================================
+// Video addresses
+// =============================================================================
+
+// The image CDN and the storage hosts it redirects to.
+const CIVITAI_MEDIA_HOSTS = ['image.civitai.com', 'blobs-b2.civitai.com', 'image-b2.civitai.com'];
+
+function shouldUploadAddress(url: string) {
+  if (isOrchestratorUrl(url)) return false;
+  if (isMediaHost(url, env.NEXT_PUBLIC_IMAGE_LOCATION)) return true;
+  try {
+    const { protocol, host } = new URL(url);
+    return protocol === 'https:' && CIVITAI_MEDIA_HOSTS.includes(host);
+  } catch {
+    return false;
+  }
+}
+
+function assertVideoSize(size: number) {
+  if (size > maxVideoFileSize)
+    throw new Error(`Video must be smaller than ${formatByteLimit(maxVideoFileSize)}`);
+}
+
+async function loadVideo(url: string) {
+  // Posted videos can be far over the limit, so ask for the size before downloading. An
+  // unanswered HEAD is not a failure: the download below decides.
+  const head = await fetch(url, {
+    method: 'HEAD',
+    credentials: 'omit',
+    signal: AbortSignal.timeout(MEDIA_IDLE_TIMEOUT_MS),
+  }).catch(() => null);
+  assertVideoSize(Number(head?.headers.get('content-length')));
+
+  const blob = await fetchBlob(url, undefined, {
+    requireOk: true,
+    idleTimeoutMs: MEDIA_IDLE_TIMEOUT_MS,
+  }).catch(() => null);
+  if (!blob) throw new Error('Failed to load the video from that address');
+  if (!VIDEO_MIME_TYPE.some((type) => type === blob.type))
+    throw new Error('That address is not an MP4 or WebM video');
+  return blob;
 }
 
 // =============================================================================
@@ -165,44 +212,83 @@ export function VideoInput({
     }
   }, [isFromOrchestrator, videoUrl, serverMetadata, videoDimensions, value?.metadata, onChange]);
 
-  // Handle file drop - upload to orchestrator
-  const handleDrop = useCallback(
-    async (files: File[]) => {
-      if (files.length === 0) return;
+  // An upload can take a while, and a parent's onChange may close over its other fields.
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  });
 
+  const uploadRef = useRef<{ controller: AbortController; fromAddress: boolean }>();
+
+  // A value set while an upload runs is the newer choice, so the upload's result is dropped.
+  useEffect(() => {
+    uploadRef.current?.controller.abort();
+    setIsUploading(false);
+  }, [videoUrl]);
+
+  // A dropped file still lands after the form unmounts (e.g. on the queue tab); an address does not.
+  useEffect(
+    () => () => {
+      if (uploadRef.current?.fromAddress) uploadRef.current.controller.abort();
+    },
+    []
+  );
+
+  const uploadVideo = useCallback(
+    async (source: File | string) => {
       if (requireSignIn()) return;
-      const file = files[0];
 
-      // Check file size
-      if (file.size > maxVideoFileSize) {
-        setUploadError(`Video must be smaller than ${formatByteLimit(maxVideoFileSize)}`);
-        return;
-      }
+      uploadRef.current?.controller.abort();
+      const controller = new AbortController();
+      uploadRef.current = { controller, fromAddress: typeof source === 'string' };
+      const { signal } = controller;
 
       setIsUploading(true);
       setUploadError(null);
 
       try {
+        const file = typeof source === 'string' ? await loadVideo(source) : source;
+        if (signal.aborted) return;
+        assertVideoSize(file.size);
+
         // Upload directly to orchestrator using presigned URL
         const blob = await uploadConsumerBlob(file);
+        if (signal.aborted) return;
 
         if (blob.blockedReason || !blob.available || !blob.url) {
           throw new Error(blob.blockedReason ?? 'Video upload failed');
         }
 
         // Set the orchestrator URL - metadata will be fetched via trpc query
-        onChange?.({
+        onChangeRef.current?.({
           url: blob.url,
           metadata: undefined,
         });
       } catch (err) {
-        setUploadError(err instanceof Error ? err.message : 'Failed to upload video');
+        if (!signal.aborted)
+          setUploadError(err instanceof Error ? err.message : 'Failed to upload video');
       } finally {
-        setIsUploading(false);
+        if (!signal.aborted) setIsUploading(false);
       }
     },
-    [onChange, requireSignIn]
+    [requireSignIn]
   );
+
+  const handleDrop = useCallback(
+    async (files: File[]) => {
+      if (files.length > 0) await uploadVideo(files[0]);
+    },
+    [uploadVideo]
+  );
+
+  function handleAddress(url: string) {
+    if (shouldUploadAddress(url)) {
+      void uploadVideo(url);
+      return;
+    }
+    setUploadError(null);
+    onChange?.({ url, metadata: undefined });
+  }
 
   // Handle remove video
   const handleRemove = useCallback(() => {
@@ -229,9 +315,8 @@ export function VideoInput({
   function submitUrl(url: string) {
     const trimmed = url.trim();
     if (!trimmed) return;
-    setUploadError(null);
     setUrlValue('');
-    onChange?.({ url: trimmed, metadata: undefined });
+    handleAddress(trimmed);
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -266,8 +351,7 @@ export function VideoInput({
 
     const url = e.dataTransfer.getData('text/uri-list');
     if (url?.length) {
-      setUploadError(null);
-      onChange?.({ url, metadata: undefined });
+      handleAddress(url);
       return;
     }
 
@@ -340,12 +424,10 @@ export function VideoInput({
           // Default layout: Mantine Dropzone with icon + text
           <Dropzone
             onDrop={handleDrop}
-            onDropCapture={async (e: DragEvent) => {
+            onDropCapture={(e: DragEvent) => {
+              if (disabled || isUploading) return;
               const url = e.dataTransfer.getData('text/uri-list');
-              if (url?.length) {
-                setUploadError(null);
-                onChange?.({ url, metadata: undefined });
-              }
+              if (url?.length) handleAddress(url);
             }}
             accept={VIDEO_MIME_TYPE}
             maxFiles={1}
