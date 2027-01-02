@@ -1,7 +1,10 @@
 import type { ReactElement } from 'react';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import { imageDetailMainImageUrl } from '~/components/Image/DetailV2/image-detail-main-media';
+import {
+  imageDetailMainImage,
+  imageDetailMainImageUrl,
+} from '~/components/Image/DetailV2/image-detail-main-media';
 import { env } from '~/env/client';
 import { renderWithProviders } from '../../../../test/component-setup';
 
@@ -34,10 +37,15 @@ vi.mock('~/components/ImageHash/ImageHash', async (o) => ({
   ...(await o<object>()),
   MediaHash: () => null,
 }));
+// Every flag off unless a test switches one on (reset after each).
+const flags = vi.hoisted(() => ({ current: {} as Record<string, boolean> }));
 vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
   ...(await o<object>()),
-  useFeatureFlags: () => ({}),
+  useFeatureFlags: () => flags.current,
 }));
+afterEach(() => {
+  flags.current = {};
+});
 
 import { ImageDetailCarousel } from '~/components/Image/DetailV2/ImageDetailCarousel';
 
@@ -54,7 +62,7 @@ const image = (overrides: { id: number; name: string | null; url: string }) => (
 
 const noop = () => undefined;
 
-async function renderedSrc(img: ReturnType<typeof image>) {
+async function renderedImg(img: ReturnType<typeof image>) {
   await page.viewport(1200, 800);
   renderWithProviders(
     <div style={{ width: 400, height: 300, display: 'flex' }}>
@@ -72,6 +80,11 @@ async function renderedSrc(img: ReturnType<typeof image>) {
     if (!found) throw new Error('no <img> yet');
     return found;
   });
+  return element;
+}
+
+async function renderedSrc(img: ReturnType<typeof image>) {
+  const element = await renderedImg(img);
   // A `srcset` would let the browser pick a candidate the preload's `href` is not.
   expect(element.getAttribute('srcset')).toBeNull();
   return element.getAttribute('src');
@@ -93,6 +106,35 @@ describe('the carousel’s main <img> requests the URL the shell preloads', () =
     const src = await renderedSrc(img);
     expect(src).toBe(expected);
     expect(src).toBe(imageDetailMainImageUrl(img));
+  });
+});
+
+describe('imageDetailOptimizedMain on: the <img> requests the variant the shell preloads', () => {
+  test('a 1024 px image: the 800 px variant, at density 800/1024, with no inline maxWidth', async () => {
+    flags.current = { imageDetailOptimizedMain: true };
+    const img = {
+      ...image({ id: 4105, name: 'Tall Portrait.png', url: 'key-4105' }),
+      width: 1024,
+      height: 1536,
+    };
+    const element = await renderedImg(img);
+    const url = edge('key-4105', 'width=800,optimized=true', 'Tall Portrait.jpeg');
+    const srcSet = `${edge(
+      'key-4105',
+      'width=800,optimized=true',
+      'Tall%20Portrait.jpeg'
+    )} 0.78125x`;
+    expect(element.getAttribute('src')).toBe(url);
+    expect(element.getAttribute('srcset')).toBe(srcSet);
+    expect(imageDetailMainImage(img, { optimized: true })).toEqual({ url, srcSet });
+    // EdgeImage's `maxWidth: <width>` would beat `max-w-full` and clip the image.
+    expect(element.style.maxWidth).toBe('');
+  });
+
+  test('a 400 px image keeps its original, with no srcset', async () => {
+    flags.current = { imageDetailOptimizedMain: true };
+    const img = image({ id: 4106, name: 'Small.png', url: 'key-4106' });
+    expect(await renderedSrc(img)).toBe(edge('key-4106', 'original=true', 'Small.jpeg'));
   });
 });
 

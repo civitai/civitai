@@ -16,6 +16,7 @@ import {
 import {
   adoptShellPageData,
   SHELL_MAIN_IMAGE_HEADER,
+  SHELL_MAIN_IMAGE_SRCSET_HEADER,
   SHELL_PAGE_DATA_REQUIRED_KEYS,
 } from '~/components/Shell/shell-page-data';
 import { imageDetailMainImageUrl } from '~/components/Image/DetailV2/image-detail-main-media';
@@ -40,6 +41,8 @@ const h = vi.hoisted(() => ({
   tokens: new Map<string, Record<string, unknown>>(),
   bootstrapFails: { current: false },
   flagOn: { current: true },
+  /** `imageDetailOptimizedMain`: off unless a test switches it on (reset before each). */
+  optimizedOn: { current: false },
   seeds: vi.fn(),
 }));
 
@@ -62,6 +65,7 @@ vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
   getFeatureFlagsAsync: vi.fn(async ({ req }: { req?: { headers: { host?: string } } }) => ({
     canViewNsfw: req?.headers.host === 'civitai.red' ? true : undefined,
     shellImages: h.flagOn.current ? true : undefined,
+    imageDetailOptimizedMain: h.optimizedOn.current ? true : undefined,
   })),
   getFliptGatedEligibility: vi.fn(() => ({})),
 }));
@@ -105,6 +109,7 @@ afterAll(() => {
 beforeEach(() => {
   procedureCalls.length = 0;
   h.flagOn.current = true;
+  h.optimizedOn.current = false;
   h.bootstrapFails.current = false;
   h.seeds.mockReset();
   h.seeds.mockImplementation(async (_req: unknown, session: { user?: unknown } | null) => {
@@ -398,6 +403,25 @@ describe('page-data main image preload URL', () => {
         name: 'Sunset Over Hills.png',
         type: 'image',
       })
+    );
+  });
+
+  it('a sized PG image, imageDetailOptimizedMain off: its original, and no srcset header', async () => {
+    const { res } = await fetchPageData({ user: USERS.viewer, imageId: 110, host: 'civitai.com' });
+    expect(mainImageUrlOf(res)).toBe(edge('media-110', 'original=true', 'Tall Portrait.jpeg'));
+    expect(res.getHeader(SHELL_MAIN_IMAGE_SRCSET_HEADER.toLowerCase())).toBeUndefined();
+  });
+
+  it('a sized PG image, imageDetailOptimizedMain on: the variant and its density srcset', async () => {
+    h.optimizedOn.current = true;
+    const { res } = await fetchPageData({ user: USERS.viewer, imageId: 110, host: 'civitai.com' });
+    expect(res.statusCode).toBe(200);
+    expect(mainImageUrlOf(res)).toBe(
+      edge('media-110', 'width=800,optimized=true', 'Tall Portrait.jpeg')
+    );
+    const srcSet = res.getHeader(SHELL_MAIN_IMAGE_SRCSET_HEADER.toLowerCase());
+    expect(srcSet === undefined ? undefined : decodeURIComponent(String(srcSet))).toBe(
+      `${edge('media-110', 'width=800,optimized=true', 'Tall%20Portrait.jpeg')} 0.78125x`
     );
   });
 

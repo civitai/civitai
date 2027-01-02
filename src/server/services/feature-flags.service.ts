@@ -397,6 +397,11 @@ const featureFlags = createFeatureFlags({
   // Opens `GET /api/page-data/images/[imageId]` (404 while off). `[]`: dark and fails CLOSED — the
   // moderator cohort is a Flipt rollout, never this static list.
   shellImages: { availability: [], fliptKey: 'shell-images' },
+  // `/images/[imageId]`: the main carousel image is one optimized, width-capped variant instead of
+  // the stored original, laid out at the original's size (`imageDetailMediaProps`); the shell's
+  // preload names the same variant. OFF = the original, as before. `[]`: dark and fails CLOSED —
+  // only the `image-detail-optimized-main` Flipt rollout turns it on.
+  imageDetailOptimizedMain: { availability: [], fliptKey: 'image-detail-optimized-main' },
   // The signed-in `/models/[id]` static shell (dark prototype): opens
   // `GET /api/page-data/models/[id]/[[...slug]]` (404 while off) and, from a private response, sets
   // the `civ-shell-models` route cookie that makes a request eligible for the shell. `[]`: dark and

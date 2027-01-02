@@ -18,7 +18,12 @@ import {
   resolveOptimized,
   snapWidthToCommonSize,
 } from '~/client-utils/cf-images-utils';
-import { getInferredMediaType, resolveEdgeUrl, toOriginalEdgeUrl } from '~/client-utils/edge-url';
+import {
+  densitySrcSet,
+  getInferredMediaType,
+  resolveEdgeUrl,
+  toOriginalEdgeUrl,
+} from '~/client-utils/edge-url';
 
 describe('snapWidthToCommonSize', () => {
   it('leaves widths that are exactly on the ladder unchanged', () => {
@@ -219,6 +224,39 @@ describe('getEdgeUrlSrcSet', () => {
   it('omits the attribute for a src the edge does not serve', () => {
     expect(getEdgeUrlSrcSet('https://example.test/a.png', { width: 800 })).toBeUndefined();
     expect(getEdgeUrlSrcSet('blob:whatever', { width: 800 })).toBeUndefined();
+  });
+});
+
+describe('densitySrcSet', () => {
+  // The browser's intrinsic width for a density candidate is its pixel width / the density, so
+  // these densities make an 800 px file lay out as 1024, a 1600 px one as 4000, and so on.
+  const VARIANT_URL = 'https://image.test/key/width=800/a.jpeg';
+  it.each([
+    [800, 1024, `${VARIANT_URL} 0.78125x`],
+    [1600, 4000, `${VARIANT_URL} 0.4x`],
+    [1200, 1200, `${VARIANT_URL} 1x`],
+    // 1200 / 1216 = 0.98684210…: floored to 6 decimals, never rounded up.
+    [1200, 1216, `${VARIANT_URL} 0.986842x`],
+    // 450 / 449 = 1.00222717…
+    [450, 449, `${VARIANT_URL} 1.002227x`],
+  ])('%i px shown as %i px', (variantWidth, displayWidth, expected) => {
+    expect(densitySrcSet(VARIANT_URL, variantWidth, displayWidth)).toBe(expected);
+  });
+
+  it('escapes whitespace in the URL, as a srcset candidate needs', () => {
+    expect(densitySrcSet('https://image.test/key/width=800/Field at Dawn.jpeg', 800, 1024)).toBe(
+      'https://image.test/key/width=800/Field%20at%20Dawn.jpeg 0.78125x'
+    );
+  });
+
+  it.each([
+    [0, 1024],
+    [800, 0],
+    [800, Number.NaN],
+    // A density that floors to 0 is not a valid descriptor.
+    [1, 10_000_000],
+  ])('none for %s px shown as %s px', (variantWidth, displayWidth) => {
+    expect(densitySrcSet(VARIANT_URL, variantWidth, displayWidth)).toBeUndefined();
   });
 });
 

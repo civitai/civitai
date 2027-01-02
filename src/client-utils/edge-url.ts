@@ -147,6 +147,24 @@ export function getEdgeUrlSrcSet(src: string, options: Omit<EdgeUrlProps, 'src'>
 }
 
 /**
+ * A one-candidate `srcset` that serves `url` — a variant `variantWidth` px wide — at the intrinsic
+ * width of a `displayWidth` px image: `"<url> <variantWidth / displayWidth>x"`.
+ *
+ * For a page whose layout is sized by the `<img>`'s natural width (the source's), so that swapping
+ * in a smaller file leaves the rendered box exactly as it was: the browser divides the file's
+ * pixel width by the density. The density is floored to 6 decimals, computed from integers so an
+ * exact ratio is exact, and never written in exponent form. `undefined` for a width that is not a
+ * positive number. The URL is escaped as `getEdgeUrlSrcSet`'s candidates are (`srcSetSafe`).
+ */
+export function densitySrcSet(url: string, variantWidth: number, displayWidth: number) {
+  if (!(variantWidth > 0) || !(displayWidth > 0)) return undefined;
+  const micro = Math.floor((variantWidth * 1_000_000) / displayWidth);
+  if (micro < 1) return undefined; // "0x" is not a valid descriptor
+  const density = (micro / 1_000_000).toFixed(6).replace(/\.?0+$/, '');
+  return `${srcSetSafe(url)} ${density}x`;
+}
+
+/**
  * The widest ladder rung above `base` that exceeds neither `SRCSET_DPR * base` nor the source.
  *
  * NOT `snapWidthToCommonSize(base * SRCSET_DPR)`: that rounds UP when 2x lands between rungs, so a

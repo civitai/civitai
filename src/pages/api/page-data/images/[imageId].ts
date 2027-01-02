@@ -143,6 +143,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       mainImage,
       viewer: session?.user,
       canViewNsfw: !!flags.canViewNsfw,
+      optimized: !!flags.imageDetailOptimizedMain,
     });
     syncShellRouteCookie(req, res, 'images', !!session?.user, { refresh: true });
     flushShellPageDataHeaders(res, mainImageUrl);
