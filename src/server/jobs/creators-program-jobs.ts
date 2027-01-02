@@ -140,6 +140,13 @@ async function getInviteExclusions() {
   return new Set([...PROTECTED_USER_IDS, ...stored.data]);
 }
 
+/**
+ * The month before the one being closed. Counted from 12 hours ago so that a rerun after midnight
+ * UTC gets the same month as the scheduled run; a rerun after noon on the 1st gets the next one.
+ */
+export const getInviteMonth = (now = new Date()) =>
+  dayjs.utc(now).subtract(12, 'hours').subtract(1, 'months').toDate();
+
 type TipaltiInviteDeps = {
   getParticipants: () => Promise<{ userId: number }[]>;
   getBalances: (userIds: number[]) => Promise<{ accountId: number; balance: number }[]>;
@@ -217,7 +224,7 @@ export const creatorsProgramInviteTipalti = createJob(
     if (!availability.isAvailable) return;
 
     await inviteCreatorsToTipalti({
-      getParticipants: () => getPoolParticipantsV2(dayjs().subtract(1, 'months').toDate(), true),
+      getParticipants: () => getPoolParticipantsV2(getInviteMonth(), true),
       getBalances: (accountIds) =>
         getAccountsBalances({ accountIds, accountTypes: ['cashSettled'] }),
       createPayee: createTipaltiPayee,

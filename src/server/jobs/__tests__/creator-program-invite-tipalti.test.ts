@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { constants } from '~/server/common/constants';
-import { inviteCreatorsToTipalti } from '~/server/jobs/creators-program-jobs';
+import { getInviteMonth, inviteCreatorsToTipalti } from '~/server/jobs/creators-program-jobs';
 import { createTipaltiPayee } from '~/server/services/user-payment-configuration.service';
 
 const tipalti = { createPayee: vi.fn(), createPayeeInvitation: vi.fn() };
@@ -51,6 +51,17 @@ beforeEach(() => {
   dbMock.dbRead.userPaymentConfiguration.findFirst.mockResolvedValue(null);
 });
 
+describe('getInviteMonth', () => {
+  it.each([
+    ['scheduled run', '2027-01-31T23:50:00Z', '2026-12'],
+    ['rerun after midnight', '2027-02-01T00:10:00Z', '2026-12'],
+    ['scheduled run in a short month', '2027-02-28T23:50:00Z', '2027-01'],
+    ['rerun after a short month', '2027-03-01T00:10:00Z', '2027-01'],
+  ])('%s', (_, now, month) => {
+    expect(getInviteMonth(new Date(now)).toISOString().slice(0, 7)).toBe(month);
+  });
+});
+
 describe('creators-program-invite-tipalti', () => {
   it('never invites the official account', async () => {
     settledCash({ [OFFICIAL]: 1_000_000, [CREATOR]: 6_000 });
@@ -85,7 +96,7 @@ describe('creators-program-invite-tipalti', () => {
   it('finishes without a payee lookup when nobody is over the minimum', async () => {
     settledCash({ [CREATOR]: 5_000 });
     await run();
-    // Postgres rejects the `IN ()` an empty list would produce.
+    // `Prisma.join` throws on an empty list.
     expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
     expect(invited()).toEqual([]);
   });
