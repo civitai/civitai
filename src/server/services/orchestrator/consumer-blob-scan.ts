@@ -111,7 +111,7 @@ export type ArchiveExtractionOutput = {
     | {
         size?: number | null;
         mediaType?: string | null;
-        blob?: { nsfwLevel?: string | null; blockedReason?: string | null } | null;
+        blob?: { nsfwLevel?: string | null } | null;
       }[]
     | null;
   rejected?: { reason?: string | null }[] | null;
@@ -124,8 +124,7 @@ export function extractionIssue(
   step: { status?: string; output?: ArchiveExtractionOutput | null } | undefined
 ): ExtractionIssue | undefined {
   const reasons = new Set(step?.output?.rejected?.map((entry) => entry?.reason));
-  if (reasons.has('blocked') || step?.output?.entries?.some((entry) => entry.blob?.blockedReason))
-    return 'blocked';
+  if (reasons.has('blocked')) return 'blocked';
   if (reasons.has('limitExceeded')) return 'tooManyFiles';
   const unrated = step?.output?.entries?.some(
     (entry) => entry.mediaType !== 'text' && !entry.blob?.nsfwLevel

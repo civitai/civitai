@@ -950,7 +950,7 @@ describe('healStalledTrainingDataScans', () => {
   });
 });
 
-// Deliberate wording: it gives no reason. Ask before changing it.
+// Deliberate wording: ask before changing it.
 it('tells the owner of a refused zip only that it cannot be published', () => {
   expect(TRAINING_DATA_REFUSED).toBe("This zip can't be published.");
 });

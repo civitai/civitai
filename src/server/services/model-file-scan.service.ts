@@ -268,12 +268,13 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     return;
   }
 
-  // A refused dataset is settled: another scan of it that ended without a verdict changes nothing.
+  // A refused dataset is settled: only a Success or a Danger from another scan replaces it.
   if (
     isTrainingData &&
     file.virusScanResult === ScanResultCode.Error &&
     file.virusScanMessage === TRAINING_DATA_REFUSED &&
-    outcome.virusScan?.result === ScanResultCode.Pending
+    (outcome.virusScan?.result === ScanResultCode.Pending ||
+      outcome.virusScan?.result === ScanResultCode.Error)
   )
     return;
 

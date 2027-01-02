@@ -2510,20 +2510,6 @@ describe('model-file-scan.service', () => {
           }
         );
 
-        it('refuses a zip whose entry is blocked on its blob', async () => {
-          const extracted = extraction([1024]);
-          scanned({ scannedFileCount: 1 }, undefined, {
-            ...extracted,
-            output: {
-              entries: [
-                { ...extracted.output.entries[0], blob: { nsfwLevel: 'pg', blockedReason: 'x' } },
-              ],
-              rejected: [],
-            },
-          });
-          expect(await written('succeeded')).toEqual({ ...REFUSED, issue: 'blocked' });
-        });
-
         it('refuses a blocked entry when the virus scan did not finish', async () => {
           listed('failed', ['blocked'], 'pg', { status: 'failed' });
           expect(await written('failed')).toEqual({ ...REFUSED, issue: 'blocked' });
@@ -2561,6 +2547,8 @@ describe('model-file-scan.service', () => {
             });
           listed('failed', [], null);
           stored(REFUSED.message);
+          await deliver('failed');
+          mockExtractionFailedTooOften.mockResolvedValueOnce(true);
           await deliver('failed');
           expect(mockDbWrite.modelFile.update).not.toHaveBeenCalled();
 
