@@ -19,7 +19,8 @@ export async function caseAlertTest(): Promise<CaseAlertTestResult> {
   const at = new Date().toISOString();
   const result = await filingAlert(
     'TEST: takedown alert, please ignore',
-    'This is a test of the takedown alert email. No case needs attention.'
+    'This is a test of the takedown alert email. No case needs attention.',
+    { copyLegal: true }
   ).then(
     (): CaseAlertTestResult => ({ at, sent: true }),
     (e: { name?: string; code?: string; responseCode?: number }): CaseAlertTestResult => ({

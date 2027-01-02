@@ -57,5 +57,15 @@ describe('listFiledCases', () => {
       '2026-11-23T10:00:00.000Z'
     );
     expect(JSON.stringify(rows)).not.toContain('claimant@example.com');
+
+    // A later notice must not hide a receipt that failed.
+    await pg.query(
+      `INSERT INTO case_notice (case_id, target_key, notice_id, recipient_role, recipient_address, address_hash, subject_snapshot, body_snapshot, status)
+       SELECT id, 0, n.notice, 'claimant', 'claimant@example.com', 'h', 's', 'b', n.status
+       FROM case_record, (VALUES (1, 'receipt', 'failed'), (2, 'decision', 'sent')) AS n(ord, notice, status)
+       WHERE public_ref = $1 ORDER BY n.ord`,
+      [plain.publicRef]
+    );
+    expect((await listFiledCases({ db }))[1].receipt).toBe('failed');
   });
 });

@@ -1,22 +1,14 @@
 import { sql } from 'kysely';
-import { caseLabel } from './case-alert';
+import { caseLabel, type CaseAlertSend } from './case-alert';
 import { intimateDeadline } from './case-clocks';
 import { isLateInfoSql } from './case-decide';
 import { onThreshold, type CasesDb } from './cases.db';
-import { DMCA_COUNTER_NOTICE, INTIMATE_IMAGE_REMOVAL } from './process-keys';
+import { INTIMATE_IMAGE_REMOVAL, LEGAL_COPY_PROCESSES } from './process-keys';
 
 /** A case is emailed about at most this often, so a party can't flood the inbox. */
 const GAP_MS = 60 * 60 * 1000;
 /** An intimate-image entry nobody has marked reviewed is emailed a second time after this long. */
 const REMIND_AFTER_MS = 24 * 60 * 60 * 1000;
-
-const COPY_LEGAL = [INTIMATE_IMAGE_REMOVAL, DMCA_COUNTER_NOTICE];
-
-export type InfoAlertSend = (
-  subject: string,
-  text: string,
-  options: { copyLegal: boolean }
-) => Promise<unknown>;
 
 type EntryKind = 'new' | 'reminder';
 const SENT_EVENT = { new: 'info-alerted', reminder: 'info-reminded' } as const;
@@ -44,7 +36,7 @@ export const infoAlertUnsentSql = (caseId: unknown) => sql<boolean>`EXISTS (
  */
 export async function sendInfoAlerts(
   db: CasesDb,
-  send: InfoAlertSend,
+  send: CaseAlertSend,
   { at, copyLegal }: { at: Date; copyLegal: boolean }
 ): Promise<{ alerted: number; unsent: number }> {
   const before = (ms: number) =>
@@ -75,7 +67,7 @@ export async function sendInfoAlerts(
       .where('c.source', '!=', 'import')
       .where('c.import_batch_id', 'is', null)
       .where('c.is_test', '=', false)
-      .where('c.process_key', copyLegal ? 'in' : 'not in', COPY_LEGAL)
+      .where('c.process_key', copyLegal ? 'in' : 'not in', LEGAL_COPY_PROCESSES)
       .where(
         sql<boolean>`((
           NOT ${marked(SENT_EVENT.new)} AND (${unread} OR ${owed('e')})

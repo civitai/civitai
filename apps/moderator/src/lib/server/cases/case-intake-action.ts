@@ -7,14 +7,20 @@ import { mintAccessToken } from '@civitai/db-queries/access-token';
 import { sql } from 'kysely';
 import { casesDb, type CasesDb } from './cases.db';
 import { enabledDefinition } from './definitions';
-import { filingAlertKind, markFilingAlerted } from './filing-alert';
+import {
+  ALERTED_FORMS,
+  filingAlertCopiesLegal,
+  filingAlertKind,
+  markFilingAlerted,
+  NO_RECEIPT_LINE,
+} from './filing-alert';
 import { fileIntakeCase, IntakeRefusedError, submitterRole } from './intake';
 import { checkIntakeValues } from './intake-values';
 import { createIntakeRateLimit } from './intake-rate-limit';
 import { noticeTime, renderNotice } from './notice-render';
 import { defaultSendDeps, hashAddress, sendNotice, type SendDeps } from './send-notice';
 import { verifyTurnstile } from './turnstile';
-import { filingAlert } from './case-alert';
+import { filingAlert, type CaseAlertSend } from './case-alert';
 
 /** How long a party's link opens their case. */
 export const PARTY_LINK_DAYS = 365;
@@ -56,7 +62,7 @@ export type CaseIntakeDeps = {
     receipt?: string;
     outcome?: string;
   }) => void;
-  alert: (subject: string, text: string) => Promise<unknown>;
+  alert: CaseAlertSend;
   background: (work: Promise<unknown>) => void;
   now?: () => Date;
   /** Receipts one address gets in a day; null is no cap. Defaults to RECEIPTS_PER_ADDRESS_PER_DAY. */
@@ -118,35 +124,63 @@ export async function caseIntake(
       .catch(() => undefined);
     return done(unsent ? 'error' : 'duplicate');
   }
-  // The case reference only: nothing the submitter wrote goes in an alert.
-  const alert =
-    alertKind === 'minor'
-      ? {
-          subject: `Minor flagged on takedown case ${filed.publicRef}`,
-          text: `A ${def.title} request filed as ${filed.publicRef} says the person shown is or was under 18.`,
-          kind: alertKind,
-          unsent: 'minor-alert-unsent',
-        }
-      : alertKind === 'filing'
-      ? {
-          subject: `Intimate image request filed: ${filed.publicRef}`,
-          text: `A ${def.title} request was filed as ${filed.publicRef}.`,
-          kind: alertKind,
-          unsent: 'filing-alert-unsent',
-        }
-      : null;
-  if (alert)
+  const receipt = await queueReceipt(def, { ...filed, receivedAt }, deps);
+  if (alertKind) {
+    const about =
+      alertKind === 'minor'
+        ? {
+            subject: `Minor flagged on takedown case ${filed.publicRef}`,
+            text: `A ${def.title} request filed as ${filed.publicRef} says the person shown is or was under 18.`,
+          }
+        : {
+            subject: `${ALERTED_FORMS[def.key]} filed: ${filed.publicRef}`,
+            text: `A new case was filed as ${filed.publicRef} (${def.title}).`,
+          };
+    // Nothing the submitter wrote goes in an alert.
+    const text = [about.text, RECEIPT_LINE[receipt]].filter(Boolean).join('\n');
     deps.background(
-      deps.alert(alert.subject, alert.text).then(
-        () => markFilingAlerted(deps.db, [{ caseId: filed.caseId, kind: alert.kind }]),
-        (e) => recordEvent(deps.db, filed.caseId, alert.unsent, (e as Error)?.name || 'Error')
-      )
+      deps
+        .alert(about.subject, text, { copyLegal: filingAlertCopiesLegal(alertKind, def.key) })
+        .then(
+          () => markFilingAlerted(deps.db, [{ caseId: filed.caseId, kind: alertKind }]),
+          (e) =>
+            recordEvent(
+              deps.db,
+              filed.caseId,
+              `${alertKind}-alert-unsent`,
+              (e as Error)?.name || 'Error'
+            )
+        )
     );
-  if (!filed.address) return done('no-address');
+  }
+  return done(receipt);
+}
+
+/** What the filing alert adds when no receipt went. A queued one that fails later is not reported here. */
+const RECEIPT_LINE: Partial<Record<CaseIntakeResult['receipt'], string>> = {
+  'no-address': NO_RECEIPT_LINE,
+  'no-notice': NO_RECEIPT_LINE,
+  capped: NO_RECEIPT_LINE,
+  error: NO_RECEIPT_LINE,
+};
+
+/** Queues a new case's receipt. Never throws, so the filing alert always follows. */
+async function queueReceipt(
+  def: ProcessDefinition,
+  filed: {
+    caseId: number;
+    publicRef: string;
+    partyId: number;
+    address: string | null;
+    receivedAt: Date;
+  },
+  deps: CaseIntakeDeps
+): Promise<CaseIntakeResult['receipt']> {
+  if (!filed.address) return 'no-address';
 
   const role = submitterRole(def.key);
   const template = def.notices.find((n) => n.id === 'receipt' && n.recipientRole === role);
-  if (!template) return done('no-notice');
+  if (!template) return 'no-notice';
 
   try {
     const addressHash = hashAddress(filed.address);
@@ -170,18 +204,18 @@ export async function caseIntake(
         : deps.receiptsPerAddressPerDay;
     if ((perAddress !== null && recent >= perAddress) || lastHour >= RECEIPTS_PER_HOUR) {
       await recordUnsent(deps.db, filed.caseId, 'capped');
-      return done('capped');
+      return 'capped';
     }
 
     const token = await mintAccessToken(deps.mainDb, {
       resourceType: 'CaseParty',
       resourceId: filed.partyId,
       createdById: deps.systemUserId,
-      expiresAt: new Date(receivedAt.getTime() + PARTY_LINK_DAYS * 86_400_000),
+      expiresAt: new Date(filed.receivedAt.getTime() + PARTY_LINK_DAYS * 86_400_000),
     });
     const slots = {
       caseRef: filed.publicRef,
-      receivedAt: noticeTime(receivedAt),
+      receivedAt: noticeTime(filed.receivedAt),
       requestType: def.title,
       // In the fragment, so the token never reaches a server log or a Referer header. The stored
       // snapshot keeps a placeholder: only the token's hash is ever stored.
@@ -216,10 +250,10 @@ export async function caseIntake(
         (e) => recordUnsent(deps.db, filed.caseId, (e as Error)?.name || 'Error')
       )
     );
-    return done('queued');
+    return 'queued';
   } catch (e) {
     await recordUnsent(deps.db, filed.caseId, (e as Error)?.name || 'Error').catch(() => undefined);
-    return done('error');
+    return 'error';
   }
 }
 

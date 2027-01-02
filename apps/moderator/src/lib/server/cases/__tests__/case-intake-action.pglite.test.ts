@@ -44,6 +44,12 @@ const definition = processDefinitionSchema.parse({
     },
   ],
 });
+const counterNotice = {
+  ...definition,
+  key: 'dmca-counter-notice',
+  title: 'DMCA counter-notice',
+  notices: definition.notices.map((n) => ({ ...n, recipientRole: 'uploader' as const })),
+};
 const intimate = { ...definition, key: 'intimate-image-removal', title: 'Intimate image removal' };
 // The intimate-image form with its contact as free text, which is what lets a phone number through.
 const textContact = {
@@ -82,6 +88,7 @@ let verify: Mock<(token: string, ip: string) => Promise<{ hostname: string } | v
 let mint: { fail?: boolean };
 let pending: Promise<unknown>[];
 let alerts: string[][];
+let legalCopied: boolean[];
 
 beforeEach(async () => {
   ({ pg, db } = await casesPglite());
@@ -105,6 +112,7 @@ beforeEach(async () => {
   mint = {};
   pending = [];
   alerts = [];
+  legalCopied = [];
 });
 const settled = () => Promise.all(pending);
 
@@ -125,6 +133,8 @@ const deps = () => ({
       ? { versionId, definition }
       : key === intimate.key
       ? { versionId, definition: intimate }
+      : key === counterNotice.key
+      ? { versionId, definition: counterNotice }
       : key === textContact.key
       ? { versionId, definition: textContact }
       : null,
@@ -145,7 +155,10 @@ const deps = () => ({
   systemUserId: -1,
   log: () => undefined,
   background: (p: Promise<unknown>) => void pending.push(p),
-  alert: async (subject: string, text: string) => void alerts.push([subject, text]),
+  alert: async (subject: string, text: string, { copyLegal }: { copyLegal: boolean }) => {
+    alerts.push([subject, text]);
+    legalCopied.push(copyLegal);
+  },
   now: () => new Date('2026-11-20T16:05:00Z'),
 });
 const count = async (table: string) =>
@@ -242,7 +255,7 @@ describe('caseIntake', () => {
     expect(out.receipt).toBe('error');
     expect(send).not.toHaveBeenCalled();
     const ev = (
-      await pg.query<{ type: string }>("SELECT type FROM case_event WHERE type <> 'received'")
+      await pg.query<{ type: string }>("SELECT type FROM case_event WHERE type LIKE 'receipt%'")
     ).rows;
     expect(ev).toEqual([{ type: 'receipt-unsent' }]);
     // A resubmit must not read as an emailed receipt either.
@@ -358,13 +371,66 @@ describe('caseIntake', () => {
       if (typeof v === 'string') expect(alerts[0].join(' ')).not.toContain(v);
   });
 
-  it('alerts on every intimate-image filing with the reference only', async () => {
-    const out = await caseIntake(input({ processKey: intimate.key }), deps());
+  it.each([
+    [intimate.key, 'Intimate image request filed', true],
+    [definition.key, 'Copyright notice filed', false],
+    [counterNotice.key, 'Copyright counter-notice filed', true],
+  ])('alerts on every %s filing with the reference only', async (processKey, subject, legal) => {
+    const out = await caseIntake(input({ processKey }), deps());
     await settled();
+    expect(out.receipt).toBe('queued');
     expect(alerts).toHaveLength(1);
+    expect(alerts[0][0]).toBe(`${subject}: ${out.publicRef}`);
+    expect(alerts[0][1]).not.toMatch(/receipt|email/i);
+    expect(legalCopied).toEqual([legal]);
     expect(alerts[0].join(' ')).toContain(out.publicRef);
     for (const v of Object.values(values).flat())
       if (typeof v === 'string') expect(alerts[0].join(' ')).not.toContain(v);
+  });
+
+  it('says in the alert when no receipt went for want of an address', async () => {
+    const noEmail = {
+      ...definition,
+      fields: textContact.fields,
+    };
+    const { email: _email, ...rest } = values;
+    const out = await caseIntake(
+      input({ values: { ...rest, contact: '+1 555 010 0000', minor: true } }),
+      { ...deps(), definition: async () => ({ versionId, definition: noEmail }) }
+    );
+    await settled();
+    expect(out.receipt).toBe('no-address');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0][1]).toContain('Receipt not sent.');
+    expect(alerts[0][1]).not.toContain('555');
+    expect(legalCopied).toEqual([true]);
+  });
+
+  it('says in the alert when the receipt was capped, and a resubmit alerts nobody', async () => {
+    await fillReceipts();
+    expect((await caseIntake(input(), deps())).receipt).toBe('capped');
+    await caseIntake(input(), deps());
+    await settled();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0][1]).toContain('Receipt not sent.');
+  });
+
+  it('still alerts when the receipt could not be queued', async () => {
+    mint.fail = true;
+    expect((await caseIntake(input(), deps())).receipt).toBe('error');
+    await settled();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0][1]).toContain('Receipt not sent.');
+  });
+
+  it('says in the alert when the form has no receipt to send', async () => {
+    const out = await caseIntake(input(), {
+      ...deps(),
+      definition: async () => ({ versionId, definition: { ...definition, notices: [] } }),
+    });
+    await settled();
+    expect(out.receipt).toBe('no-notice');
+    expect(alerts[0][1]).toContain('Receipt not sent.');
   });
 
   // Intake and the tick together, over one database: what a claimant's filing really goes through.
@@ -383,6 +449,7 @@ describe('caseIntake', () => {
   it.each([
     ['minor-flagged', { values: { ...values, minor: true } }, 'minor-alert-unsent'],
     ['intimate-image', { processKey: intimate.key }, 'filing-alert-unsent'],
+    ['copyright notice', {}, 'filing-alert-unsent'],
   ])(
     'a %s alert whose first send fails goes out on the next clock check, once',
     async (_, more, unsent) => {
@@ -400,6 +467,16 @@ describe('caseIntake', () => {
     }
   );
 
+  it('says in a late alert when the receipt did not go either', async () => {
+    mint.fail = true;
+    await caseIntake(input(), {
+      ...deps(),
+      alert: async () => Promise.reject(new Error('SES down')),
+    });
+    await settled();
+    expect((await tickAt('2026-11-20T16:15:00Z'))[0]).toContain('Receipt not sent.');
+  });
+
   it.each([
     ['minor-flagged', { values: { ...values, minor: true } }],
     ['intimate-image', { processKey: intimate.key }],
@@ -411,7 +488,7 @@ describe('caseIntake', () => {
   });
 
   it('raises no alert for an ordinary request', async () => {
-    await caseIntake(input(), deps());
+    await caseIntake(contactInput('A@Example.com'), deps());
     await settled();
     expect((await pg.query('SELECT minor_flag FROM case_record')).rows).toEqual([
       { minor_flag: false },
