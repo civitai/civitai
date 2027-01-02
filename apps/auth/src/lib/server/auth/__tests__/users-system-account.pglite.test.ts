@@ -29,13 +29,14 @@ const {
   findOrCreateUser,
   findOrCreateUserByEmail,
   NoAccountForEmailError,
-  SystemAccountSignInError,
+  AccountSignInRefusedError,
 } = await import('../users');
 
 const PRELUDE = `
   CREATE TABLE "User" (
     "id" SERIAL PRIMARY KEY, "username" TEXT UNIQUE, "name" TEXT, "email" TEXT UNIQUE,
-    "emailVerified" TIMESTAMP, "image" TEXT, "meta" JSONB NOT NULL DEFAULT '{}'
+    "emailVerified" TIMESTAMP, "image" TEXT, "meta" JSONB NOT NULL DEFAULT '{}',
+    "deletedAt" TIMESTAMP
   );
   CREATE TABLE "Account" (
     "userId" INTEGER NOT NULL, "type" TEXT, "provider" TEXT NOT NULL,
@@ -98,7 +99,7 @@ afterEach(async () => {
   await pg.close();
 });
 
-describe('sign-in to a system account', () => {
+describe('sign-in to an account nobody may sign in to', () => {
   describe('an ordinary account on the same address (positive control)', () => {
     beforeEach(() => seedAccount({}));
 
@@ -114,16 +115,29 @@ describe('sign-in to a system account', () => {
     });
   });
 
-  describe('a system account', () => {
-    beforeEach(() => seedAccount({ systemAccount: true }));
+  describe.each([
+    ['a system account', () => seedAccount({ systemAccount: true })],
+    [
+      'a deleted account',
+      async () => {
+        await seedAccount({});
+        await pg.query(`UPDATE "User" SET "deletedAt" = now()`);
+      },
+    ],
+  ])('%s', (_name, seed) => {
+    beforeEach(async () => {
+      await seed();
+    });
 
     it('refuses a magic link to its inbox', async () => {
-      await expect(findOrCreateUserByEmail(EMAIL)).rejects.toBeInstanceOf(SystemAccountSignInError);
+      await expect(findOrCreateUserByEmail(EMAIL)).rejects.toBeInstanceOf(
+        AccountSignInRefusedError
+      );
     });
 
     it('refuses a verified OAuth identity on its address, without linking it', async () => {
       await expect(findOrCreateUser('google', verifiedProfile)).rejects.toBeInstanceOf(
-        SystemAccountSignInError
+        AccountSignInRefusedError
       );
       expect(await linkedAccounts()).toHaveLength(0);
     });
@@ -136,8 +150,35 @@ describe('sign-in to a system account', () => {
 
       await expect(
         findOrCreateUser('github', { providerAccountId: 'gh-1' })
-      ).rejects.toBeInstanceOf(SystemAccountSignInError);
+      ).rejects.toBeInstanceOf(AccountSignInRefusedError);
     });
+  });
+});
+
+describe('an account deleted while its sign-in is running', () => {
+  /** Deletes the account as soon as the sign-in makes the given write. */
+  const deleteAfter = (event: string) =>
+    pg.exec(`
+      CREATE FUNCTION delete_user() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN UPDATE "User" SET "deletedAt" = now() WHERE "deletedAt" IS NULL; RETURN NULL; END $$;
+      CREATE TRIGGER delete_user AFTER ${event} FOR EACH ROW EXECUTE FUNCTION delete_user();
+    `);
+
+  it('is refused by OAuth', async () => {
+    await seedAccount({});
+    await deleteAfter('INSERT ON "Account"');
+
+    await expect(findOrCreateUser('google', verifiedProfile)).rejects.toBeInstanceOf(
+      AccountSignInRefusedError
+    );
+  });
+
+  it('is refused by magic link', async () => {
+    await seedAccount({});
+    await pg.query(`UPDATE "User" SET "emailVerified" = NULL`);
+    await deleteAfter('UPDATE OF "emailVerified" ON "User"');
+
+    await expect(findOrCreateUserByEmail(EMAIL)).rejects.toBeInstanceOf(AccountSignInRefusedError);
   });
 });
 

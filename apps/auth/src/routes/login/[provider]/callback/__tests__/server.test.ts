@@ -23,7 +23,7 @@ vi.mock('$lib/server/auth/providers', async (importOriginal) => ({
   isStubProviderEnabled: () => false,
 }));
 vi.mock('$lib/server/auth/users', () => ({
-  SystemAccountSignInError: class SystemAccountSignInError extends Error {},
+  AccountSignInRefusedError: class AccountSignInRefusedError extends Error {},
   findOrCreateUser: h.findOrCreateUser,
   linkAccountToUser: h.linkAccountToUser,
   userExistsByEmail: vi.fn(async () => false),
@@ -46,7 +46,7 @@ vi.mock('$lib/server/axiom', () => ({ logToAxiom: h.logToAxiom }));
 
 import { GET } from '../+server';
 import { NO_PKCE_COOKIE } from '$lib/server/auth/providers';
-import { SystemAccountSignInError } from '$lib/server/auth/users';
+import { AccountSignInRefusedError } from '$lib/server/auth/users';
 import { lastMethodCookieName } from '$lib/server/auth/last-method';
 
 const LANDING = 'https://civitai.com/discord/link-role';
@@ -286,7 +286,7 @@ describe('remembering the sign-in method', () => {
   });
 
   it('records nothing when the account may not sign in', async () => {
-    h.findOrCreateUser.mockRejectedValue(new SystemAccountSignInError());
+    h.findOrCreateUser.mockRejectedValue(new AccountSignInRefusedError());
     const { run, cookies } = callback(
       { code: 'c-1', state: 'st-1' },
       loginJar,

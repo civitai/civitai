@@ -22,11 +22,11 @@ vi.mock('$lib/server/auth/email-tokens', () => ({
 }));
 vi.mock('$lib/server/auth/users', () => {
   class NoAccountForEmailError extends Error {}
-  class SystemAccountSignInError extends Error {}
+  class AccountSignInRefusedError extends Error {}
   return {
     findOrCreateUserByEmail: mocks.findOrCreateUserByEmail,
     NoAccountForEmailError,
-    SystemAccountSignInError,
+    AccountSignInRefusedError,
   };
 });
 vi.mock('$lib/server/auth/session', () => ({ establishSession: mocks.establishSession }));

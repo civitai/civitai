@@ -12,7 +12,7 @@ import { readLastMethod, rememberLastMethod } from '$lib/server/auth/last-method
 import { newAccountRefusal } from '$lib/server/auth/signup-rules';
 import {
   findOrCreateUserByEmail,
-  SystemAccountSignInError,
+  AccountSignInRefusedError,
   userExistsByEmail,
 } from '$lib/server/auth/users';
 import { loginsTotal } from '$lib/server/metrics';
@@ -61,7 +61,7 @@ export const actions: Actions = {
         lastMethod: readLastMethod(cookies),
       });
     } catch (e) {
-      if (e instanceof SystemAccountSignInError) return fail(403, { error: 'refused' as const });
+      if (e instanceof AccountSignInRefusedError) return fail(403, { error: 'refused' as const });
       throw e;
     }
     await establishSession(cookies, user, { returnUrl });
