@@ -16,6 +16,7 @@ import {
   createCrucibleHandler,
   createEntryPostHandler,
   dismissJudgingPairHandler,
+  restoreJudgingEntryHandler,
   getCrucibleByIdHandler,
   getCrucibleEntriesHandler,
   getFeaturedCrucibleHandler,
@@ -67,6 +68,7 @@ import {
   submitVoteSchema,
   toggleCrucibleFollowSchema,
   dismissJudgingPairSchema,
+  restoreJudgingEntrySchema,
 } from '~/server/schema/crucible.schema';
 import { getFollowedCrucibleIds } from '~/server/services/crucible-engagement.service';
 import { getCrucibleEventTags, setCrucibleEventTags } from '~/server/services/crucible.service';
@@ -171,6 +173,12 @@ export const crucibleRouter = router({
     .use(rateLimit(usageLimits('crucibles.judging-actions')))
     .input(dismissJudgingPairSchema)
     .mutation(dismissJudgingPairHandler),
+
+  restoreJudgingEntry: guardedProcedure
+    .use(isFlagProtected('crucible'))
+    .use(rateLimit(usageLimits('crucibles.judging-actions')))
+    .input(restoreJudgingEntrySchema)
+    .mutation(restoreJudgingEntryHandler),
 
   cancel: guardedProcedure
     .use(refuseImpersonatedMoney)

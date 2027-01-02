@@ -37,6 +37,7 @@ const {
   getJudgingPair,
   getJudgingProgress,
   RECORD_VOTED_PAIR_SCRIPT,
+  restoreJudgingEntry,
   submitVote,
   VOTE_OUTCOMES_SYS_FALLBACK_UNTIL,
 } = await import('~/server/services/crucible.service');
@@ -106,6 +107,7 @@ const useFakeRedis = () => {
         if (served === undefined || (served !== args[0] && !served.startsWith(`${args[0]}|`)))
           return 0;
         strings.delete(keys[0]);
+        if (args[2] === 'hide') return 1;
         const set = sets.get(keys[1]) ?? new Set<string>();
         sets.set(keys[1], set);
         set.add(args[0]);
@@ -915,6 +917,89 @@ describe('judge-side skip — pairs this judge’s own votes already decide', ()
     expect(processVote.mock.calls[0][4], 'Elo froze').toBe('loser');
     expect(await redisMock.sysRedis.hGetAll(getAnchorVotesKey(1, JUDGE))).toEqual({
       '10:20': '20',
+    });
+  });
+
+  describe('personal entry hides', () => {
+    it('rejects hiding an entry outside the served pair', () => {
+      expect(
+        dismissJudgingPairSchema.safeParse({
+          crucibleId: 1,
+          entryIds: [10, 20],
+          hiddenEntryId: 30,
+        }).success
+      ).toBe(false);
+    });
+
+    it('removes matchups for the judge who hid an entry and preserves their earlier vote', async () => {
+      const hidden: { judgeId: number; entryId: number }[] = [];
+      dbMock.dbWrite.crucibleEntryHide.createMany.mockImplementation(async ({ data }) => {
+        hidden.push(...data);
+        return { count: data.length };
+      });
+      dbMock.dbWrite.crucibleEntryHide.findMany.mockImplementation(async ({ where }) =>
+        hidden
+          .filter(
+            ({ judgeId }) => judgeId === where.judgeId && where.entry.crucibleId.in.includes(1)
+          )
+          .map(({ entryId }) => ({ entryId, entry: { crucibleId: 1 } }))
+      );
+      dbMock.dbWrite.crucibleEntryHide.deleteMany.mockImplementation(async ({ where }) => {
+        const index =
+          where.entry.crucibleId === 1
+            ? hidden.findIndex(
+                ({ judgeId, entryId }) => judgeId === where.judgeId && entryId === where.entryId
+              )
+            : -1;
+        if (index < 0) return { count: 0 };
+        hidden.splice(index, 1);
+        return { count: 1 };
+      });
+      onTestFinished(() => {
+        dbMock.dbWrite.crucibleEntryHide.createMany.mockReset();
+        dbMock.dbWrite.crucibleEntryHide.deleteMany.mockReset();
+        dbMock.dbWrite.crucibleEntryHide.findMany.mockResolvedValue([]);
+      });
+      const entries = [10, 20, 30, 40];
+      // The replica applies the exclusion supplied in fetchEntrySample's query.
+      dbMock.dbRead.$queryRaw.mockImplementation(async (sql, ...bindings) => {
+        const exclusion = sql.join('').includes('ce.id NOT IN') ? bindings.at(-2) : undefined;
+        return entries.filter((id) => !exclusion?.values?.includes(id)).map(rawEntry);
+      });
+      await judge(10, 40);
+      await redisMock.sysRedis.set(`${REDIS_SYS_KEYS.CRUCIBLE.SERVED_PAIR}:1:${JUDGE}`, '10:20');
+      await dismissJudgingPair({
+        crucibleId: 1,
+        entryIds: [10, 20],
+        hiddenEntryId: 10,
+        userId: JUDGE,
+      });
+      await expect(vote(10, 20)).rejects.toThrow('no longer available');
+      expect(processVote).toHaveBeenCalledTimes(1);
+
+      const progress = await getJudgingProgress({ crucibleId: 1, userId: JUDGE });
+      expect(progress).toMatchObject({
+        judgedPairs: 1,
+        remainingPairs: 3,
+        totalPairs: 4,
+        lastHiddenEntryId: 10,
+      });
+      const next = await serve();
+      expect(next).toHaveLength(2);
+      expect(next).not.toContain(10);
+      const other = await getJudgingProgress({ crucibleId: 1, userId: JUDGE + 1 });
+      expect(other).toMatchObject({ judgedPairs: 0, remainingPairs: 6, totalPairs: 6 });
+      const undo = (crucibleId: number, userId: number) =>
+        restoreJudgingEntry({ crucibleId, userId, entryId: 10 });
+      await expect(undo(1, JUDGE + 1)).resolves.toEqual({ restored: false });
+      await expect(undo(2, JUDGE)).resolves.toEqual({ restored: false });
+      await expect(undo(1, JUDGE)).resolves.toEqual({ restored: true });
+      expect(await getJudgingProgress({ crucibleId: 1, userId: JUDGE })).toMatchObject({
+        judgedPairs: 1,
+        remainingPairs: 5,
+        totalPairs: 6,
+        lastHiddenEntryId: undefined,
+      });
     });
   });
 

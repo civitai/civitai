@@ -3558,22 +3558,26 @@ local served = redis.call('GET', KEYS[1])
 if not served then return 0 end
 if served ~= ARGV[1] and string.sub(served, 1, #ARGV[1] + 1) ~= ARGV[1] .. '|' then return 0 end
 redis.call('DEL', KEYS[1])
-redis.call('SADD', KEYS[2], ARGV[1])
-redis.call('EXPIRE', KEYS[2], ARGV[2])
+if ARGV[3] ~= 'hide' then
+  redis.call('SADD', KEYS[2], ARGV[1])
+  redis.call('EXPIRE', KEYS[2], ARGV[2])
+end
 return 1`;
 
 /**
  * "Don't show again": the judge never gets this pair served again in this crucible. Only the pair
  * on their screen can be dismissed. It is not a vote, so ratings, vote counts and progress's
- * judged count are untouched.
+ * judged count are untouched. A personal hide claims the same pair and saves only the chosen entry.
  */
 export async function dismissJudgingPair({
   crucibleId,
   entryIds: [entryA, entryB],
+  hiddenEntryId,
   userId,
 }: {
   crucibleId: number;
   entryIds: [number, number];
+  hiddenEntryId?: number;
   userId: number;
 }) {
   const crucible = await dbRead.crucible.findUnique({
@@ -3595,14 +3599,39 @@ export async function dismissJudgingPair({
   const dismissed = Number(
     await sysRedis.eval(DISMISS_SERVED_PAIR_SCRIPT, {
       keys: [getServedPairKey(crucibleId, userId), getDismissedPairsKey(crucibleId, userId)],
-      arguments: [createPairKey(entryA, entryB), String(ttlSeconds)],
+      arguments: [
+        createPairKey(entryA, entryB),
+        String(ttlSeconds),
+        hiddenEntryId === undefined ? '' : 'hide',
+      ],
     })
   );
   if (!dismissed)
     throw throwBadRequestError(
       'This pair is no longer available. Please wait for the next pair to load.'
     );
+  if (hiddenEntryId !== undefined) {
+    await dbWrite.crucibleEntryHide.createMany({
+      data: [{ judgeId: userId, entryId: hiddenEntryId }],
+      skipDuplicates: true,
+    });
+  }
   return { dismissed: true };
+}
+
+export async function restoreJudgingEntry({
+  crucibleId,
+  entryId,
+  userId,
+}: {
+  crucibleId: number;
+  entryId: number;
+  userId: number;
+}) {
+  const { count } = await dbWrite.crucibleEntryHide.deleteMany({
+    where: { judgeId: userId, entryId, entry: { crucibleId } },
+  });
+  return { restored: count > 0 };
 }
 
 /**
@@ -3966,24 +3995,32 @@ export function countUnjudgedRemainingPairs(entryCount: number, maxVotesPerEntry
  */
 export function countJudgingProgress({
   entryIds,
+  hiddenEntryIds,
   judgeEntryVotes,
   votedPairKeys,
   decidedPairKeys,
   maxVotesPerEntry,
 }: {
   entryIds: number[];
+  hiddenEntryIds?: Set<number>;
   judgeEntryVotes: Record<string, string>;
   votedPairKeys: string[];
   decidedPairKeys: string[];
   maxVotesPerEntry: number;
 }) {
   const judgedPairs = countJudgedPairs({ entryIds, votedPairKeys });
+  const eligibleEntries = hiddenEntryIds
+    ? entryIds.filter((id) => !hiddenEntryIds.has(id))
+    : entryIds;
   const remainingPairs = countRemainingPairs({
-    entryIds,
+    entryIds: eligibleEntries,
     judgeEntryVotes,
     votedPairKeys: decidedPairKeys,
     maxVotesPerEntry,
   });
+  if (eligibleEntries.length !== entryIds.length)
+    return { judgedPairs, remainingPairs, totalPairs: judgedPairs + remainingPairs };
+
   const settledPairs = countJudgedPairs({ entryIds, votedPairKeys: decidedPairKeys }) - judgedPairs;
   const reachable = countUnjudgedRemainingPairs(entryIds.length, maxVotesPerEntry);
   const toGo = Math.max(remainingPairs, reachable - settledPairs - judgedPairs);
@@ -4013,7 +4050,27 @@ export type JudgingPairCount = {
   totalPairs: number;
   visibleEntries: number;
   judged: boolean;
+  lastHiddenEntryId?: number;
 };
+
+async function getHiddenJudgingEntries(userId: number, crucibleIds: number[]) {
+  // primary: the next pair and progress must both see a hide immediately after it is saved.
+  const rows = await dbWrite.crucibleEntryHide.findMany({
+    where: { judgeId: userId, entry: { crucibleId: { in: crucibleIds } } },
+    orderBy: [{ createdAt: 'desc' }, { entryId: 'desc' }],
+    select: { entryId: true, entry: { select: { crucibleId: true } } },
+  });
+  const byCrucible = new Map<number, Set<number>>();
+  for (const {
+    entryId,
+    entry: { crucibleId },
+  } of rows) {
+    const ids = byCrucible.get(crucibleId) ?? new Set<number>();
+    ids.add(entryId);
+    byCrucible.set(crucibleId, ids);
+  }
+  return byCrucible;
+}
 
 /**
  * Pairs left for one judge across several crucibles: the judge's Redis pair state for each, then one
@@ -4038,16 +4095,21 @@ export async function countJudgingPairs({
   const uniqueIds = [...new Set(crucibleIds)];
   if (!uniqueIds.length) return counts;
 
-  const judgeState = await Promise.all(
-    uniqueIds.map(async (id) => {
-      const [judgeEntryVotes, { voted, decided }] = await Promise.all([
-        sysRedis.hGetAll(getJudgeEntryVotesKey(id, userId)),
-        getJudgePairKeys(id, userId),
-      ]);
-      return { id, judgeEntryVotes, voted, decided };
-    })
-  );
-  const counted = judgedOnly ? judgeState.filter(({ decided }) => decided.length > 0) : judgeState;
+  const [hiddenByCrucible, judgeState] = await Promise.all([
+    getHiddenJudgingEntries(userId, uniqueIds),
+    Promise.all(
+      uniqueIds.map(async (id) => {
+        const [judgeEntryVotes, { voted, decided }] = await Promise.all([
+          sysRedis.hGetAll(getJudgeEntryVotesKey(id, userId)),
+          getJudgePairKeys(id, userId),
+        ]);
+        return { id, judgeEntryVotes, voted, decided };
+      })
+    ),
+  ]);
+  const counted = judgedOnly
+    ? judgeState.filter(({ id, decided }) => decided.length > 0 || hiddenByCrucible.has(id))
+    : judgeState;
   if (!counted.length) return counts;
 
   const entries = await dbRead.$queryRaw<{ crucibleId: number; id: number }[]>`
@@ -4065,9 +4127,12 @@ export async function countJudgingPairs({
 
   for (const { id: crucibleId, judgeEntryVotes, voted, decided } of counted) {
     const visible = entryIds.get(crucibleId) ?? [];
+    const hiddenEntryIds = hiddenByCrucible.get(crucibleId);
+    const lastHiddenEntryId = hiddenEntryIds?.values().next().value;
     counts.set(crucibleId, {
       ...countJudgingProgress({
         entryIds: visible,
+        hiddenEntryIds,
         judgeEntryVotes: (judgeEntryVotes ?? {}) as Record<string, string>,
         votedPairKeys: voted,
         decidedPairKeys: decided,
@@ -4075,6 +4140,7 @@ export async function countJudgingPairs({
       }),
       visibleEntries: visible.length,
       judged: voted.length > 0,
+      ...(lastHiddenEntryId === undefined ? {} : { lastHiddenEntryId }),
     });
   }
   return counts;
@@ -4116,7 +4182,13 @@ export const getJudgingProgress = async ({
   )
     throw throwNotFoundError('Crucible not found');
   if (crucible.status !== CrucibleStatus.Active || (crucible.endAt && crucible.endAt <= new Date()))
-    return { remainingPairs: 0, judgedPairs: 0, totalPairs: 0, votesUsedUp: false };
+    return {
+      remainingPairs: 0,
+      judgedPairs: 0,
+      totalPairs: 0,
+      votesUsedUp: false,
+      lastHiddenEntryId: undefined,
+    };
 
   const viewerLevel = getEffectiveBrowsingLevel({
     isGreen,
@@ -4134,6 +4206,7 @@ export const getJudgingProgress = async ({
     judgedPairs: counted?.judgedPairs ?? 0,
     totalPairs: counted?.totalPairs ?? 0,
     votesUsedUp: remainingPairs === 0 && (counted?.visibleEntries ?? 0) >= 2,
+    lastHiddenEntryId: counted?.lastHiddenEntryId,
   };
 };
 
@@ -4298,12 +4371,16 @@ export const getJudgingPair = async ({
     return null;
   }
 
-  const [redisElos, voteCounts, judgeEntryVotes, { decided }] = await Promise.all([
-    getAllEntryElos(crucibleId),
-    crucibleEloRedis.getAllVoteCounts(crucibleId),
-    sysRedis.hGetAll(getJudgeEntryVotesKey(crucibleId, userId)),
-    getJudgePairKeys(crucibleId, userId),
-  ]);
+  const [redisElos, voteCounts, judgeEntryVotes, { decided }, hiddenByCrucible] = await Promise.all(
+    [
+      getAllEntryElos(crucibleId),
+      crucibleEloRedis.getAllVoteCounts(crucibleId),
+      sysRedis.hGetAll(getJudgeEntryVotesKey(crucibleId, userId)),
+      getJudgePairKeys(crucibleId, userId),
+      getHiddenJudgingEntries(userId, [crucibleId]),
+    ]
+  );
+  const hiddenEntryIds = hiddenByCrucible.get(crucibleId);
   const votedPairs = new Set(decided);
   const judgeVotesOn = (entry: EntryForJudging) => Number(judgeEntryVotes?.[entry.id] ?? 0);
   const underJudgeCap = (entry: EntryForJudging) =>
@@ -4322,6 +4399,9 @@ export const getJudgingPair = async ({
   // Authors enter near-identical variants, so two entries by one author read to a judge as the
   // same clip twice. Such a pair is served only once no cross-author pair is left.
   const search = async (exclusions?: number[], avoidPairKeys: string[] = []) => {
+    const excluded = hiddenEntryIds
+      ? [...new Set([...hiddenEntryIds, ...(exclusions ?? [])])]
+      : exclusions;
     const unservable = avoidPairKeys.length
       ? new Set([...votedPairs, ...avoidPairKeys])
       : votedPairs;
@@ -4332,7 +4412,7 @@ export const getJudgingPair = async ({
         userId,
         SAMPLE_SIZE,
         visibleImage,
-        exclusions
+        excluded
       );
       const candidates = sample.filter(underJudgeCap).map(rate);
       const anchors = sample.filter((entry) => !underJudgeCap(entry)).map(rate);

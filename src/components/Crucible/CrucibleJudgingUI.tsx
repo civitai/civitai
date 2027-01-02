@@ -98,6 +98,7 @@ export type CrucibleJudgingUIProps = {
   onSkip: (skip: { unavailable: boolean }) => void;
   /** "Don't show again": the judge never wants this pair served again. No button without it. */
   onDismiss?: () => void;
+  onHideEntry?: (id: number) => void;
   /** Fires the moment a side is chosen, before the feedback delay that precedes `onVote`. */
   onVoteCast?: (side: Side) => void;
   /** Bottom-row content either side of the vote controls. */
@@ -124,6 +125,7 @@ export function CrucibleJudgingUI({
   onVote,
   onSkip,
   onDismiss,
+  onHideEntry,
   onVoteCast,
   footerStart,
   footerEnd,
@@ -382,6 +384,12 @@ export function CrucibleJudgingUI({
       entry={pair?.[side] ?? null}
       reactions={hydratedImages.find((x) => x.id === pair?.[side].image.id)?.reactions}
       reactionsLoaded={myReactions.isSuccess}
+      onHideEntry={
+        onHideEntry &&
+        ((id) => {
+          if (!isDisabled && !voteQueued.current) onHideEntry(id);
+        })
+      }
       position={side}
       isSelected={selectedSide === side}
       dimmed={selectedSide != null && selectedSide !== side}
@@ -520,6 +528,7 @@ const emptyWatched = { left: 0, right: 0 };
 
 type ImageCardProps = {
   entry: JudgingEntry | null;
+  onHideEntry?: (id: number) => void;
   reactions?: JudgeReactionBarProps['reactions'];
   reactionsLoaded: boolean;
   position: Side;
@@ -554,6 +563,7 @@ type ImageCardProps = {
  */
 function ImageCard({
   entry,
+  onHideEntry,
   reactions,
   reactionsLoaded,
   position,
@@ -757,6 +767,23 @@ function ImageCard({
             !isVideo ? 'right-2.5' : coarsePointer ? 'right-[112px]' : 'right-[60px]'
           )}
         />
+
+        {onHideEntry && (
+          <Button
+            variant="default"
+            size="compact-sm"
+            className="absolute left-12 top-2.5 z-10"
+            data-judge-chrome
+            onKeyDown={(event: React.KeyboardEvent<HTMLButtonElement>) => event.stopPropagation()}
+            aria-label={`Hide entry ${hotkeyLabel} for me`}
+            onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+              event.stopPropagation();
+              onHideEntry(entry.id);
+            }}
+          >
+            Hide for me
+          </Button>
+        )}
 
         {plusOneId != null && (
           <MotionSpan

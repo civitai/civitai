@@ -28,6 +28,18 @@ describe('DISMISS_SERVED_PAIR_SCRIPT', () => {
     expect(lua.errors).toEqual([]);
   });
 
+  it('claims a pair for a personal hide without writing a pair dismissal', async () => {
+    const lua = createLuaRedis(0);
+    lua.setString(SERVED, '10:20|anchor:20');
+    const result = await lua.eval(DISMISS_SERVED_PAIR_SCRIPT, {
+      keys: [SERVED, DISMISSED],
+      arguments: ['10:20', String(TTL_SECONDS), 'hide'],
+    });
+    expect(result).toBe(1);
+    expect(lua.string(SERVED)).toBeUndefined();
+    expect(lua.set(DISMISSED)).toBeUndefined();
+  });
+
   it('dismisses a pair served with an anchor', async () => {
     const lua = createLuaRedis(0);
     lua.setString(SERVED, '10:20|anchor:20');

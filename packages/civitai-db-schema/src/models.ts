@@ -779,6 +779,7 @@ export interface User {
   pricingSlots?: PricingSlot[];
   crucibles?: Crucible[];
   crucibleEntries?: CrucibleEntry[];
+  crucibleEntryHides?: CrucibleEntryHide[];
   crucibleEngagements?: CrucibleEngagement[];
   prizes?: Prize[];
   serviceOfferings?: ServiceOffering[];
@@ -7919,6 +7920,15 @@ export interface CrucibleEntry {
   referenceAttempts: number;
   referenceCheckedAt: Date | null;
   referenceDetail: JsonValue | null;
+  judgeHides?: CrucibleEntryHide[];
+}
+
+export interface CrucibleEntryHide {
+  judgeId: number;
+  entryId: number;
+  createdAt: Date;
+  judge?: User;
+  entry?: CrucibleEntry;
 }
 
 export interface CrucibleEntryRemoval {

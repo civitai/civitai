@@ -352,12 +352,26 @@ export type DismissJudgingPairSchema = z.infer<typeof dismissJudgingPairSchema>;
 export const dismissJudgingPairSchema = z
   .object({
     crucibleId: z.number(),
+    hiddenEntryId: z.number().int().positive().optional(),
     entryIds: z.tuple([z.number().int(), z.number().int()]),
   })
   .refine(({ entryIds: [a, b] }) => a !== b, {
     message: 'A pair needs two different entries',
     path: ['entryIds'],
-  });
+  })
+  .refine(
+    ({ entryIds, hiddenEntryId }) =>
+      hiddenEntryId === undefined || entryIds.includes(hiddenEntryId),
+    {
+      message: 'You can only hide an entry in the current pair',
+      path: ['hiddenEntryId'],
+    }
+  );
+export const restoreJudgingEntrySchema = z.object({
+  crucibleId: z.number().int().positive(),
+  entryId: z.number().int().positive(),
+});
+export type RestoreJudgingEntrySchema = z.infer<typeof restoreJudgingEntrySchema>;
 export type GetJudgingProgressSchema = z.infer<typeof getJudgingProgressSchema>;
 export const getJudgingProgressSchema = z.object({
   crucibleId: z.number(),
