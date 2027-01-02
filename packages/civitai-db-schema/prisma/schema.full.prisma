@@ -705,6 +705,24 @@ model CustomerSubscription {
   @@unique([userId, buzzType])
 }
 
+/// One row per fully refunded card membership period: badge delivery skips that period, and the
+/// nightly delivery job takes its badges off again. No relation to User on purpose: an FK locks
+/// "User" while it validates.
+model MembershipBadgeRefund {
+  /// The refunded payment's Stripe invoice id, so a repeated refund event finds the first row.
+  invoiceId      String   @id
+  userId         Int
+  subscriptionId String
+  periodStart    DateTime
+  /// Decided once, at the refund: what else earned a badge can no longer be read later.
+  cosmeticIds    Int[]
+  /// When this row was written, not when Stripe refunded. A badge obtained later is never removed.
+  createdAt      DateTime @default(now())
+
+  @@index([subscriptionId, periodStart])
+  @@index([userId])
+}
+
 /// One row per membership, kept by a trigger on CustomerSubscription (which holds only the
 /// current state of each slot). At most one open row (closedAt null) per (userId, buzzType);
 /// that partial unique index and the trigger live only in the migration

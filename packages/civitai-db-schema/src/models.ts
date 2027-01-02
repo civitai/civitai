@@ -812,6 +812,15 @@ export interface CustomerSubscription {
   updatedAt: Date | null;
 }
 
+export interface MembershipBadgeRefund {
+  invoiceId: string;
+  userId: number;
+  subscriptionId: string;
+  periodStart: Date;
+  cosmeticIds: number[];
+  createdAt: Date;
+}
+
 export interface CustomerSubscriptionHistory {
   id: number;
   userId: number;

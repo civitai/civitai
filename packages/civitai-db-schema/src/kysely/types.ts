@@ -4509,6 +4509,23 @@ export type Link = {
   entityId: number;
   entityType: string;
 };
+export type MembershipBadgeRefund = {
+  /**
+   * The refunded payment's Stripe invoice id, so a repeated refund event finds the first row.
+   */
+  invoiceId: string;
+  userId: number;
+  subscriptionId: string;
+  periodStart: Timestamp;
+  /**
+   * Decided once, at the refund: what else earned a badge can no longer be read later.
+   */
+  cosmeticIds: number[];
+  /**
+   * When this row was written, not when Stripe refunded. A badge obtained later is never removed.
+   */
+  createdAt: Generated<Timestamp>;
+};
 export type MembershipGift = {
   id: string;
   gifterId: number;
@@ -7841,6 +7858,7 @@ export type DB = {
   License: License;
   LicensingRoot: LicensingRoot;
   Link: Link;
+  MembershipBadgeRefund: MembershipBadgeRefund;
   MembershipGift: MembershipGift;
   ModActivity: ModActivity;
   Model: Model;
