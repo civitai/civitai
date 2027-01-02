@@ -54,7 +54,8 @@ export function Feed() {
 
   if (!images.length && !hasNextPage)
     return (
-      <Center h="100%">
+      // Top-aligned, as the Queue's.
+      <Center pt="md">
         <Stack gap="xs" align="center" py="16">
           <IconInbox size={64} stroke={1} />
           {filters.marker && (
