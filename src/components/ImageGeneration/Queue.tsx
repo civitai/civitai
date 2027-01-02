@@ -48,7 +48,10 @@ export function Queue() {
   // A page can come back empty after app runs are filtered out; keep the loader so it pages on.
   if (!data.length && !hasNextPage)
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3">
+      // Top-aligned, not centred in the scroller: centred, it moved by half of every change to the
+      // scroller's height (a phone's toolbar collapsing, a panel above resizing). pt-4 plus the
+      // Stack's py puts the icon's top where the loader's sat, so the swap doesn't move it either.
+      <div className="flex flex-col items-center px-3 pt-4">
         <Stack gap="xs" align="center" py="16">
           <IconInbox size={64} stroke={1} />
           {filters.marker && (

@@ -6,6 +6,8 @@
  */
 
 import { Group, Skeleton } from '@mantine/core';
+import clsx from 'clsx';
+import type { ReactNode } from 'react';
 import type { GenerationResource, GenerationResourceValue } from '~/shared/types/generation.types';
 import type { ResourceSelectOptions } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 
@@ -90,19 +92,41 @@ export function resolveResourceOptions(
 // =============================================================================
 
 /**
- * Loading skeleton for a resource card.
- * Used when resource data is being fetched.
+ * Loading skeleton for a resource card: the selected resource's card while its data is fetched.
+ *
+ * The same box as the loaded card (ResourceSelectInput's ResourceCard around ResourceItemContent):
+ * the card's border (none when `flush`) and `p-2`, then a row as tall as the 56px (`size-14`)
+ * preview, so swapping in the loaded card moves nothing below it. A resource shown without a preview
+ * still loads into a shorter card; most selected models have one.
  */
-export function ResourceCardSkeleton() {
+export function ResourceCardSkeleton({
+  flush,
+  children,
+}: {
+  /** As the card's `flush`: no border or radius. */
+  flush?: boolean;
+  /** As the card's `children`, drawn under the row. */
+  children?: ReactNode;
+}) {
   return (
-    <div className="rounded-lg border border-solid border-[var(--mantine-color-default-border)] bg-[var(--mantine-color-body)] p-2">
+    <div
+      className={clsx(
+        !flush && 'rounded-lg border border-solid border-[var(--mantine-color-default-border)]',
+        'bg-[var(--mantine-color-body)] p-2'
+      )}
+    >
       <Group gap="xs" justify="space-between" wrap="nowrap">
-        <Skeleton height={20} width="60%" />
-        <Group gap={4}>
+        <Skeleton height={56} width={56} radius="sm" className="shrink-0" />
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <Skeleton height={14} width="70%" />
+          <Skeleton height={12} width="40%" />
+        </div>
+        <Group gap={4} className="shrink-0">
           <Skeleton height={24} width={50} radius="xl" />
           <Skeleton height={24} width={24} radius="sm" />
         </Group>
       </Group>
+      {children && <div className="mt-2">{children}</div>}
     </div>
   );
 }
