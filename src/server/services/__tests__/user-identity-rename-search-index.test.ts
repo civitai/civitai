@@ -48,6 +48,62 @@ beforeEach(() => {
   userUpdate.mockResolvedValue({ id: USER_ID });
 });
 
+describe('forceUpdateUserIdentity on a deleted account', () => {
+  const CURRENT_EMAIL = 'current@example.com';
+  /** Answers like Prisma for a deleted row holding CURRENT_EMAIL: P2025 when the filter misses it. */
+  const deletedAccount = () =>
+    userUpdate.mockImplementation(async ({ where }) => {
+      const matches = (filter: { deletedAt?: unknown; email?: unknown }) =>
+        filter.deletedAt !== null && (filter.email ?? CURRENT_EMAIL) === CURRENT_EMAIL;
+      const branches = (where.OR ?? [{}]) as Parameters<typeof matches>[0][];
+      if (!matches(where) || !branches.some(matches))
+        throw Object.assign(new Error('No record was found for an update.'), { code: 'P2025' });
+      return { id: USER_ID };
+    });
+
+  it.each([
+    ['an email', { email: 'new@example.com' }],
+    ['an email with a name', { email: 'new@example.com', name: 'New Display Name' }],
+    ['an email with a username', { email: 'new@example.com', username: 'renamed' }],
+  ])('refuses %s as a bad request, and changes nothing', async (_label, input) => {
+    deletedAccount();
+
+    await expect(forceUpdateUserIdentity({ userId: USER_ID, ...input })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('cannot be given a new email'),
+    });
+    // One write, and it is the refused one: the name is not saved on its own.
+    expect(userUpdate).toHaveBeenCalledTimes(1);
+    expect(mockQueueUpdate).not.toHaveBeenCalled();
+    expect(mockInvalidateSession).not.toHaveBeenCalled();
+  });
+
+  // Moderators still have to be able to remove an offensive name.
+  it.each([
+    { name: 'New Display Name' },
+    { username: 'renamed-by-a-moderator' },
+    { name: 'New Display Name', email: CURRENT_EMAIL },
+  ])('still changes %o', async (input) => {
+    deletedAccount();
+
+    await expect(forceUpdateUserIdentity({ userId: USER_ID, ...input })).resolves.toMatchObject({
+      updated: true,
+    });
+  });
+
+  it('control: an active account still gets a new email', async () => {
+    await expect(
+      forceUpdateUserIdentity({ userId: USER_ID, email: 'new@example.com' })
+    ).resolves.toMatchObject({ updated: true });
+    expect(userUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: USER_ID }),
+        data: { email: 'new@example.com' },
+      })
+    );
+  });
+});
+
 describe('forceUpdateUserIdentity -> user search index', () => {
   it('enqueues a search-index refresh when a moderator changes the username', async () => {
     await forceUpdateUserIdentity({ userId: USER_ID, username: 'renamed-by-a-moderator' });
