@@ -13,11 +13,12 @@ import { DepositCardContent } from '~/components/Buzz/CryptoDeposit/DepositCardC
 
 let selectedTicker = 'usdc';
 let selectedNetwork: { network: string } | null = null;
+let selectedCode = '';
 
 vi.mock('~/components/Buzz/CryptoDeposit/CurrencySelector', () => ({
   useCurrencySelection: () => ({
     selectedTicker,
-    selectedCode: '',
+    selectedCode,
     selectedGroup: null,
     selectedNetwork,
   }),
@@ -42,8 +43,9 @@ vi.mock('~/components/Buzz/CryptoDeposit/BulkBonusNotice', () => ({ BulkBonusNot
 vi.mock('~/components/Buzz/CryptoDeposit/FiatMenu', () => ({ FiatMenu: () => null }));
 vi.mock('qrcode.react', () => ({ QRCodeSVG: () => null }));
 
-function renderCard(chain: string, ticker: string, network: string | null = null) {
+function renderCard(chain: string, ticker: string, network: string | null = null, code = '') {
   selectedTicker = ticker;
+  selectedCode = code;
   selectedNetwork = network ? { network } : null;
   renderWithProviders(
     <DepositCardContent
@@ -118,5 +120,29 @@ describe('DepositCardContent cbBTC notice', () => {
     renderCard('evm', 'usdc', 'polygon');
     await expect.element(page.getByText(/So1111/)).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/cbBTC/);
+  });
+});
+
+describe('DepositCardContent conversion loss notice', () => {
+  it.each([
+    ['xmr', 'xmr', 'xmr', 'XMR', 'Small deposits in XMR can lose a few dollars'],
+    ['trx', 'usdt', 'trx', 'USDTTRC20', 'Small deposits in USDT on Tron can lose a few dollars'],
+  ])('warns on the %s card before the address', async (chain, ticker, network, code, text) => {
+    renderCard(chain, ticker, network, code);
+    const notice = page.getByText(text);
+    await expect.element(notice).toBeVisible();
+    const address = page.getByText(/So1111/).element();
+    expect(
+      notice.element().compareDocumentPosition(address) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).not.toBe(0);
+  });
+
+  it.each([
+    ['usdc', 'base', 'USDCBASE'],
+    ['usdt', 'eth', 'USDTERC20'],
+  ])('leaves %s on %s alone', async (ticker, network, code) => {
+    renderCard('evm', ticker, network, code);
+    await expect.element(page.getByText(/So1111/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Small deposits in/);
   });
 });
