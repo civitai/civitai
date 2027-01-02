@@ -692,10 +692,7 @@ const EXTRACTION_MAX_FAILURES = 2;
  */
 export const TRAINING_DATA_EXTRACTION_GAVE_UP = `The archive could not be listed after ${EXTRACTION_MAX_FAILURES} scans.`;
 
-/**
- * What the scan webhook writes on a zip it refuses on the first result. One text for every case, and
- * not `TRAINING_DATA_SCAN_GAVE_UP`, so the givenUp requeue leaves it alone.
- */
+/** What the scan webhook writes on a zip it refuses. The givenUp requeue leaves it alone. */
 export const TRAINING_DATA_REFUSED = "This zip can't be published.";
 
 /**

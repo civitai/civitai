@@ -2504,23 +2504,78 @@ describe('model-file-scan.service', () => {
         it.each(['failed', 'succeeded'])(
           'refuses a blocked entry on the first result of a %s workflow, without a retry',
           async (status) => {
-            listed(status, ['unsupportedType', 'blocked']);
+            listed(status, ['limitExceeded', 'blocked']);
             expect(await written(status)).toEqual({ ...REFUSED, issue: 'blocked' });
             expect(mockExtractionFailedTooOften).not.toHaveBeenCalled();
           }
         );
+
+        it('refuses a zip whose entry is blocked on its blob', async () => {
+          const extracted = extraction([1024]);
+          scanned({ scannedFileCount: 1 }, undefined, {
+            ...extracted,
+            output: {
+              entries: [
+                { ...extracted.output.entries[0], blob: { nsfwLevel: 'pg', blockedReason: 'x' } },
+              ],
+              rejected: [],
+            },
+          });
+          expect(await written('succeeded')).toEqual({ ...REFUSED, issue: 'blocked' });
+        });
 
         it('refuses a blocked entry when the virus scan did not finish', async () => {
           listed('failed', ['blocked'], 'pg', { status: 'failed' });
           expect(await written('failed')).toEqual({ ...REFUSED, issue: 'blocked' });
         });
 
-        it('keeps the Danger of an infected zip that also has a blocked entry', async () => {
-          listed('failed', ['blocked'], 'pg', {
-            status: 'succeeded',
-            output: { status: 'infected', infected: true, output: 'blob.bin: Eicar FOUND' },
+        it('leaves a rating that timed out to the retries when the virus scan did not finish', async () => {
+          listed('failed', [], null, { status: 'failed' });
+          await deliver('failed');
+          expect(mockDbWrite.modelFile.update.mock.calls[0][0].data).toEqual({
+            scanRequestedAt: expect.any(Date),
           });
-          expect((await written('failed')).result).toBe(ScanResultCode.Danger);
+        });
+
+        it.each(['succeeded', 'failed'])(
+          'keeps the Danger of an infected zip that also has a blocked entry (virus step %s)',
+          async (status) => {
+            listed('failed', ['blocked'], 'pg', {
+              status,
+              output: { status: 'infected', infected: true, output: 'blob.bin: Eicar FOUND' },
+            });
+            expect((await written('failed')).result).toBe(ScanResultCode.Danger);
+          }
+        );
+
+        it('keeps a refused zip refused when another scan of it ends without a verdict', async () => {
+          const stored = (virusScanMessage: string) =>
+            mockDbWrite.modelFile.findUnique.mockResolvedValue({
+              id: 1,
+              type: 'Training Data',
+              url: ZIP,
+              virusScanResult: ScanResultCode.Error,
+              virusScanMessage,
+              modelVersionId: 100,
+              modelVersion: { modelId: 200 },
+            });
+          listed('failed', [], null);
+          stored(REFUSED.message);
+          await deliver('failed');
+          expect(mockDbWrite.modelFile.update).not.toHaveBeenCalled();
+
+          stored('another error');
+          expect((await written('failed')).result).toBe(ScanResultCode.Pending);
+        });
+
+        it('does not count a caption without a rating as a rating that timed out', async () => {
+          const extracted = extraction([1024]);
+          listed('failed', []);
+          const { data } = await mockGetWorkflow();
+          data.steps[1].output.entries.push({ ...extracted.output.entries[0], mediaType: 'text' });
+          delete data.steps[1].output.entries[1].blob;
+          mockGetWorkflow.mockResolvedValue({ data });
+          expect((await written('failed')).issue).toBeUndefined();
         });
 
         it('leaves a rating that timed out to the retries', async () => {

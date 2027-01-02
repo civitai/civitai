@@ -205,6 +205,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
       replacedAt: true,
       pickleScanResult: true,
       virusScanResult: true,
+      virusScanMessage: true,
       modelVersion: {
         select: {
           modelId: true,
@@ -266,6 +267,15 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     );
     return;
   }
+
+  // A refused dataset is settled: another scan of it that ended without a verdict changes nothing.
+  if (
+    isTrainingData &&
+    file.virusScanResult === ScanResultCode.Error &&
+    file.virusScanMessage === TRAINING_DATA_REFUSED &&
+    outcome.virusScan?.result === ScanResultCode.Pending
+  )
+    return;
 
   // A Training Data write names the url checked above, so a zip swapped in meanwhile is untouched.
   const sameBytes =
@@ -1392,12 +1402,11 @@ async function handleScanWorkflow(event: WorkflowEvent) {
   const unverified =
     clamScan?.output &&
     unverifiedVirusVerdict(clamScan.output, { trainingData: !!trainingDataUrl });
-  const infected =
-    !!clamScan?.output &&
-    finished(clamScan) &&
-    deriveClamScanResult(clamScan.output) === ScanResultCode.Danger;
-  if (issue === 'blocked' && !infected)
-    outcome.virusScan = { result: ScanResultCode.Error, message: TRAINING_DATA_REFUSED };
+  if (issue === 'blocked')
+    outcome.virusScan =
+      clamScan?.output && deriveClamScanResult(clamScan.output) === ScanResultCode.Danger
+        ? { result: ScanResultCode.Danger, message: clamScan.output.output ?? null }
+        : { result: ScanResultCode.Error, message: TRAINING_DATA_REFUSED };
   else if (unverified === 'keep' && finished(clamScan)) outcome.virusUnverified = true;
   else if (clamScan?.output && finished(clamScan)) {
     const derived =
