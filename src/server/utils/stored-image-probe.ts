@@ -1,8 +1,10 @@
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 
 import { logToAxiom } from '~/server/logging/client';
+import { fetchTimeoutSignal, withFetchTimeout } from '~/server/utils/fetch-timeout';
 import { isAnimatedRaster } from '~/server/utils/image-animation';
-import { getImageUploadBackend } from '~/utils/s3-utils';
+import { isEdgeUrlPassthrough } from '~/shared/utils/edge-url-passthrough';
+import { getImageUploadBackend, getImageUploadProbeBackend } from '~/utils/s3-utils';
 
 /**
  * Measure an image that has ALREADY been uploaded to the image store, by reading
@@ -174,6 +176,73 @@ export async function headStoredImage(
     return { status: 'present', etag: typeof head?.ETag === 'string' ? head.ETag : null };
   } catch (err) {
     return isNotFoundError(err) ? { status: 'absent' } : { status: 'unknown' };
+  }
+}
+
+export type StoredImageStatus =
+  | {
+      status: 'present';
+      size: number;
+      lastModified: string | null;
+      etag: { value: string; kind: 'md5' | 'other' } | null;
+    }
+  | { status: 'absent' }
+  | { status: 'unknown'; reason: 'not-a-storage-key' | 'empty-file' | 'storage-unavailable' };
+
+const isMissingKey = (e: unknown) => {
+  const err = e as { name?: string; Code?: string };
+  return err?.name === 'NoSuchKey' || err?.Code === 'NoSuchKey';
+};
+
+// A multipart upload's ETag is `<hex>-<parts>`, which is not a checksum of the content.
+function parseEtag(raw: string | undefined) {
+  const value = raw?.replace(/^"(.*)"$/, '$1');
+  if (!value) return null;
+  return { value, kind: /^[0-9a-f]{32}$/i.test(value) ? ('md5' as const) : ('other' as const) };
+}
+
+/**
+ * Whether the image store holds a current object under `Image.url`. Never throws. `absent` only when
+ * the store names the key as missing: a HEAD has no error body, so its 404 is also what a wrong
+ * bucket returns, and a one-byte read tells the two apart.
+ */
+export async function getStoredImageStatus(
+  url: string,
+  { timeoutMs = STORED_IMAGE_HEAD_TIMEOUT_MS }: { timeoutMs?: number } = {}
+): Promise<StoredImageStatus> {
+  if (isEdgeUrlPassthrough(url)) return { status: 'unknown', reason: 'not-a-storage-key' };
+  const unavailable = { status: 'unknown', reason: 'storage-unavailable' } as const;
+  try {
+    const { s3, bucket } = await getImageUploadProbeBackend();
+    const object = { Bucket: bucket, Key: url };
+    try {
+      const head = await s3.send(new HeadObjectCommand(object), {
+        abortSignal: fetchTimeoutSignal(timeoutMs),
+      });
+      if (head.ContentLength === undefined) return unavailable;
+      if (head.ContentLength === 0) return { status: 'unknown', reason: 'empty-file' };
+      return {
+        status: 'present',
+        size: head.ContentLength,
+        lastModified: head.LastModified?.toISOString() ?? null,
+        etag: parseEtag(head.ETag),
+      };
+    } catch (e) {
+      if (!isNotFoundError(e)) return unavailable;
+    }
+    const abort = new AbortController();
+    try {
+      await s3.send(new GetObjectCommand({ ...object, Range: 'bytes=0-0' }), {
+        abortSignal: withFetchTimeout(timeoutMs, abort.signal),
+      });
+      return unavailable;
+    } catch (e) {
+      return isMissingKey(e) ? { status: 'absent' } : unavailable;
+    } finally {
+      abort.abort();
+    }
+  } catch {
+    return unavailable;
   }
 }
 

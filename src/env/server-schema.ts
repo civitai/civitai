@@ -561,6 +561,8 @@ export const serverSchema = z
     SYSTEM_ACCOUNT_PROFILE_TOKEN: z.string().optional(),
     // x-admin-token for /api/admin/refresh-sessions and refresh-user-sessions. Unset: both return 404.
     SESSION_RESET_TOKEN: z.string().optional(),
+    // For /api/admin/stored-image-status.
+    STORED_IMAGE_STATUS_TOKEN: z.string().optional(),
     // Base URL of the standalone moderator app (apps/moderator). Migrated /moderator/* routes redirect
     // here via the moderator catchall page during the transition.
     MODERATOR_APP_URL: z.url().default('https://moderator.civitai.com'),
