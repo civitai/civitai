@@ -29,6 +29,7 @@ import type { EndpointDoc } from './api-guard';
 //     signed like an ACTOR_ACTION. No user is attached, so the handler re-checks that moderator's grants.
 //   defineCaseActEndpoint — the main app, deciding or reopening a case for a moderator it names, POST
 //     only. As above: signed, and the handler re-checks that moderator's grants.
+//   defineModRequestsEndpoint — agents asking moderators something and reading the answers. No user.
 //   defineEndpoint — a signed-in moderator holding the `page` grant. A token is refused.
 //
 // There is no separate guard to remember: defining an endpoint is what authenticates it.
@@ -39,6 +40,7 @@ export type EndpointAuth =
   | { kind: 'cases-read' }
   | { kind: 'case-detail' }
   | { kind: 'case-act' }
+  | { kind: 'mod-requests' }
   | { kind: 'session'; page: string };
 
 export type EndpointSpec = {
@@ -133,6 +135,15 @@ export function defineCasesReadEndpoint<S extends z.ZodType, E extends RequestEv
 ) {
   return build(def, { kind: 'cases-read' }, (event) => {
     if (event.locals.tokenClient !== 'cases-read' || !tokenMay(event)) error(401, SEND_A_TOKEN);
+  });
+}
+
+/** Agents' requests to moderators. No user. */
+export function defineModRequestsEndpoint<S extends z.ZodType, E extends RequestEvent>(
+  def: Definition<S, E>
+) {
+  return build(def, { kind: 'mod-requests' }, (event) => {
+    if (event.locals.tokenClient !== 'mod-requests' || !tokenMay(event)) error(401, SEND_A_TOKEN);
   });
 }
 

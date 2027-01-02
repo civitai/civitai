@@ -65,6 +65,7 @@ function setEnv(vars: {
   MOD_CASE_DETAIL_TOKEN?: string;
   MOD_CASE_ACT_TOKEN?: string;
   XGUARD_INBOUND_TOKEN?: string;
+  MOD_REQUESTS_TOKEN?: string;
 }) {
   for (const k of [
     'WEBHOOK_TOKEN',
@@ -75,6 +76,7 @@ function setEnv(vars: {
     'MOD_CASE_DETAIL_TOKEN',
     'MOD_CASE_ACT_TOKEN',
     'XGUARD_INBOUND_TOKEN',
+    'MOD_REQUESTS_TOKEN',
   ] as const) {
     delete process.env[k];
     if (vars[k] !== undefined) process.env[k] = vars[k];
@@ -101,6 +103,7 @@ const saved = {
   MOD_CASE_DETAIL_TOKEN: process.env.MOD_CASE_DETAIL_TOKEN,
   MOD_CASE_ACT_TOKEN: process.env.MOD_CASE_ACT_TOKEN,
   XGUARD_INBOUND_TOKEN: process.env.XGUARD_INBOUND_TOKEN,
+  MOD_REQUESTS_TOKEN: process.env.MOD_REQUESTS_TOKEN,
 };
 
 beforeEach(() => setEnv({ WEBHOOK_TOKEN: LEGACY, MOD_INBOUND_TOKEN: INBOUND }));
