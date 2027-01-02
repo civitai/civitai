@@ -155,8 +155,8 @@ function mainImageFromImageGet(query: ParsedUrlQuery) {
 }
 
 /**
- * The request (`{ url, srcSet? }`) the page's main `<img>` makes for THIS viewer, for the shell to
- * preload; `undefined` when it makes none. `optimized` is the viewer's `imageDetailOptimizedMain`
+ * The request (`{ url, srcSet?, sizes? }`) the page's main `<img>` makes for THIS viewer, for the
+ * shell to preload; `undefined` when it makes none. `optimized` is the viewer's `imageDetailOptimizedMain`
  * flag, the one the carousel reads, so the two name the same variant.
  */
 export function imageDetailMainImageUrlFor({
