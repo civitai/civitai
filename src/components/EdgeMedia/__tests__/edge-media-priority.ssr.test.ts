@@ -61,6 +61,16 @@ describe('EdgeMedia priority — video', () => {
     expect(preloads(doc)).toEqual([]);
   });
 
+  it('renders no preload for the seamless player, which never shows the poster', () => {
+    const doc = render({
+      src: VIDEO_SRC,
+      type: 'video',
+      priority: true,
+      videoProps: { seamlessLoop: { size: 1000 } },
+    });
+    expect(preloads(doc)).toEqual([]);
+  });
+
   it('never puts priority onto the <video> element itself', () => {
     const video = render({ src: VIDEO_SRC, type: 'video', priority: true }).querySelector('video');
     expect(video?.hasAttribute('priority')).toBe(false);
