@@ -46,4 +46,14 @@ describe('VerifiedText icon', () => {
     await expect.element(label).toBeInTheDocument();
     expect(label.element().textContent?.trim()).toBe(text);
   });
+
+  test('an infected Training Data zip shows the danger mark', async () => {
+    renderWithProviders(
+      <VerifiedText file={file(ScanResultCode.Danger, ScanResultCode.Pending, 'Training Data')} />
+    );
+    await expect.element(page.getByText('Unverified:')).toBeInTheDocument();
+    expect(icons()).toEqual([
+      { icon: 'tabler-icon-alert-triangle', color: 'var(--mantine-color-red-6)' },
+    ]);
+  });
 });
