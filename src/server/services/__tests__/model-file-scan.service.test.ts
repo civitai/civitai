@@ -139,6 +139,7 @@ const {
 vi.mock('~/server/services/training-data-scan.service', () => ({
   TRAINING_DATA_BLOB_SCAN: 'training-data-blob',
   TRAINING_DATA_EXTRACTION_GAVE_UP: 'The archive could not be listed after 2 scans.',
+  TRAINING_DATA_REFUSED: "This zip can't be published.",
   submitTrainingDataScanSafe: mockSubmitTrainingDataScanSafe,
   trainingDataObjectUnchanged: mockTrainingDataObjectUnchanged,
   uncountUnconfirmedResubmit: mockUncount,
@@ -2452,6 +2453,101 @@ describe('model-file-scan.service', () => {
             },
           });
           expect((await written('failed')).result).toBe(ScanResultCode.Danger);
+        });
+      });
+
+      describe('a scan whose archive listing reports an issue', () => {
+        const REFUSED = {
+          result: ScanResultCode.Error,
+          message: "This zip can't be published.",
+        };
+        const CLEAN = {
+          status: 'succeeded',
+          output: { status: 'clean', scannedFileCount: 1, output: WHOLE_ZIP },
+        };
+        const listed = (
+          status: string,
+          reasons: string[],
+          nsfwLevel: string | null = 'pg',
+          clam: Record<string, unknown> = CLEAN
+        ) => {
+          const extracted = extraction(
+            [1024],
+            reasons.map((reason) => ({ path: 'a.png', reason }))
+          );
+          extracted.status = status;
+          extracted.output.entries[0].blob = { nsfwLevel: nsfwLevel as string };
+          mockGetWorkflow.mockResolvedValue({
+            data: {
+              metadata: {
+                fileId: 1,
+                scan: 'training-data-blob',
+                url: ZIP,
+                etag: '"e1"',
+                size: 2048,
+              },
+              steps: [{ $type: 'modelClamScan', ...clam }, extracted],
+            },
+          });
+        };
+        const written = async (status: string) => {
+          await deliver(status);
+          const { data } = mockDbWrite.modelFile.update.mock.calls[0][0];
+          return {
+            result: data.virusScanResult,
+            message: data.virusScanMessage,
+            issue: data.rawScanResult?.extractionIssue,
+          };
+        };
+        beforeEach(() => mockExtractionFailedTooOften.mockReset().mockResolvedValue(false));
+
+        it.each(['failed', 'succeeded'])(
+          'refuses a blocked entry on the first result of a %s workflow, without a retry',
+          async (status) => {
+            listed(status, ['unsupportedType', 'blocked']);
+            expect(await written(status)).toEqual({ ...REFUSED, issue: 'blocked' });
+            expect(mockExtractionFailedTooOften).not.toHaveBeenCalled();
+          }
+        );
+
+        it('refuses a blocked entry when the virus scan did not finish', async () => {
+          listed('failed', ['blocked'], 'pg', { status: 'failed' });
+          expect(await written('failed')).toEqual({ ...REFUSED, issue: 'blocked' });
+        });
+
+        it('keeps the Danger of an infected zip that also has a blocked entry', async () => {
+          listed('failed', ['blocked'], 'pg', {
+            status: 'succeeded',
+            output: { status: 'infected', infected: true, output: 'blob.bin: Eicar FOUND' },
+          });
+          expect((await written('failed')).result).toBe(ScanResultCode.Danger);
+        });
+
+        it('leaves a rating that timed out to the retries', async () => {
+          listed('failed', [], null);
+          expect(await written('failed')).toMatchObject({
+            result: ScanResultCode.Pending,
+            issue: 'ratingTimedOut',
+          });
+          expect(mockExtractionFailedTooOften).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not refuse a zip with too many files', async () => {
+          listed('succeeded', ['limitExceeded']);
+          expect(await written('succeeded')).toEqual({
+            result: ScanResultCode.Success,
+            message: null,
+            issue: 'tooManyFiles',
+          });
+        });
+
+        it('clears a clean zip and stores no issue', async () => {
+          listed('succeeded', []);
+          expect(await written('succeeded')).toEqual({
+            result: ScanResultCode.Success,
+            message: null,
+            issue: undefined,
+          });
         });
       });
 

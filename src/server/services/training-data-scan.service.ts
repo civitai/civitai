@@ -693,6 +693,12 @@ const EXTRACTION_MAX_FAILURES = 2;
 export const TRAINING_DATA_EXTRACTION_GAVE_UP = `The archive could not be listed after ${EXTRACTION_MAX_FAILURES} scans.`;
 
 /**
+ * What the scan webhook writes on a zip it refuses on the first result. One text for every case, and
+ * not `TRAINING_DATA_SCAN_GAVE_UP`, so the givenUp requeue leaves it alone.
+ */
+export const TRAINING_DATA_REFUSED = "This zip can't be published.";
+
+/**
  * Counts a scan whose clean virus verdict could not be proven because the zip's archive listing
  * failed, once per workflow, and says whether the zip has now failed that many times. A count that
  * can't be kept says no, and the zip stays Pending.
