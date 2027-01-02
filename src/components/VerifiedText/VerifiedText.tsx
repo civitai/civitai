@@ -7,6 +7,8 @@ import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';
 import dayjs from '~/shared/utils/dayjs';
 
 type VerifiedFile = {
+  name: string;
+  type: string;
   virusScanResult: ScanResultCode;
   virusScanMessage: string | null;
   pickleScanResult: ScanResultCode;
@@ -38,16 +40,29 @@ const StatusCodeOrder = ['Pending', 'Danger', 'Error', 'Success'] as const;
 export function VerifiedText({ file, iconOnly }: Props) {
   if (!file) return null;
 
-  const { virusScanResult, virusScanMessage, pickleScanResult, pickleScanMessage, scannedAt } =
-    file;
+  const {
+    name,
+    type,
+    virusScanResult,
+    virusScanMessage,
+    pickleScanResult,
+    pickleScanMessage,
+    scannedAt,
+  } = file;
 
+  // A Training Data zip is judged by its virus scan while it has no pickle result; one it has counts.
+  const virusScanOnly =
+    type === 'Training Data' &&
+    name.toLowerCase().endsWith('.zip') &&
+    pickleScanResult === ScanResultCode.Pending;
+  const results = virusScanOnly ? [virusScanResult] : [virusScanResult, pickleScanResult];
   const minimumStatus =
-    StatusCodeOrder.find((code) => code === virusScanResult || code === pickleScanResult) ??
-    ScanResultCode.Pending;
+    StatusCodeOrder.find((code) => results.includes(code)) ?? ScanResultCode.Pending;
   const color = statusColors[minimumStatus];
   const icon = statusIcon[minimumStatus];
-  const defaultMessage = statusMessage[minimumStatus];
   const verified = minimumStatus === ScanResultCode.Success;
+  const defaultMessage =
+    virusScanOnly && verified ? 'This file passed a virus scan.' : statusMessage[minimumStatus];
   const scannedDate = !scannedAt ? null : dayjs(scannedAt);
 
   return (
