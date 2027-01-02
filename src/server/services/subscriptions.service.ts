@@ -27,7 +27,7 @@ import {
   type BuzzSpendType,
 } from '~/shared/constants/buzz.constants';
 import { upsertContact } from '~/server/integrations/freshdesk';
-import { throwNotFoundError } from '~/server/utils/errorHandling';
+import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { clickhouse } from '~/server/clickhouse/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
@@ -745,104 +745,101 @@ const resolveBuzzMembershipPrice = async (ref: BuzzMembershipPriceRef) => {
 
 type ResolvedBuzzMembershipPrice = Awaited<ReturnType<typeof resolveBuzzMembershipPrice>>;
 
-/**
- * Writes the membership period (one month, or `days`): the conflict re-check, the subscription row and the badge delivery, in one transaction.
- * The user row is locked first, for every caller. With `idempotencyKey` a key already on the row answers
- * `already`, before any refusal, so a replay is never refused and never adds a second month. The slot's
- * stored keys survive whichever path writes it; the rest of its metadata starts over each month.
- */
-const commitBuzzMembership = async ({
-  userId,
-  resolved: { price },
-  subscriptionId,
-  idempotencyKey,
-  days,
-}: {
+type BuzzMembershipGrant = {
   userId: number;
   resolved: ResolvedBuzzMembershipPrice;
   subscriptionId: string;
   idempotencyKey?: string;
   /** Length of the period in days; one calendar month when absent. */
   days?: number;
-}): Promise<{ outcome: 'granted' | 'already'; currentPeriodEnd: Date }> => {
+};
+
+/**
+ * Writes the membership period (one month, or `days`): the conflict re-check, the subscription row and the badge delivery, all on `tx`.
+ * The user row is locked first, for every caller. With `idempotencyKey` a key already on the row answers
+ * `already`, before any refusal, so a replay is never refused and never adds a second month. The slot's
+ * stored keys survive whichever path writes it; the rest of its metadata starts over each month.
+ */
+const writeBuzzMembership = async (
+  tx: Prisma.TransactionClient,
+  { userId, resolved: { price }, subscriptionId, idempotencyKey, days }: BuzzMembershipGrant
+): Promise<{ outcome: 'granted' | 'already'; currentPeriodEnd: Date }> => {
   const dayjs = (await import('~/shared/utils/dayjs')).default;
   const now = dayjs.utc();
 
-  return dbWrite.$transaction(
-    async (tx) => {
-      const slot = { userId_buzzType: { userId, buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE } };
-      // Every caller takes the user row lock before the conflict check, so a Buzz purchase and a gold
-      // grant for the same user cannot both pass it. A cash subscription writes a different slot and is not
-      // serialised here; `supersedeBuzzMembershipForPaidSubscription` cleans that case up.
-      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
-      const prior = await tx.customerSubscription.findUnique({
-        where: slot,
-        select: { metadata: true, currentPeriodEnd: true },
-      });
-      const priorKeys = grantKeysOf(prior?.metadata);
-      if (idempotencyKey && prior && priorKeys.includes(idempotencyKey))
-        return { outcome: 'already' as const, currentPeriodEnd: prior.currentPeriodEnd };
+  const slot = { userId_buzzType: { userId, buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE } };
+  // Every caller takes the user row lock before the conflict check, so a Buzz purchase and a gold
+  // grant for the same user cannot both pass it. A cash subscription writes a different slot and is not
+  // serialised here; `supersedeBuzzMembershipForPaidSubscription` cleans that case up.
+  await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+  const prior = await tx.customerSubscription.findUnique({
+    where: slot,
+    select: { metadata: true, currentPeriodEnd: true },
+  });
+  const priorKeys = grantKeysOf(prior?.metadata);
+  if (idempotencyKey && prior && priorKeys.includes(idempotencyKey))
+    return { outcome: 'already' as const, currentPeriodEnd: prior.currentPeriodEnd };
 
-      // Re-check inside the transaction: the balance check is a network round trip, so a
-      // concurrent purchase could have created a membership in the meantime.
-      const conflicting = await tx.customerSubscription.findFirst({
-        where: {
-          userId,
-          status: { notIn: terminalSubscriptionStatuses },
-          currentPeriodEnd: { gt: now.toDate() },
-        },
-        select: { id: true },
-      });
-      if (conflicting)
-        throw new BuzzMembershipRefusedError(
-          'active-membership',
-          'You already have an active membership'
-        );
-
-      // Upsert rather than insert: a repeat buyer's lapsed row still holds the
-      // (userId, BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE) slot. Nothing is deleted — the
-      // conflicting check above already proved this row carries no live benefit.
-      const currentPeriodEnd = (days ? now.add(days, 'day') : now.add(1, 'month')).toDate();
-      const grantKeys = idempotencyKey
-        ? [...priorKeys, idempotencyKey].slice(-MAX_BUZZ_GRANT_KEYS)
-        : priorKeys;
-      const period = {
-        productId: price.product.id,
-        priceId: price.id,
-        status: 'active',
-        currentPeriodStart: now.toDate(),
-        currentPeriodEnd,
-        // Never renews — buying another month is an explicit purchase.
-        cancelAtPeriodEnd: true,
-        cancelAt: null,
-        canceledAt: null,
-        endedAt: null,
-        // Only the keys carry over: a Buzz purchase must not erase the ones a gold grant stored, and any other
-        // per-period flag on the row must not leak into the new month.
-        metadata: grantKeys.length ? { grantKeys } : {},
-      };
-
-      await tx.customerSubscription.upsert({
-        where: slot,
-        create: {
-          id: subscriptionId,
-          userId,
-          buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE,
-          createdAt: now.toDate(),
-          ...period,
-        },
-        update: { ...period, updatedAt: now.toDate() },
-      });
-
-      // `tx` is load-bearing: the subscription row above is uncommitted, so a delivery on
-      // any other client reads no active sub and silently inserts nothing.
-      await deliverMonthlyCosmetics({ userIds: [userId], tx });
-      return { outcome: 'granted' as const, currentPeriodEnd };
+  // Re-check inside the transaction: the balance check is a network round trip, so a
+  // concurrent purchase could have created a membership in the meantime.
+  const conflicting = await tx.customerSubscription.findFirst({
+    where: {
+      userId,
+      status: { notIn: terminalSubscriptionStatuses },
+      currentPeriodEnd: { gt: now.toDate() },
     },
-    // Same allowance as code redemption, which delivers cosmetics in its transaction too.
-    { timeout: 30000 }
-  );
+    select: { id: true },
+  });
+  if (conflicting)
+    throw new BuzzMembershipRefusedError(
+      'active-membership',
+      'You already have an active membership'
+    );
+
+  // Upsert rather than insert: a repeat buyer's lapsed row still holds the
+  // (userId, BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE) slot. Nothing is deleted — the
+  // conflicting check above already proved this row carries no live benefit.
+  const currentPeriodEnd = (days ? now.add(days, 'day') : now.add(1, 'month')).toDate();
+  const grantKeys = idempotencyKey
+    ? [...priorKeys, idempotencyKey].slice(-MAX_BUZZ_GRANT_KEYS)
+    : priorKeys;
+  const period = {
+    productId: price.product.id,
+    priceId: price.id,
+    status: 'active',
+    currentPeriodStart: now.toDate(),
+    currentPeriodEnd,
+    // Never renews — buying another month is an explicit purchase.
+    cancelAtPeriodEnd: true,
+    cancelAt: null,
+    canceledAt: null,
+    endedAt: null,
+    // Only the keys carry over: a Buzz purchase must not erase the ones a gold grant stored, and any other
+    // per-period flag on the row must not leak into the new month.
+    metadata: grantKeys.length ? { grantKeys } : {},
+  };
+
+  await tx.customerSubscription.upsert({
+    where: slot,
+    create: {
+      id: subscriptionId,
+      userId,
+      buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE,
+      createdAt: now.toDate(),
+      ...period,
+    },
+    update: { ...period, updatedAt: now.toDate() },
+  });
+
+  // `tx` is load-bearing: the subscription row above is uncommitted, so a delivery on
+  // any other client reads no active sub and silently inserts nothing.
+  await deliverMonthlyCosmetics({ userIds: [userId], tx });
+  return { outcome: 'granted' as const, currentPeriodEnd };
 };
+
+const commitBuzzMembership = (grant: BuzzMembershipGrant) =>
+  // Same allowance as code redemption, which delivers cosmetics in its transaction too.
+  dbWrite.$transaction((tx) => writeBuzzMembership(tx, grant), { timeout: 30000 });
 
 /** After a committed grant. Also run on a replay, so a try that died before this point is repaired by the retry. */
 const afterBuzzMembershipGrant = async (userId: number) => {
@@ -893,6 +890,39 @@ export const grantBuzzPurchaseMembership = async ({
 };
 
 /**
+ * The running membership `purchaseId` paid for, or null when that purchase granted nothing yet. A purchase grants
+ * once: one that paid for a membership since ended, replaced or deleted is refused. The live row keeps only its
+ * newest keys and can be deleted, so the history rows are read too.
+ */
+const findBuzzMembershipPurchase = async (
+  db: Prisma.TransactionClient,
+  userId: number,
+  purchaseId: string
+): Promise<{ currentPeriodEnd: Date } | null> => {
+  const live = await db.customerSubscription.findFirst({
+    where: { ...liveBuzzMembershipWhere(userId), currentPeriodEnd: { gt: new Date() } },
+    select: { metadata: true, currentPeriodEnd: true },
+  });
+  // Older keys are carried onto a new month; only the last one paid for it.
+  if (live && grantKeysOf(live.metadata).at(-1) === purchaseId)
+    return { currentPeriodEnd: live.currentPeriodEnd };
+
+  const used = {
+    userId,
+    buzzType: BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE,
+    metadata: { path: ['grantKeys'], array_contains: [purchaseId] },
+  };
+  if (
+    (await db.customerSubscription.findFirst({ where: used, select: { id: true } })) ||
+    (await db.customerSubscriptionHistory.findFirst({ where: used, select: { id: true } }))
+  )
+    throw throwBadRequestError(
+      'This payment was already used for an earlier membership. Please try again.'
+    );
+  return null;
+};
+
+/**
  * Buys one month of a perks-only membership with Buzz.
  *
  * One month at a time, and only when the user holds no membership at all: a cash
@@ -903,9 +933,12 @@ export const purchaseMembershipWithBuzz = async ({
   userId,
   priceId,
   buzzType,
+  idempotencyKey,
 }: {
   userId: number;
   priceId: string;
+  /** Minted by the client once per purchase and resent on its retries, so they charge once. Refused without one. */
+  idempotencyKey?: string;
   /**
    * The account to debit — the calling domain's currency (green on .com, yellow on .red),
    * resolved by the router. Deliberately NOT read off the product's `buzzType`, which is
@@ -913,10 +946,25 @@ export const purchaseMembershipWithBuzz = async ({
    */
   buzzType: BuzzSpendType;
 }) => {
-  const { createBuzzTransaction, refundTransaction } = await import(
+  // Only a page loaded before keys existed sends none.
+  if (!idempotencyKey)
+    throw throwBadRequestError(
+      "This page is out of date. Refresh it and try again. You haven't been charged."
+    );
+
+  const { getTransactionByExternalId, refundTransaction } = await import(
     '~/server/services/buzz.service'
   );
-  const dayjs = (await import('~/shared/utils/dayjs')).default;
+  const { chargeByExternalId, findChargeWithRetry } = await import(
+    '~/server/services/buzz-keyed-charge'
+  );
+  const {
+    CHARGE_LOCKED_READ,
+    CHARGE_LOCKED_REFUND,
+    recordKeyedCharge,
+    ROUTINE_REFUSAL_REFUND_ATTEMPTS,
+  } = await import('~/server/services/buzz-charge-lock');
+  const { refundExternalTransactionId } = await import('~/server/services/buzz-refund-id');
 
   const resolved = await resolveBuzzMembershipPrice({ priceId });
   const { price, productMeta } = resolved;
@@ -926,51 +974,75 @@ export const purchaseMembershipWithBuzz = async ({
   if (buzzType !== 'green' && buzzType !== 'yellow')
     throw new Error('Memberships can only be purchased with Green or Yellow Buzz');
 
-  const existing = await getAllUserSubscriptions(userId);
-  if (existing.some((s) => isMembershipActive(s)))
-    throw new BuzzMembershipRefusedError(
-      'active-membership',
-      'You already have an active membership. Let it lapse before purchasing one with Buzz.'
-    );
-
   const amount = getBuzzMembershipPrice({
     unitAmount: price.unitAmount ?? 0,
     buzzPrice: productMeta.buzzPrice,
   });
   if (amount <= 0) throw new Error('This membership has no Buzz price configured');
 
-  const now = dayjs.utc();
-  // Same-day retries reuse the id so a client double-submit can't double-charge. The paid
-  // currency is part of it so a retry that switches colour isn't swallowed as a duplicate.
-  const externalTransactionId = `buzz-membership:${userId}:${price.id}:${buzzType}:${now.format(
-    'YYYY-MM-DD'
-  )}`;
+  const purchaseId = `buzz-membership:${userId}:${price.id}:${buzzType}:${idempotencyKey}`;
 
-  const { transactionId } = await createBuzzTransaction({
-    fromAccountId: userId,
-    fromAccountType: buzzType,
-    toAccountId: 0,
-    toAccountType: buzzType,
-    amount,
-    type: TransactionType.Purchase,
-    externalTransactionId,
-    description: `${price.product.name} membership (1 month)`,
-    details: { type: 'buzz-membership', tier: productMeta.tier, priceId: price.id, buzzType },
-    insufficientFundsErrorMsg: `You need ${amount} Buzz to purchase this membership.`,
-  });
+  const buy = async () => {
+    const existing = await getAllUserSubscriptions(userId);
+    // An earlier try under this key may have charged and granted nothing. That charge goes on to the grant, which
+    // refuses it and refunds it; refused here, it would stay charged.
+    const isCharged = async () =>
+      !!(await findChargeWithRetry(purchaseId, { userId, amount }, 'lookup before refusing'));
+    if (existing.some((s) => isMembershipActive(s)) && !(await isCharged()))
+      throw new BuzzMembershipRefusedError(
+        'active-membership',
+        'You already have an active membership. Let it lapse before purchasing one with Buzz.'
+      );
 
-  let currentPeriodEnd: Date;
-  try {
-    ({ currentPeriodEnd } = await commitBuzzMembership({
-      userId,
-      resolved,
-      subscriptionId: externalTransactionId,
-    }));
-  } catch (error) {
-    if (transactionId)
-      await refundTransaction(transactionId, 'Failed to purchase membership with Buzz');
-    throw error;
-  }
+    const { transactionId } = await chargeByExternalId(
+      {
+        fromAccountId: userId,
+        fromAccountType: buzzType,
+        toAccountId: 0,
+        toAccountType: buzzType,
+        amount,
+        type: TransactionType.Purchase,
+        externalTransactionId: purchaseId,
+        description: `${price.product.name} membership (1 month)`,
+        details: { type: 'buzz-membership', tier: productMeta.tier, priceId: price.id, buzzType },
+        insufficientFundsErrorMsg: `You need ${amount} Buzz to purchase this membership.`,
+      },
+      { reusable: true }
+    );
+
+    return recordKeyedCharge<{ currentPeriodEnd: Date }>(
+      purchaseId,
+      { userId, amount },
+      {
+        findRecorded: (tx) => findBuzzMembershipPurchase(tx, userId, purchaseId),
+        isRefunded: async () =>
+          !!(await getTransactionByExternalId(
+            refundExternalTransactionId(transactionId),
+            CHARGE_LOCKED_READ
+          )),
+        record: (tx) =>
+          writeBuzzMembership(tx, {
+            userId,
+            resolved,
+            subscriptionId: purchaseId,
+            idempotencyKey: purchaseId,
+          }),
+        refund: () =>
+          refundTransaction(
+            transactionId,
+            'Failed to purchase membership with Buzz',
+            undefined,
+            CHARGE_LOCKED_REFUND
+          ),
+        // A refused buyer already has a membership and may never retry, so the refund retries here.
+        refundAttempts: ROUTINE_REFUSAL_REFUND_ATTEMPTS,
+      }
+    );
+  };
+  // Looked up before the active-membership refusal: a retry whose first answer was lost already holds its membership.
+  // primary: a replica behind the first answer would miss it.
+  const purchased = await findBuzzMembershipPurchase(dbWrite, userId, purchaseId);
+  const { currentPeriodEnd } = purchased ?? (await buy());
 
   await afterBuzzMembershipGrant(userId);
 

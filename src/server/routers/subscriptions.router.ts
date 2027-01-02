@@ -19,6 +19,7 @@ import {
   refuseImpersonatedMoney,
 } from '~/server/trpc';
 import {
+  BuzzMembershipRefusedError,
   claimPrepaidToken,
   claimAllPrepaidTokens,
   unlockTokensForUser,
@@ -28,6 +29,7 @@ import {
 } from '~/server/services/subscriptions.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
+import { throwBadRequestError } from '~/server/utils/errorHandling';
 
 const buzzMembershipProcedure = protectedProcedure
   .meta({ requiredScope: TokenScope.UserWrite })
@@ -73,6 +75,13 @@ export const subscriptionsRouter = router({
         priceId: input.priceId,
         buzzType,
         userId: ctx.user.id,
+        idempotencyKey: input.idempotencyKey,
+      }).catch((error) => {
+        // A 4xx ends the action for the client, so its next attempt is a new purchase. Only this refusal has
+        // settled any charge made under the key.
+        if (error instanceof BuzzMembershipRefusedError && error.reason === 'active-membership')
+          throw throwBadRequestError(error.message, error);
+        throw error;
       });
     }),
   claimAllPrepaidTokens: protectedProcedure

@@ -25,6 +25,7 @@ import { getBuzzMembershipPrice, isMembershipActive } from '~/shared/utils/buzz-
 import { numberWithCommas } from '~/utils/number-helpers';
 import Router from 'next/router';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
+import { submissionIntent, withPaymentIntentKey } from '~/components/Buzz/payment-intent-keys';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -179,6 +180,10 @@ export function PlanCard({ product, subscription }: PlanCardProps) {
         error: new Error(error.message),
       }),
   });
+  const buyWithBuzz = (priceId: string) =>
+    withPaymentIntentKey(submissionIntent('buzz-membership', { priceId }), (idempotencyKey) =>
+      purchaseWithBuzz.mutateAsync({ priceId, idempotencyKey })
+    ).catch(() => undefined); // onError has told the user
 
   return (
     <SpotlightSurface className="h-full">
@@ -292,7 +297,7 @@ export function PlanCard({ product, subscription }: PlanCardProps) {
                                 </Stack>
                               ),
                               labels: { confirm: 'Pay with Buzz' },
-                              onConfirm: () => purchaseWithBuzz.mutate({ priceId: price.id }),
+                              onConfirm: () => buyWithBuzz(price.id),
                             })
                           }
                           radius="xl"

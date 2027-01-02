@@ -1,5 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock, resetSharedMocks } from '~/__tests__/mocks';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import type * as Freshdesk from '~/server/integrations/freshdesk';
 import type * as SubscriptionUtils from '~/server/utils/subscription.utils';
 
@@ -8,17 +11,20 @@ import type * as SubscriptionUtils from '~/server/utils/subscription.utils';
  * granted purchase has to answer `already`, never a refusal and never a second month.
  */
 
-const { invalidateSubscriptionCaches, upsertContact, createBuzzTransaction, refundTransaction } =
-  vi.hoisted(() => ({
-    invalidateSubscriptionCaches: vi.fn(),
-    upsertContact: vi.fn(),
+const { invalidateSubscriptionCaches, upsertContact, buzz } = vi.hoisted(() => ({
+  invalidateSubscriptionCaches: vi.fn(),
+  upsertContact: vi.fn(),
+  buzz: {
     createBuzzTransaction: vi.fn(),
+    resendBuzzTransaction: vi.fn(),
+    getTransactionByExternalId: vi.fn(),
     refundTransaction: vi.fn(),
-  }));
+  },
+}));
+const { refundTransaction } = buzz;
 vi.mock('~/server/services/buzz.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  createBuzzTransaction,
-  refundTransaction,
+  ...buzz,
 }));
 vi.mock('~/server/integrations/freshdesk', async (importOriginal) => ({
   ...(await importOriginal<typeof Freshdesk>()),
@@ -34,8 +40,10 @@ import {
   grantBuzzPurchaseMembership,
   purchaseMembershipWithBuzz,
 } from '~/server/services/subscriptions.service';
+import { createFakeBuzzLedger } from './buzz-ledger.fake';
 
 const USER_ID = 77;
+const KEY = '00000000-0000-4000-8000-00000000000a';
 const price = (over: Record<string, unknown> = {}, productOver: Record<string, unknown> = {}) => ({
   id: 'civitai-buzz-silver-monthly',
   interval: 'month',
@@ -75,12 +83,14 @@ type Row = {
   currentPeriodEnd: Date;
 };
 let row: Row | null;
+let ledger: ReturnType<typeof createFakeBuzzLedger>;
 const subscription = dbMock.dbWrite.customerSubscription;
 // A client apart from `dbWrite`, so a call that should run inside the transaction cannot pass on the outer one.
 let tx: {
   $queryRaw: ReturnType<typeof vi.fn>;
   $executeRaw: ReturnType<typeof vi.fn>;
   customerSubscription: typeof subscription;
+  customerSubscriptionHistory: { findFirst: ReturnType<typeof vi.fn> };
 };
 
 beforeEach(() => {
@@ -91,12 +101,14 @@ beforeEach(() => {
     $queryRaw: vi.fn(async () => []),
     $executeRaw: vi.fn(async () => 0),
     customerSubscription: subscription,
+    customerSubscriptionHistory: { findFirst: vi.fn(async () => null) },
   };
   dbMock.dbWrite.$transaction.mockImplementation((async (run: (client: unknown) => unknown) =>
     run(tx)) as never);
   dbMock.dbWrite.price.findFirst.mockImplementation(catalogLookup as never);
-  createBuzzTransaction.mockResolvedValue({ transactionId: 'tx-1' });
-  refundTransaction.mockResolvedValue(undefined);
+  ledger = createFakeBuzzLedger();
+  for (const name of Object.keys(buzz) as (keyof typeof buzz)[])
+    buzz[name].mockImplementation(ledger[name] as never);
   dbMock.dbWrite.user.findFirst.mockResolvedValue({
     id: USER_ID,
     username: 'knight',
@@ -105,8 +117,11 @@ beforeEach(() => {
   upsertContact.mockResolvedValue(undefined);
   subscription.findUnique.mockImplementation((async () => row) as never);
   // a live membership blocks a second month, the way the real conflict query does
-  subscription.findFirst.mockImplementation((async () =>
-    row && row.currentPeriodEnd > new Date() ? { id: row.id } : null) as never);
+  subscription.findFirst.mockImplementation((async ({ where }: { where: Record<string, any> }) => {
+    const [usedKey] = where.metadata?.array_contains ?? [];
+    if (usedKey) return row?.metadata.grantKeys?.includes(usedKey) ? row : null;
+    return row && row.currentPeriodEnd > new Date() ? row : null;
+  }) as never);
   subscription.upsert.mockImplementation((async ({
     create,
     update,
@@ -380,8 +395,13 @@ describe('a Buzz purchase and a gold grant share one slot', () => {
       idempotencyKey: 'knights-shop:key-K',
     });
     lapse();
-    await purchaseMembershipWithBuzz({ userId: USER_ID, priceId: 'p', buzzType: 'green' });
-    expect(row?.metadata.grantKeys).toEqual(['knights-shop:key-K']);
+    await purchaseMembershipWithBuzz({
+      userId: USER_ID,
+      priceId: 'p',
+      buzzType: 'green',
+      idempotencyKey: KEY,
+    });
+    expect(row?.metadata.grantKeys?.[0]).toBe('knights-shop:key-K');
     lapse();
 
     const retry = await grantBuzzPurchaseMembership({
@@ -399,13 +419,18 @@ describe('a Buzz purchase and a gold grant share one slot', () => {
       queries.push(strings.join('?'));
       return [];
     }) as never);
-    subscription.findFirst.mockImplementation((async () => {
-      queries.push('conflict-check');
+    subscription.findFirst.mockImplementation((async ({ where }: { where: object }) => {
+      if (!('buzzType' in where)) queries.push('conflict-check');
       return null;
     }) as never);
 
     await grantBuzzPurchaseMembership({ userId: USER_ID, tier: 'silver' });
-    await purchaseMembershipWithBuzz({ userId: USER_ID, priceId: 'p', buzzType: 'green' });
+    await purchaseMembershipWithBuzz({
+      userId: USER_ID,
+      priceId: 'p',
+      buzzType: 'green',
+      idempotencyKey: KEY,
+    });
 
     expect(queries).toHaveLength(4);
     expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
@@ -416,7 +441,12 @@ describe('a Buzz purchase and a gold grant share one slot', () => {
   });
 
   it('does not refund a purchase that was granted', async () => {
-    await purchaseMembershipWithBuzz({ userId: USER_ID, priceId: 'p', buzzType: 'green' });
+    await purchaseMembershipWithBuzz({
+      userId: USER_ID,
+      priceId: 'p',
+      buzzType: 'green',
+      idempotencyKey: KEY,
+    });
 
     expect(subscription.upsert).toHaveBeenCalledTimes(1);
     expect(refundTransaction).not.toHaveBeenCalled();
@@ -443,19 +473,267 @@ describe('a Buzz purchase and a gold grant share one slot', () => {
       metadata: { renewalEmailSent: true },
       currentPeriodEnd: new Date(Date.now() - 86_400_000),
     };
-    await purchaseMembershipWithBuzz({ userId: USER_ID, priceId: 'p', buzzType: 'green' });
+    await grantBuzzPurchaseMembership({ userId: USER_ID, tier: 'silver' });
 
     expect(row?.metadata).toEqual({});
   });
 
   it('refunds the Buzz when the commit finds a concurrent membership', async () => {
-    subscription.findFirst.mockImplementation((async () => ({ id: 'other' })) as never);
+    subscription.findFirst.mockImplementation((async ({ where }: { where: object }) =>
+      'buzzType' in where ? null : { id: 'other' }) as never);
 
     await expect(
-      purchaseMembershipWithBuzz({ userId: USER_ID, priceId: 'p', buzzType: 'green' })
+      purchaseMembershipWithBuzz({
+        userId: USER_ID,
+        priceId: 'p',
+        buzzType: 'green',
+        idempotencyKey: KEY,
+      })
     ).rejects.toMatchObject({ name: 'BuzzMembershipRefusedError', reason: 'active-membership' });
     expect(refundTransaction).toHaveBeenCalledTimes(1);
-    expect(refundTransaction).toHaveBeenCalledWith('tx-1', expect.any(String));
+    expect(ledger.refunds()).toHaveLength(1);
     expect(subscription.upsert).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * One purchase, one charge, one month: the real tables and history trigger, and a ledger that answers a known
+ * external id with the transaction it holds and moves nothing.
+ */
+describe('a Buzz purchase under its payment key', () => {
+  const MIGRATION = resolve(
+    __dirname,
+    '../../../../packages/civitai-db-schema/prisma/migrations/20261122120000_customer_subscription_history/migration.sql'
+  );
+  let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+  let failNextGrant: boolean;
+
+  beforeAll(async () => {
+    h = await startPglitePrisma(`
+      CREATE TYPE "PaymentProvider" AS ENUM ('Stripe', 'Paddle', 'Civitai');
+      CREATE TABLE "User" (id int PRIMARY KEY);
+      CREATE TABLE "Product" (id text PRIMARY KEY, name text, description text, provider "PaymentProvider", active boolean, metadata jsonb);
+      CREATE TABLE "Price" (id text PRIMARY KEY, "productId" text, active boolean, currency text, "unitAmount" int, interval text, "intervalCount" int);
+      CREATE TABLE "CustomerSubscription" (
+        id text PRIMARY KEY, "userId" int NOT NULL, metadata jsonb NOT NULL, status text NOT NULL,
+        "priceId" text NOT NULL, "productId" text NOT NULL, "cancelAtPeriodEnd" boolean NOT NULL,
+        "cancelAt" timestamp(3), "canceledAt" timestamp(3), "currentPeriodStart" timestamp(3) NOT NULL,
+        "currentPeriodEnd" timestamp(3) NOT NULL, "createdAt" timestamp(3) NOT NULL, "endedAt" timestamp(3),
+        "updatedAt" timestamp(3), "buzzType" text NOT NULL, UNIQUE ("userId", "buzzType")
+      );
+      CREATE TABLE "Cosmetic" (id int PRIMARY KEY, "productId" text, "availableStart" timestamp(3), "availableEnd" timestamp(3), type text);
+      CREATE TABLE "UserCosmetic" ("userId" int, "cosmeticId" int, "obtainedAt" timestamp(3), "claimKey" text, PRIMARY KEY ("userId", "cosmeticId", "claimKey"));
+      INSERT INTO "User" VALUES (${USER_ID});
+      INSERT INTO "Product" VALUES ('silver', 'Silver', NULL, 'Civitai', true, '{"tier": "silver", "level": 2, "buzzPurchase": true}');
+      INSERT INTO "Price" VALUES ('p', 'silver', true, 'usd', 2500, 'month', 1);
+    `);
+    await h.pg.exec(readFileSync(MIGRATION, 'utf8'));
+  }, 60_000);
+  afterAll(async () => {
+    await h?.stop();
+  });
+
+  beforeEach(async () => {
+    await h.pg.exec(`TRUNCATE "CustomerSubscription", "CustomerSubscriptionHistory"`);
+    failNextGrant = false;
+
+    const { dbWrite } = dbMock;
+    const { customerSubscription, customerSubscriptionHistory } = h.prisma;
+    dbWrite.price.findFirst.mockImplementation(((q: never) =>
+      h.prisma.price.findFirst(q)) as never);
+    subscription.findFirst.mockImplementation(((q: never) =>
+      customerSubscription.findFirst(q)) as never);
+    subscription.findMany.mockImplementation(((q: never) =>
+      customerSubscription.findMany(q)) as never);
+    dbWrite.customerSubscriptionHistory.findFirst.mockImplementation(((q: never) =>
+      customerSubscriptionHistory.findFirst(q)) as never);
+    dbWrite.$transaction.mockImplementation(((run: (db: unknown) => unknown, options: never) =>
+      h.prisma.$transaction(
+        async (db) => run(failNextGrant ? failingUpsert(db) : db),
+        options
+      )) as never);
+  });
+
+  /** The transaction client with a membership write that fails once. */
+  const failingUpsert = (db: object) =>
+    new Proxy(db, {
+      get: (target, prop) => {
+        const value = Reflect.get(target, prop);
+        if (prop !== 'customerSubscription') return value;
+        return new Proxy(value, {
+          get: (model, method) => {
+            if (method !== 'upsert' || !failNextGrant) return Reflect.get(model, method);
+            failNextGrant = false;
+            return async () => {
+              throw new Error('membership write failed');
+            };
+          },
+        });
+      },
+    });
+
+  let keys = 0;
+  const newKey = () => `00000000-0000-4000-8000-${String(++keys).padStart(12, '0')}`;
+  const buy = (idempotencyKey?: string) =>
+    purchaseMembershipWithBuzz({
+      userId: USER_ID,
+      priceId: 'p',
+      buzzType: 'green',
+      idempotencyKey,
+    });
+  const running = async () =>
+    (
+      await h.pg.query(
+        `SELECT 1 FROM "CustomerSubscription" WHERE status = 'active' AND "currentPeriodEnd" > now()`
+      )
+    ).rows.length;
+  const money = () => ({ charges: ledger.charges().length, refunds: ledger.refunds().length });
+  const end = () =>
+    h.pg.exec(
+      `UPDATE "CustomerSubscription" SET status = 'canceled', "canceledAt" = now(), "endedAt" = now()`
+    );
+  const refundLast = () => ledger.refundTransaction(ledger.charges().at(-1)!.transactionId);
+
+  it('charges each purchase on its own, two on one day included', async () => {
+    await buy(newKey());
+    await refundLast();
+    await end();
+
+    await buy(newKey());
+
+    expect(money()).toEqual({ charges: 2, refunds: 1 });
+    expect(await running()).toBe(1);
+  });
+
+  it('answers a resend with the membership it bought, and charges once', async () => {
+    const key = newKey();
+    const first = await buy(key);
+    const again = await buy(key);
+
+    expect(again.currentPeriodEnd).toEqual(first.currentPeriodEnd);
+    expect(money()).toEqual({ charges: 1, refunds: 0 });
+  });
+
+  it('charges once and refunds nothing when one purchase is sent twice at once', async () => {
+    const key = newKey();
+    ledger.queueFault('hang');
+    const slow = buy(key);
+    await vi.waitFor(() => expect(ledger.isHung()).toBe(true));
+    await buy(key);
+    ledger.releaseHung();
+    await slow;
+
+    expect(money()).toEqual({ charges: 1, refunds: 0 });
+    expect(await running()).toBe(1);
+  });
+
+  it('leaves one charge standing when two purchases race', async () => {
+    ledger.queueFault('hang');
+    const slow = buy(newKey());
+    const refused = expect(slow).rejects.toThrow('You already have an active membership');
+    await vi.waitFor(() => expect(ledger.isHung()).toBe(true));
+    await buy(newKey());
+    ledger.releaseHung();
+    await refused;
+
+    expect(money()).toEqual({ charges: 2, refunds: 1 });
+    expect(await running()).toBe(1);
+  });
+
+  it('charges and grants nothing without a key, and says to refresh', async () => {
+    const answers = await Promise.allSettled([buy(), buy()]);
+
+    for (const answer of answers)
+      expect(answer).toMatchObject({
+        status: 'rejected',
+        reason: {
+          code: 'BAD_REQUEST',
+          message: "This page is out of date. Refresh it and try again. You haven't been charged.",
+        },
+      });
+    expect(money()).toEqual({ charges: 0, refunds: 0 });
+    expect(await running()).toBe(0);
+  });
+
+  it('refunds a failed grant once, and charges the next purchase on its own', async () => {
+    const key = newKey();
+    failNextGrant = true;
+    await expect(buy(key)).rejects.toThrow('membership write failed');
+    expect(money()).toEqual({ charges: 1, refunds: 1 });
+
+    await expect(buy(key)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await running()).toBe(0);
+    expect(refundTransaction).toHaveBeenCalledTimes(1);
+
+    await buy(newKey());
+    expect(money()).toEqual({ charges: 2, refunds: 1 });
+    expect(await running()).toBe(1);
+  });
+
+  it('refunds a charge that granted nothing when its retry finds another membership running', async () => {
+    const key = newKey();
+    dbMock.dbWrite.$transaction.mockRejectedValueOnce(new Error('no connection'));
+    await expect(buy(key)).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(money()).toEqual({ charges: 1, refunds: 0 });
+    await buy(newKey());
+
+    await expect(buy(key)).rejects.toThrow('You already have an active membership');
+
+    expect(money()).toEqual({ charges: 2, refunds: 1 });
+    expect(await running()).toBe(1);
+  });
+
+  it('tries the refund of a failed grant again when Buzz does not answer', async () => {
+    failNextGrant = true;
+    buzz.refundTransaction
+      .mockRejectedValueOnce(new Error('buzz down'))
+      .mockRejectedValueOnce(new Error('buzz down'));
+
+    await expect(buy(newKey())).rejects.toThrow('membership write failed');
+
+    expect(money()).toEqual({ charges: 1, refunds: 1 });
+  });
+
+  it('refuses a used key while a newer purchase is running', async () => {
+    const old = newKey();
+    await buy(old);
+    await end();
+    await buy(newKey());
+
+    await expect(buy(old)).rejects.toThrow('already used for an earlier membership');
+    expect(money()).toEqual({ charges: 2, refunds: 0 });
+  });
+
+  // Decision: a used key stays used, so the history rows are read as well as the live row. Do not drop that lookup.
+  it('refuses a used key after 20 newer purchases', async () => {
+    const old = newKey();
+    await buy(old);
+    for (let i = 0; i < 20; i++) {
+      await h.pg.exec(
+        `UPDATE "CustomerSubscription" SET "currentPeriodStart" = now() - interval '40 days', "currentPeriodEnd" = now() - interval '10 days'`
+      );
+      await buy(newKey());
+    }
+    await end();
+    const { rows } = await h.pg.query<{ metadata: { grantKeys: string[] } }>(
+      `SELECT metadata FROM "CustomerSubscription"`
+    );
+    expect(rows[0].metadata.grantKeys.some((k) => k.endsWith(old))).toBe(false);
+
+    await expect(buy(old)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(await running()).toBe(0);
+    expect(money()).toEqual({ charges: 21, refunds: 0 });
+  });
+
+  it('refuses a used key after the membership row was deleted', async () => {
+    const old = newKey();
+    await buy(old);
+    await h.pg.exec(`DELETE FROM "CustomerSubscription"`);
+
+    await expect(buy(old)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(await running()).toBe(0);
+    expect(money()).toEqual({ charges: 1, refunds: 0 });
   });
 });
