@@ -251,6 +251,24 @@ describe('VideoInput — picking a video', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  // Opening the queue tab unmounts the form, and the video must still be there on return.
+  test('a dropped file still lands after the form unmounts', async () => {
+    let finish!: (blob: { url: string; available: boolean }) => void;
+    auth.uploadConsumerBlob.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const onChange = vi.fn();
+    const { unmount } = await renderWithProviders(
+      <VideoInput value={undefined} onChange={onChange} />
+    );
+    await pickVideo();
+    await vi.waitFor(() => expect(auth.uploadConsumerBlob).toHaveBeenCalled());
+    await unmount();
+
+    finish({ url: ORCH_URL, available: true });
+    await vi.waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith({ url: ORCH_URL, metadata: undefined })
+    );
+  });
+
   test('signed in: uploads and does not open sign-in', async () => {
     auth.currentUser = { id: 1 };
     const onChange = vi.fn();
@@ -362,6 +380,28 @@ describe('VideoInput — giving a video address', () => {
     expect(auth.uploadConsumerBlob).not.toHaveBeenCalled();
   });
 
+  test.each(['blobs-b2.civitai.com', 'image-b2.civitai.com'])(
+    'an address on %s is uploaded',
+    async (host) => {
+      const onChange = vi.fn();
+      renderWithProviders(<VideoInput value={undefined} onChange={onChange} />);
+      await dragIntoDropzone(`https://${host}/file/clip.mp4`);
+
+      await vi.waitFor(() => expect(onChange).toHaveBeenCalled());
+      expect(onChange.mock.calls).toEqual([[{ url: ORCH_URL, metadata: undefined }]]);
+    }
+  );
+
+  test('a disabled box ignores a dragged address', async () => {
+    const onChange = vi.fn();
+    renderWithProviders(<VideoInput value={undefined} onChange={onChange} disabled />);
+    await dragIntoDropzone(NON_ORCH_URL);
+    await dragIntoDropzone(CIVITAI_URL);
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   test('the size check failing to answer does not stop the upload', async () => {
     respond(mp4, () => {
       throw new TypeError('Failed to fetch');
@@ -408,6 +448,10 @@ describe('VideoInput — giving a video address', () => {
 
     await expect.element(page.getByText(message)).toBeInTheDocument();
     expect(onChange).not.toHaveBeenCalled();
+    // Ready for another try, not stuck on the progress state.
+    await expect
+      .element(page.getByText('Drag a video here or click to select'))
+      .toBeInTheDocument();
   });
 
   test('a video reported over the size limit is refused without downloading it', async () => {
@@ -432,7 +476,6 @@ describe('VideoInput — giving a video address', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  // Starts an upload and hands back the control that finishes it.
   async function startUpload() {
     let finish!: () => void;
     auth.uploadConsumerBlob.mockReturnValue(
@@ -459,6 +502,28 @@ describe('VideoInput — giving a video address', () => {
 
     await finishUpload();
     expect(onChange).not.toHaveBeenCalled();
+
+    await rerender(<VideoInput value={undefined} onChange={onChange} />);
+    await expect
+      .element(page.getByText('Drag a video here or click to select'))
+      .toBeInTheDocument();
+  });
+
+  test('a newer choice made during the size check stops the download', async () => {
+    let answer!: (response: Response) => void;
+    fetchMock.mockImplementation(async (_url, init) =>
+      init?.method === 'HEAD' ? new Promise((resolve) => (answer = resolve)) : mp4()
+    );
+    const { rerender } = await renderWithProviders(
+      <VideoInput value={undefined} onChange={vi.fn()} />
+    );
+    await dragIntoDropzone(CIVITAI_URL);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await rerender(<VideoInput value={{ url: NON_ORCH_URL }} onChange={vi.fn()} />);
+
+    answer(new Response());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(downloads()).toEqual([]);
   });
 
   test('a late upload does not land after the box is removed', async () => {

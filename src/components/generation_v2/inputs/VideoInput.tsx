@@ -74,11 +74,7 @@ export interface VideoInputProps extends Omit<InputWrapperProps, 'children' | 'o
   urlHint?: string;
 }
 
-// =============================================================================
-// Video addresses
-// =============================================================================
-
-// The image CDN and the storage hosts it redirects to.
+// The image CDN and the public storage hosts behind it.
 const CIVITAI_MEDIA_HOSTS = ['image.civitai.com', 'blobs-b2.civitai.com', 'image-b2.civitai.com'];
 
 function shouldUploadAddress(url: string) {
@@ -97,7 +93,7 @@ function assertVideoSize(size: number) {
     throw new Error(`Video must be smaller than ${formatByteLimit(maxVideoFileSize)}`);
 }
 
-async function loadVideo(url: string) {
+async function loadVideo(url: string, signal: AbortSignal) {
   // Posted videos can be far over the limit, so ask for the size before downloading. An
   // unanswered HEAD is not a failure: the download below decides.
   const head = await fetch(url, {
@@ -105,6 +101,7 @@ async function loadVideo(url: string) {
     credentials: 'omit',
     signal: AbortSignal.timeout(MEDIA_IDLE_TIMEOUT_MS),
   }).catch(() => null);
+  signal.throwIfAborted();
   assertVideoSize(Number(head?.headers.get('content-length')));
 
   const blob = await fetchBlob(url, undefined, {
@@ -226,7 +223,8 @@ export function VideoInput({
     setIsUploading(false);
   }, [videoUrl]);
 
-  // A dropped file still lands after the form unmounts (e.g. on the queue tab); an address does not.
+  // Unmounting can mean the box was removed, and a late address would bring it back. A dropped file
+  // still lands, because opening the queue tab unmounts the form too.
   useEffect(
     () => () => {
       if (uploadRef.current?.fromAddress) uploadRef.current.controller.abort();
@@ -247,7 +245,7 @@ export function VideoInput({
       setUploadError(null);
 
       try {
-        const file = typeof source === 'string' ? await loadVideo(source) : source;
+        const file = typeof source === 'string' ? await loadVideo(source, signal) : source;
         if (signal.aborted) return;
         assertVideoSize(file.size);
 
