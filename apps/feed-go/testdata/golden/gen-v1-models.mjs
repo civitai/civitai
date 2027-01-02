@@ -229,6 +229,7 @@ function dataset(w, id, versionId, { file: fo = {}, row = {} } = {}) {
     id,
     modelVersionId: versionId,
     virusScanResult: 'Success',
+    pickleScanResult: 'Success',
     nsfwLevel: 1,
     fullyRated: true,
     restricted: false,

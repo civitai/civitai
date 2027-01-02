@@ -123,6 +123,12 @@ describe('submitTrainingDataScan', () => {
         metadata,
         input: { model: 'urn:air:other:other:orchestrator:blob@BLOB1' },
       },
+      {
+        $type: 'modelPickleScan',
+        name: 'pickleScan',
+        metadata,
+        input: { model: 'urn:air:other:other:orchestrator:blob@BLOB1' },
+      },
       // The webhook checks the scan against the zip's entries, and rates an uploaded zip from them.
       {
         $type: 'archiveExtraction',
@@ -187,6 +193,7 @@ describe('submitTrainingDataScan', () => {
     // Extracted all the same, for the check against its entries: the rating write refuses the row.
     expect(body.steps.map((s: { $type: string }) => s.$type)).toEqual([
       'modelClamScan',
+      'modelPickleScan',
       'archiveExtraction',
     ]);
   });

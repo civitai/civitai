@@ -268,6 +268,14 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     return;
   }
 
+  // So does a Danger from its pickle scan, while the virus verdict is still written.
+  if (
+    isTrainingData &&
+    file.pickleScanResult === ScanResultCode.Danger &&
+    outcome.pickleScan?.result !== ScanResultCode.Danger
+  )
+    outcome = { ...outcome, pickleScan: undefined };
+
   // A refused dataset is settled: only a Success or a Danger from another scan replaces it.
   if (
     isTrainingData &&
@@ -275,8 +283,11 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     file.virusScanMessage === TRAINING_DATA_REFUSED &&
     (outcome.virusScan?.result === ScanResultCode.Pending ||
       outcome.virusScan?.result === ScanResultCode.Error)
-  )
-    return;
+  ) {
+    if (outcome.pickleScan?.result !== ScanResultCode.Danger) return;
+    const { modelVersionId, trainingDataUrl, pickleScan } = outcome;
+    outcome = { fileId, modelVersionId, trainingDataUrl, pickleScan };
+  }
 
   // A Training Data write names the url checked above, so a zip swapped in meanwhile is untouched.
   const sameBytes =
@@ -380,7 +391,16 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   }
 
   const written = await dbWrite.modelFile.update({
-    where: { id: fileId, ...sameBytes },
+    where: {
+      id: fileId,
+      ...sameBytes,
+      // A Danger that landed since the read above fails this write: the redelivered result reads it.
+      ...(isTrainingData &&
+        outcome.pickleScan &&
+        outcome.pickleScan.result !== ScanResultCode.Danger && {
+          pickleScanResult: { not: ScanResultCode.Danger },
+        }),
+    },
     data,
     select: { pickleScanResult: true, virusScanResult: true, scannedAt: true },
   });
@@ -933,6 +953,7 @@ type ModelClamScanStep = {
 
 type ModelPickleScanStep = {
   $type: 'modelPickleScan';
+  status?: string;
   output?: {
     exitCode?: number | null;
     output?: string | null;
@@ -1250,6 +1271,23 @@ function pickleOutcomeFrom(pickleOut: PickleScanOutput): NonNullable<ScanOutcome
   };
 }
 
+/**
+ * A Training Data zip passes only on a finished scan reported as clean. Every scan writes a verdict,
+ * Error when there is none to read, so a clean virus verdict never stands beside a Pending pickle one.
+ */
+function trainingDataPickleOutcome(
+  output: PickleScanOutput | undefined,
+  finished: boolean
+): NonNullable<ScanOutcome['pickleScan']> {
+  const scan = output && pickleOutcomeFrom(output);
+  if (
+    scan?.result === ScanResultCode.Danger ||
+    (scan && finished && output.status?.toLowerCase() === 'clean')
+  )
+    return scan;
+  return { result: ScanResultCode.Error, message: PICKLE_NOT_READ_MESSAGE };
+}
+
 function derivePickleScanResult(output: PickleScanOutput): ScanResultCode {
   if (output.dangerousImportsFound === true) return ScanResultCode.Danger;
   const status = output.status?.toLowerCase();
@@ -1345,6 +1383,13 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     | { status?: string; output?: Parameters<typeof extractionRating>[0] & ArchiveExtractionOutput }
     | undefined;
   const issue = trainingDataUrl ? extractionIssue(extraction) : undefined;
+  const pickleScan = steps.find((x) => x.$type === 'modelPickleScan') as
+    | ModelPickleScanStep
+    | undefined;
+  const trainingDataPickle = trainingDataUrl
+    ? trainingDataPickleOutcome(pickleScan?.output, finished(pickleScan))
+    : undefined;
+  const pickleDanger = trainingDataPickle?.result === ScanResultCode.Danger;
 
   if (event.status !== 'succeeded') {
     logToAxiom(
@@ -1358,7 +1403,7 @@ async function handleScanWorkflow(event: WorkflowEvent) {
       },
       'webhooks'
     );
-    if (!trainingDataUrl || (!finished(clamScan) && issue !== 'blocked')) {
+    if (!trainingDataUrl || (!finished(clamScan) && issue !== 'blocked' && !pickleDanger)) {
       await applyScanOutcome({ fileId, modelVersionId, trainingDataUrl, failed: true });
       if (data.metadata?.op === MAINTENANCE_RESCAN_OP)
         await recordMaintenanceResult(fileId, 'failed');
@@ -1366,9 +1411,6 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     }
   }
 
-  const pickleScan = steps.find((x) => x.$type === 'modelPickleScan') as
-    | ModelPickleScanStep
-    | undefined;
   const hashStep = steps.find((x) => x.$type === 'modelHash') as ModelHashStep | undefined;
   const parseMetadata = steps.find((x) => x.$type === 'modelParseMetadata') as
     | ModelParseMetadataStep
@@ -1512,6 +1554,14 @@ async function handleScanWorkflow(event: WorkflowEvent) {
         },
         'webhooks'
       );
+      // As a virus Danger, a pickle one is stored without that confirmation.
+      if (pickleDanger)
+        await applyScanOutcome({
+          fileId,
+          modelVersionId,
+          trainingDataUrl,
+          pickleScan: trainingDataPickle,
+        });
       return;
     }
   }
@@ -1524,7 +1574,8 @@ async function handleScanWorkflow(event: WorkflowEvent) {
   )
     outcome.trainingDataRating = await extractionRating(extraction.output, event.workflowId);
 
-  if (pickleScan?.output) outcome.pickleScan = pickleOutcomeFrom(pickleScan.output);
+  if (trainingDataPickle) outcome.pickleScan = trainingDataPickle;
+  else if (pickleScan?.output) outcome.pickleScan = pickleOutcomeFrom(pickleScan.output);
   // Never set for a dataset: its unverified scan is Pending, not 'keep'.
   if (outcome.virusUnverified && clamScan?.output)
     outcome.virusSizeLimited =

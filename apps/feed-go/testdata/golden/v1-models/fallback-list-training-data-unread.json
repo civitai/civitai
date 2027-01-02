@@ -698,6 +698,7 @@
         "id": 7902,
         "modelVersionId": 6901,
         "virusScanResult": "Success",
+        "pickleScanResult": "Success",
         "nsfwLevel": 1,
         "fullyRated": true,
         "restricted": false
@@ -706,6 +707,7 @@
         "id": 7903,
         "modelVersionId": 6901,
         "virusScanResult": "Success",
+        "pickleScanResult": "Success",
         "nsfwLevel": 1,
         "fullyRated": true,
         "restricted": true
@@ -714,6 +716,7 @@
         "id": 7904,
         "modelVersionId": 6901,
         "virusScanResult": "Success",
+        "pickleScanResult": "Success",
         "nsfwLevel": 28,
         "fullyRated": true,
         "restricted": false
@@ -722,6 +725,7 @@
         "id": 7905,
         "modelVersionId": 6901,
         "virusScanResult": "Danger",
+        "pickleScanResult": "Success",
         "nsfwLevel": 1,
         "fullyRated": true,
         "restricted": false
@@ -730,6 +734,7 @@
         "id": 7912,
         "modelVersionId": 6902,
         "virusScanResult": "Success",
+        "pickleScanResult": "Success",
         "nsfwLevel": 1,
         "fullyRated": true,
         "restricted": false
@@ -738,6 +743,7 @@
         "id": 7922,
         "modelVersionId": 6921,
         "virusScanResult": "Success",
+        "pickleScanResult": "Success",
         "nsfwLevel": 1,
         "fullyRated": true,
         "restricted": false

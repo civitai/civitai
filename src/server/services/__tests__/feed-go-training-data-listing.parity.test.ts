@@ -75,7 +75,8 @@ const SCHEMA =
     "modelVersionId" int NOT NULL,
     type text NOT NULL,
     metadata jsonb,
-    "virusScanResult" text NOT NULL DEFAULT 'Pending'
+    "virusScanResult" text NOT NULL DEFAULT 'Pending',
+    "pickleScanResult" text NOT NULL DEFAULT 'Pending'
   );
   CREATE TABLE "Post" (
     id int PRIMARY KEY,
@@ -113,7 +114,14 @@ const SCHEMA =
  * One owner, model, version, post, post image and Training Data file per case (ids offset by the
  * case's index), then the case's own state. `restricted` is what the statement must compute.
  */
-type Case = { name: string; owner?: number; setup?: (k: Ids) => string; restricted: boolean };
+type Case = {
+  name: string;
+  owner?: number;
+  setup?: (k: Ids) => string;
+  restricted: boolean;
+  /** Left out for its scan verdict, not for a restriction. */
+  failedScan?: true;
+};
 type Ids = {
   owner: number;
   model: number;
@@ -128,6 +136,17 @@ const CASES: Case[] = [
     name: 'a rated dataset (its jsonb rating read back as JSON values)',
     setup: (k) =>
       `UPDATE "ModelFile" SET metadata = '{"nsfwLevel": 4, "fullyRated": false}' WHERE id = ${k.file}`,
+    restricted: false,
+  },
+  {
+    name: 'pickle verdict Danger',
+    setup: (k) => `UPDATE "ModelFile" SET "pickleScanResult" = 'Danger' WHERE id = ${k.file}`,
+    restricted: false,
+    failedScan: true,
+  },
+  {
+    name: 'pickle verdict Error',
+    setup: (k) => `UPDATE "ModelFile" SET "pickleScanResult" = 'Error' WHERE id = ${k.file}`,
     restricted: false,
   },
   {
@@ -267,6 +286,8 @@ const RULES_SOURCE_SHA256: Record<number, string> = {
   2: '74438f82a4c2bf886a0322aeccdb259c9a69759f6d45b1e6d355c76153a81946',
   // 3: trainingDataServableOnHost reads isAboveSfwLevel, now in the hash (same decision as 2).
   3: '407937fa0dadc483845fc68313c1f8e349c38b320ac7e830b9fe24955a15fa19',
+  // 4: a Danger pickle scan is left out too.
+  4: '122fc965abfd49788b9c81b710bbd3224890f500ac485dd5fb9fa25377466977',
 };
 const SERVICE = path.resolve(__dirname, '../training-data-restricted.service.ts');
 const VISIBILITY = path.resolve(__dirname, '../../../shared/utils/training-data-visibility.ts');
@@ -304,6 +325,7 @@ function rulesSource() {
     `sfwBrowsingLevelsFlag=${sfwBrowsingLevelsFlag}`,
     isAboveSfwLevelLines[0],
     `ScanResultCode.Success=${ScanResultCode.Success}`,
+    `ScanResultCode.Danger=${ScanResultCode.Danger}`,
   ].join('\0');
 }
 
@@ -313,7 +335,7 @@ describe("feed-go's training data decision version", () => {
     expect(
       RULES_SOURCE_SHA256[TRAINING_DATA_LISTING_RULES_VERSION],
       `The Training Data decision (training-data-visibility.ts, trainingDataListing's ` +
-        `feed-go-rules body, sfwBrowsingLevelsFlag, isAboveSfwLevel or ScanResultCode.Success) changed: bump ` +
+        `feed-go-rules body, sfwBrowsingLevelsFlag, isAboveSfwLevel, ScanResultCode.Success or ScanResultCode.Danger) changed: bump ` +
         `TRAINING_DATA_LISTING_RULES_VERSION and feed-go's TrainingDataRulesVersion, port the change ` +
         `to apps/feed-go/internal/v1models/trainingdata.go, check the call sites outside this hash ` +
         `(isRedCapableHost in src/pages/api/v1/model-versions/[id].ts and model-search.service.ts, and ` +
@@ -383,7 +405,7 @@ describe("feed-go's training data statement", () => {
       expect({
         case: c.name,
         listed: listed({ id: k.file, type: 'Training Data', visibility: 'Public' }),
-      }).toEqual({ case: c.name, listed: !c.restricted });
+      }).toEqual({ case: c.name, listed: !c.restricted && !c.failedScan });
     }
   });
 });

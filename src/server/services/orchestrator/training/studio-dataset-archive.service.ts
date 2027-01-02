@@ -675,6 +675,8 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
           // A new zip has not been scanned, whatever the placeholder carried.
           virusScanResult: ScanResultCode.Pending,
           virusScanMessage: null,
+          pickleScanResult: ScanResultCode.Pending,
+          pickleScanMessage: null,
           scannedAt: null,
           scanRequestedAt: null,
           visibility: await studioDatasetVisibility(tx, {

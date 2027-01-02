@@ -25,9 +25,9 @@ import { isDefiniteNotFound, resolveDownloadUrl } from '~/utils/delivery-worker'
 import { ModelStatus, ScanResultCode } from '~/shared/utils/prisma/enums';
 
 /**
- * The virus scan for a Training Data zip. The zip is copied to the orchestrator as a consumer blob
- * and scanned there; the scan-result webhook (`processModelFileScanResult`) writes its verdict to the
- * file's `virusScanResult`. Until that verdict is a Success, the zip is served to no one but its
+ * The virus and pickle scans for a Training Data zip. The zip is copied to the orchestrator as a consumer blob
+ * and scanned there; the scan-result webhook (`processModelFileScanResult`) writes both verdicts to
+ * the file in one update. Until the virus verdict is a Success, the zip is served to no one but its
  * owner and moderators (`getFileForModelVersion`).
  *
  * Training Data never goes through the model-file AIR scan: that scan fetches the file through the
@@ -196,6 +196,12 @@ export async function submitTrainingDataScan(
         {
           $type: 'modelClamScan',
           name: 'clamScan',
+          metadata,
+          input: { model: air },
+        } as WorkflowStepTemplate,
+        {
+          $type: 'modelPickleScan',
+          name: 'pickleScan',
           metadata,
           input: { model: air },
         } as WorkflowStepTemplate,

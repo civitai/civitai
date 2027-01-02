@@ -127,6 +127,7 @@ function withFile(
     metadata?: Record<string, unknown>;
     uploadType?: string;
     virusScanResult?: string;
+    pickleScanResult?: string;
     lockedAs?: Partial<VersionState>;
   } = {}
 ) {
@@ -140,6 +141,7 @@ function withFile(
     type: overrides.type ?? FILE.type,
     metadata: overrides.metadata ?? FILE.metadata,
     virusScanResult: overrides.virusScanResult ?? 'Success',
+    pickleScanResult: overrides.pickleScanResult ?? 'Pending',
     modelVersion: {
       ...FILE.modelVersion,
       status,
@@ -748,6 +750,25 @@ describe('a file type change to or from training data on a trained version', () 
     ).rejects.toThrow(
       "Training data can't be changed to another type until its security scan completes."
     );
+  });
+
+  it('refuses relabeling training data whose pickle scan found a danger, read or landed since', async () => {
+    const file = { type: 'Training Data', uploadType: 'Created', trainingStatus: null } as const;
+    const relabel = () => updateFile({ id: 1, type: 'Other', userId: 7, isModerator: true });
+    const refusal =
+      "Training data can't be changed to another type until its security scan completes.";
+
+    withFile({ ...file, pickleScanResult: 'Danger' });
+    await expect(relabel()).rejects.toThrow(refusal);
+    expect(dbMock.dbWrite.modelFile.updateMany).not.toHaveBeenCalled();
+
+    withFile(file);
+    dbMock.dbWrite.modelFile.updateMany.mockImplementation((async ({
+      where,
+    }: {
+      where: { pickleScanResult?: { not?: string } };
+    }) => ({ count: where.pickleScanResult?.not === 'Danger' ? 0 : 1 })) as never);
+    await expect(relabel()).rejects.toThrow(refusal);
   });
 
   it('keeps the scan of training data edited with its own type sent again', async () => {

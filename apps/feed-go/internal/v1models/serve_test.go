@@ -215,7 +215,7 @@ func (w *testWorld) deps(t *testing.T) *Deps {
 			if w.tdErr != nil {
 				return nil, w.tdErr
 			}
-			cols := []string{"id", "virusScanResult", "nsfwLevel", "fullyRated", "restricted"}
+			cols := []string{"id", "virusScanResult", "pickleScanResult", "nsfwLevel", "fullyRated", "restricted"}
 			vals := make([][]any, 0, len(w.tdRows))
 			for _, r := range w.tdRows {
 				row := make([]any, len(cols))

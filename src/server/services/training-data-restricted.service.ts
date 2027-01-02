@@ -107,7 +107,7 @@ type ListedFile = { id: number; type: string; visibility: string };
  */
 export function trainingDataListingSql(candidates: number[]): Prisma.Sql {
   return Prisma.sql`
-    SELECT mf.id, mf."virusScanResult", mf.metadata -> 'nsfwLevel' AS "nsfwLevel",
+    SELECT mf.id, mf."virusScanResult", mf."pickleScanResult", mf.metadata -> 'nsfwLevel' AS "nsfwLevel",
       mf.metadata -> 'fullyRated' AS "fullyRated", (${trainingDataOwnerRestrictedSql(
         Prisma.raw('m."userId"')
       )}
@@ -121,12 +121,12 @@ export function trainingDataListingSql(candidates: number[]): Prisma.Sql {
 /**
  * The version of `trainingDataListing`'s JS decision (its whole body, between the feed-go-rules
  * markers, src/shared/utils/training-data-visibility.ts, the source of isAboveSfwLevel, and the
- * values of sfwBrowsingLevelsFlag and ScanResultCode.Success it reads). feed-go mirrors it
+ * values of sfwBrowsingLevelsFlag, ScanResultCode.Success and ScanResultCode.Danger it reads). feed-go mirrors it
  * (TrainingDataRulesVersion in apps/feed-go/internal/v1models/trainingdata.go) and lists Training
  * Data files only for a Node sending the same version. feed-go-training-data-listing.parity.test.ts hashes that source and fails
  * until this is bumped (in both places) whenever it changes.
  */
-export const TRAINING_DATA_LISTING_RULES_VERSION = 3;
+export const TRAINING_DATA_LISTING_RULES_VERSION = 4;
 
 let listingSqlSha256: string | undefined;
 /**
@@ -150,8 +150,8 @@ export function trainingDataListingRulesId(): string {
 /**
  * Whether a file may be listed: a `Training Data` file is left out where its download would be
  * refused, so the listing never offers one. That is a shared dataset `trainingDataShareRestricted`
- * refuses, one `trainingDataServableOnHost` refuses on this host, or one whose virus scan is not
- * yet a Success. None applies to the owner and moderators (`viewerManages`). Fails closed: every
+ * refuses, one `trainingDataServableOnHost` refuses on this host, one whose virus scan is not yet a
+ * Success, or one whose pickle scan is a Danger. None applies to the owner and moderators (`viewerManages`). Fails closed: every
  * dataset is left out when the check can't be read.
  */
 export async function trainingDataListing(
@@ -186,6 +186,7 @@ export async function trainingDataListings(
       nsfwLevel: unknown;
       fullyRated: unknown;
       virusScanResult: string;
+      pickleScanResult: string;
       restricted: boolean | null;
     }[]
   >`${trainingDataListingSql(candidates)}`.catch((e: unknown) => {
@@ -207,6 +208,7 @@ export async function trainingDataListings(
           (r) =>
             r.restricted !== false ||
             r.virusScanResult !== ScanResultCode.Success ||
+            r.pickleScanResult === ScanResultCode.Danger ||
             !trainingDataServableOnHost(r, red)
         )
         .map((r) => r.id)
