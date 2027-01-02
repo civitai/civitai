@@ -7,6 +7,7 @@ import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';
 import dayjs from '~/shared/utils/dayjs';
 
 type VerifiedFile = {
+  name: string;
   type: string;
   virusScanResult: ScanResultCode;
   virusScanMessage: string | null;
@@ -40,6 +41,7 @@ export function VerifiedText({ file, iconOnly }: Props) {
   if (!file) return null;
 
   const {
+    name,
     type,
     virusScanResult,
     virusScanMessage,
@@ -48,8 +50,11 @@ export function VerifiedText({ file, iconOnly }: Props) {
     scannedAt,
   } = file;
 
-  // Only the virus scan applies to Training Data.
-  const virusScanOnly = type === 'Training Data' && pickleScanResult === ScanResultCode.Pending;
+  // A Training Data zip is judged by its virus scan while it has no pickle result; one it has counts.
+  const virusScanOnly =
+    type === 'Training Data' &&
+    name.toLowerCase().endsWith('.zip') &&
+    pickleScanResult === ScanResultCode.Pending;
   const results = virusScanOnly ? [virusScanResult] : [virusScanResult, pickleScanResult];
   const minimumStatus =
     StatusCodeOrder.find((code) => results.includes(code)) ?? ScanResultCode.Pending;

@@ -7,7 +7,8 @@ import { ScanResultCode } from '~/shared/utils/prisma/enums';
 // The file-scan mark is a radar, not a shield: the shield is the SFW-only mark beside it on the
 // model page, and two shields side by side read as one claim. Error is gray like Pending, not
 // orange: both mean "not scanned" (decided 2026-10-23).
-const file = (virus: ScanResultCode, pickle = virus, type = 'Model') => ({
+const file = (virus: ScanResultCode, pickle = virus, type = 'Model', name = 'file.zip') => ({
+  name,
   type,
   virusScanResult: virus,
   virusScanMessage: null,
@@ -34,7 +35,7 @@ describe('VerifiedText icon', () => {
     expect(icons()).toEqual([{ icon, color: `var(--mantine-color-${color}-6)` }]);
   });
 
-  // Only the virus scan applies to Training Data.
+  // A Training Data zip without a pickle result is judged by its virus scan alone (#13180).
   test.each([
     ['Training Data', ScanResultCode.Success, ScanResultCode.Pending, 'Verified:'],
     ['Training Data', ScanResultCode.Pending, ScanResultCode.Pending, 'Unverified:'],
@@ -45,6 +46,15 @@ describe('VerifiedText icon', () => {
     const label = page.getByText(/^(Unv|V)erified:/);
     await expect.element(label).toBeInTheDocument();
     expect(label.element().textContent?.trim()).toBe(text);
+  });
+
+  test('a Training Data file that is not a zip still needs a pickle result', async () => {
+    renderWithProviders(
+      <VerifiedText
+        file={file(ScanResultCode.Success, ScanResultCode.Pending, 'Training Data', 'data.ckpt')}
+      />
+    );
+    await expect.element(page.getByText('Unverified:')).toBeInTheDocument();
   });
 
   test('an infected Training Data zip shows the danger mark', async () => {
