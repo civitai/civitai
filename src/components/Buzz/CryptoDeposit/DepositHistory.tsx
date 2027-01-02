@@ -31,9 +31,10 @@ import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
 import { useSignalContext } from '~/components/Signals/SignalsProvider';
 import { numberWithCommas } from '~/utils/number-helpers';
-import { getNetworkDisplayName } from '~/server/common/chain-config';
+import { getNetworkDisplayName, isDepositComplete } from '~/server/common/chain-config';
 import { useSupportedCurrencies } from '~/components/Buzz/CryptoDeposit/crypto-deposit.hooks';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
 
 export function DepositHistory() {
@@ -194,10 +195,8 @@ export function DepositHistory() {
                       </Badge>
                     )}
                   </Group>
-                  <Group gap="md" wrap="nowrap">
-                    {feeUsdc != null && (
-                      <FeePopover amount={feeUsdc} />
-                    )}
+                  <Group style={{ gap: '2px 16px' }}>
+                    <DepositAmounts deposit={deposit} feeUsdc={feeUsdc} />
                     <Group gap={4} wrap="nowrap">
                       <IconClock size={12} className="text-dimmed" />
                       <Text size="xs" c="dimmed">
@@ -356,21 +355,37 @@ function SignalStatusBadge({
   );
 }
 
-function FeePopover({ amount }: { amount: number }) {
-  const display = `Fee: $${(Math.ceil(amount * 100) / 100).toFixed(2)}`;
+type Deposit = RouterOutput['nowPayments']['getDepositHistory']['deposits'][number];
+
+export function DepositAmounts({
+  deposit,
+  feeUsdc,
+}: {
+  deposit: Pick<Deposit, 'status' | 'buzzCredited' | 'outcomeAmount'>;
+  feeUsdc: number | null;
+}) {
+  const received =
+    isDepositComplete(deposit.status) && deposit.buzzCredited != null ? deposit.outcomeAmount : 0;
+  const amounts = [
+    // Zero stands for an amount we don't have.
+    received >= 0.005 && `Received: $${received.toFixed(2)}`,
+    feeUsdc != null && `Fee: $${(Math.ceil(feeUsdc * 100 - 1e-6) / 100).toFixed(2)}`,
+  ].filter(Boolean);
+
+  return amounts.length > 0 ? <FeePopover label={amounts.join(' · ')} /> : null;
+}
+
+function FeePopover({ label }: { label: string }) {
   return (
     <Popover width={280} position="top" withArrow shadow="md">
       <Popover.Target>
-        <UnstyledButton
-          className="cursor-help"
-          aria-label="Fee information"
-        >
+        <UnstyledButton className="cursor-help">
           <Text
             size="xs"
             c="dimmed"
             className="underline decoration-dotted decoration-gray-400 dark:decoration-gray-600 underline-offset-2"
           >
-            {display}
+            {label}
           </Text>
         </UnstyledButton>
       </Popover.Target>
@@ -389,6 +404,9 @@ function FeePopover({ amount }: { amount: number }) {
               network fee
             </Text>{' '}
             (covers the blockchain transaction and any currency conversion).
+          </Text>
+          <Text size="xs" c="dimmed">
+            Received is what was left after those costs, in US dollars.
           </Text>
           <Text size="xs" c="dimmed">
             For the lowest total fees, send USDC on Base — no conversion is needed so the network
