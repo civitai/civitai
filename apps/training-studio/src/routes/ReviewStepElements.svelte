@@ -444,8 +444,8 @@
           : field.field === 'lrScheduler' ? { ...field, options: KOHYA_SCHEDULERS }
           : field
       ),
-      ...KOHYA_FIELDS.filter((field) => kohyaFieldSupported(field.field, runVersion(run).ecosystem)),
-    ];
+      ...KOHYA_FIELDS,
+    ].filter((field) => kohyaFieldSupported(field.field, runVersion(run).ecosystem));
   };
   const optionLabel = (value: string) =>
     ({ auto: 'Auto (checkpoint metadata)', true: 'On', false: 'Off' }[value] ?? value);

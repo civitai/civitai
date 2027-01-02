@@ -1424,6 +1424,8 @@ export function runTrainingParams(
   const version = runVersion(run);
   const caps = runExtraCapabilities(run, labelMode, params);
   const tags = caps.shuffleTokens.supported;
+  const batchLocked =
+    runEngine(run) === 'kohya' && !kohyaFieldSupported('batchSize', version.ecosystem);
   const defaults = defaultRunParams(run, trigger, loraType);
   const d = {
     ...defaults,
@@ -1443,7 +1445,7 @@ export function runTrainingParams(
     networkDim: num(params.networkDim, d.networkDim),
     networkAlpha: num(params.networkAlpha, d.networkAlpha),
     resolution: num(params.resolution, d.resolution),
-    batchSize: num(params.batchSize, d.batchSize),
+    batchSize: num(batchLocked ? '' : params.batchSize, d.batchSize),
     lrScheduler: params.lrScheduler,
     optimizer: params.optimizer,
     shuffleTokens: tags && params.shuffleTokens,

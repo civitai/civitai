@@ -63,7 +63,7 @@ export function kohyaFamily(
 export const isKohyaFlow = (ecosystem: string): boolean =>
   ecosystem === 'flux1' || ecosystem === 'chroma' || ecosystem === 'anima';
 
-/** The flow models large enough to need FP8 weights and block swapping. */
+/** The flow models large enough to need FP8 weights. */
 export const isKohyaFlux = (ecosystem: string): boolean =>
   ecosystem === 'flux1' || ecosystem === 'chroma';
 
@@ -142,6 +142,8 @@ export function kohyaFieldSupported(field: string, ecosystem: string): boolean {
   if (field === 'negativePrompt') return ecosystem !== 'flux1';
   if (field === 'clipSkip') return !!kohyaClipSkip(ecosystem);
   if (field === 'fp8Base' || field === 'blocksToSwap') return isKohyaFlux(ecosystem);
+  // The orchestrator refuses larger batches: they run out of GPU memory.
+  if (field === 'batchSize') return !isKohyaFlux(ecosystem);
   if (field === 'vParameterization' || field === 'zeroTerminalSnr') return !isKohyaFlow(ecosystem);
   return true;
 }

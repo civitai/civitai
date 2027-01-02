@@ -1070,6 +1070,17 @@ describe('Kohya engine selection and options', () => {
     expect(kohyaFieldSupported('clipSkip', 'anima')).toBe(false);
   });
 
+  it.each(['flux', 'chroma'])(
+    'trains Kohya %s one image at a time whatever was entered',
+    (type) => {
+      const kohya = { ...run(type), engine: 'kohya' };
+      const params = { ...defaultRunParams(kohya), batchSize: '4' };
+      expect(runTrainingParams(kohya, params, 'caption').batchSize).toBe(1);
+      const sdxl = { ...run('sdxl'), engine: 'kohya' };
+      expect(runTrainingParams(sdxl, params, 'tag').batchSize).toBe(4);
+    }
+  );
+
   it('uses Kohya model defaults for cleared fields in both quotes and submits', () => {
     const kohya = { ...run('sd15', 'anime'), engine: 'kohya' };
     const params = {
