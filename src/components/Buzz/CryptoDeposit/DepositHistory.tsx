@@ -34,6 +34,7 @@ import { numberWithCommas } from '~/utils/number-helpers';
 import { getNetworkDisplayName, isDepositComplete } from '~/server/common/chain-config';
 import { useSupportedCurrencies } from '~/components/Buzz/CryptoDeposit/crypto-deposit.hooks';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
 
 export function DepositHistory() {
@@ -162,16 +163,6 @@ export function DepositHistory() {
             }
           }
 
-          const received =
-            isDepositComplete(deposit.status) && deposit.buzzCredited != null
-              ? deposit.outcomeAmount
-              : 0;
-          const amounts = [
-            // Zero stands for an amount we don't have.
-            received >= 0.005 && `Received: $${received.toFixed(2)}`,
-            feeUsdc != null && `Fee: $${(Math.ceil(feeUsdc * 100 - 1e-6) / 100).toFixed(2)}`,
-          ].filter(Boolean);
-
           const currencyInfo = currencyLookup[deposit.currencySent?.toLowerCase() ?? ''];
           const ticker = currencyInfo?.ticker ?? deposit.currencySent?.toUpperCase() ?? '';
           // Show network badge when the ticker exists on multiple networks (USDC, USDT, etc.)
@@ -205,7 +196,7 @@ export function DepositHistory() {
                     )}
                   </Group>
                   <Group style={{ gap: '2px 16px' }}>
-                    {amounts.length > 0 && <FeePopover label={amounts.join(' · ')} />}
+                    <DepositAmounts deposit={deposit} feeUsdc={feeUsdc} />
                     <Group gap={4} wrap="nowrap">
                       <IconClock size={12} className="text-dimmed" />
                       <Text size="xs" c="dimmed">
@@ -362,6 +353,26 @@ function SignalStatusBadge({
       </HoverCard.Dropdown>
     </HoverCard>
   );
+}
+
+type Deposit = RouterOutput['nowPayments']['getDepositHistory']['deposits'][number];
+
+export function DepositAmounts({
+  deposit,
+  feeUsdc,
+}: {
+  deposit: Pick<Deposit, 'status' | 'buzzCredited' | 'outcomeAmount'>;
+  feeUsdc: number | null;
+}) {
+  const received =
+    isDepositComplete(deposit.status) && deposit.buzzCredited != null ? deposit.outcomeAmount : 0;
+  const amounts = [
+    // Zero stands for an amount we don't have.
+    received >= 0.005 && `Received: $${received.toFixed(2)}`,
+    feeUsdc != null && `Fee: $${(Math.ceil(feeUsdc * 100 - 1e-6) / 100).toFixed(2)}`,
+  ].filter(Boolean);
+
+  return amounts.length > 0 ? <FeePopover label={amounts.join(' · ')} /> : null;
 }
 
 function FeePopover({ label }: { label: string }) {
