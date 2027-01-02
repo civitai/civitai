@@ -728,6 +728,8 @@ describe('the advisory locks have exactly one call site', () => {
   // bounty: bounty-k-… (a keyed bounty's creation charge; the bounty's rows are written under it).
   // private-tree: treeFarmPlant:… (a Tree Farm plant; under the lock it claims a tree with SKIP
   // LOCKED, so it never waits on a row lock, and writes only that tree and its member row).
+  // subscriptions: the Buzz membership purchase's row. Under the lock it takes the buyer's User row, as
+  // every membership grant does first; nothing holding that row waits on this key's lock.
   // A call with or without type arguments: `recordKeyedCharge(` and `recordKeyedCharge<T>(`.
   const CHARGE_KEY_LOCK = /\b(withChargeKeyLock|recordKeyedCharge|refundUnlessRecorded)\s*[<(]/;
   const CHARGE_KEY_LOCK_CALLERS = [
@@ -739,6 +741,7 @@ describe('the advisory locks have exactly one call site', () => {
     'services/crucible.service.ts',
     'services/donation-goal.service.ts',
     'services/report.service.ts',
+    'services/subscriptions.service.ts',
   ];
 
   it('the charge-key lock is taken only by the keyed charges it was reviewed for', () => {
