@@ -10,6 +10,7 @@ import type {
   TrainingStatus,
 } from '@civitai/db-schema/enums';
 import { sql } from 'kysely';
+import { PENDING_PICKLE_COUNTS_SQL } from '$lib/model-preview-file';
 import { dbRead } from './db';
 import { getCurrentFiles, type ModelFile } from './model-files.service';
 import { getModActivityFor } from './mod-activity';
@@ -438,13 +439,10 @@ export async function getVersions(modelId: number): Promise<ModelVersionRow[]> {
         .where('mf.replacedAt', 'is', null)
         .where((inner) =>
           inner.or([
-            // Training Data goes by its virus scan, as in `fileScanFlag`.
+            inner.eb('mf.pickleScanResult', 'not in', ['Success', 'Danger', 'Pending']),
             inner.and([
-              inner.eb('mf.pickleScanResult', 'not in', ['Success', 'Danger']),
-              inner.or([
-                inner.eb('mf.type', '!=', 'Training Data'),
-                inner.eb('mf.pickleScanResult', '!=', 'Pending'),
-              ]),
+              inner.eb('mf.pickleScanResult', '=', 'Pending'),
+              sql<boolean>`${sql.raw(PENDING_PICKLE_COUNTS_SQL)}`,
             ]),
             inner.eb('mf.virusScanResult', 'not in', ['Success', 'Danger']),
           ])
