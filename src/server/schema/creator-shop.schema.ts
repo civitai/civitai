@@ -256,7 +256,7 @@ export const PACK_SHOP_ITEM_WHERE = { cosmeticId: null, itemDefinitionId: null }
 /**
  * Leaves out shop items whose seller deleted their account: a creator item's creator, or a pack's
  * lister or the creator of any of its members (each is paid from the sale). An official item (a cosmetic with no creator) has no seller to check; its addedById is the
- * moderator who listed it. Read at query time, so an account brought back by restoreUser sells again.
+ * moderator who listed it. Read at query time.
  */
 export const LIVE_SELLER_SHOP_ITEM_WHERE: Prisma.CosmeticShopItemWhereInput = {
   OR: [

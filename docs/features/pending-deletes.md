@@ -32,10 +32,9 @@ passes, runs one statement that:
    caller, or the job replaying a delete), as `writeModeratorBlock` does (`ingestion = 'Blocked'`, `nsfwLevel`
    Blocked, `blockedFor = 'moderated'` unless it is `CSAM`, every review flag but `csam` cleared, and `appeal` kept while an appeal is pending), and
    drops its account-deletion grace markers, so it leaves feeds, search and the review queues while
-   its case keeps it, and neither a queue's accept nor an account restore can lift it. Only a
+   its case keeps it, and a queue's accept cannot lift it. Only a
    moderator's delete that queues what it keeps rewrites an image already blocked; any other leaves it
-   as it is, so a takedown keeps its reason and an account-deletion grace block stays liftable by a
-   restore. Blocking queues the image for `remove-blocked-images` (`trg_blocked_image_delete_queue`); unless a
+   as it is, so a takedown keeps its reason and an account-deletion grace block keeps its markers. Blocking queues the image for `remove-blocked-images` (`trg_blocked_image_delete_queue`); unless a
    moderator's delete did the blocking, a second statement drops that queue row, so the queued delete,
    not the purge's retention clock, decides when it goes. The queued row records what the block
    overwrote (`data.prior`: `ingestion`, `nsfwLevel`, `blockedFor`, `needsReview`, when, and the id
@@ -55,9 +54,10 @@ unpublish follow-ups. The `trg_post_pending_delete_keep_unpublished` trigger (mi
 whatever path tries to publish it, while its `PendingDelete` row exists. A kept draft is stamped too; a
 post a moderator already unpublished keeps its own reason. While the row exists its owner is told only
 that the post isn't available, with no publish controls; once that row is gone without the post, it
-reads as a plain unpublished post, and a publish goes through and drops the stamp. An account restore
-(`releaseAccountDeletionPendingDeletes`) leaves the drain's delete of an image or post whose case is
-still open, marked `releasedOnRestore`, so it cannot make that content publishable: the content stays
+reads as a plain unpublished post, and a publish goes through and drops the stamp.
+
+Accounts can no longer be restored, but a restore made before that left the drain's delete of an image or post whose case was
+still open marked `releasedOnRestore`, and those rows are still honoured: the content stays
 hidden until the case closes. While any of the account's drain deletes is in an open case, all of
 them are marked and wait (`restoreCaseOpen`), so they are released together. Then `pending-deletes` releases it (drops the row and keeps the content) only if the case found nothing and the account has
 not been deleted again; on a finding (blocked for CSAM, listed on a CSAM report, or an actioned
@@ -67,7 +67,7 @@ ask queued on a marked row (through `PENDING_DELETE_UPSERT`) replaces the drain'
 that ask alone decides how the row is carried out (a cleanup is still re-checked as one, reading a
 block the kept delete wrote as the image was before it).
 
-A row dropped without carrying out its delete (`releasePendingDeletes`, and the restore's own release)
+A row dropped without carrying out its delete (`releasePendingDeletes`)
 undoes the block that delete wrote (`liftKeptHides`): an image gets back its recorded columns, and a
 post loses its `pending-delete` stamp and stays unpublished, for its owner or a moderator to publish.
 The job does this for every row it is done with whose item is still there (released, in use again,
@@ -84,8 +84,7 @@ queued delete runs, `plainOwnerDeleteSql` reads such an image by the owner's ask
 keeps an object shop artwork uses only if the image was plain before the block, the block still
 stands, and the case found nothing.
 
-Lifting a block (a moderator's unblock, an approved appeal, an account restore's lift of a grace
-block) releases any moderator's pending delete on that image: both apps'
+Lifting a block (a moderator's unblock, an approved appeal) releases any moderator's pending delete on that image: both apps'
 `dropBlockedImageDeleteQueue` also call `releaseModeratorPendingDeletes`, which drops a queued delete
 only a moderator asked for, strips the moderator's ask from one the owner also asked for, and leaves a
 moderator's cleanup to go only while the image is unused. A plain cleanup the moderator's delete

@@ -35,7 +35,7 @@ const notInLists = (source: string) => {
   return lists;
 };
 
-it('every owner-hidden review is a review type the account restore can put back or keep', () => {
+it('every owner-hidden review is a known review type', () => {
   expect(IMAGE_REVIEW_PRECEDENCE).toEqual(expect.arrayContaining(OWNER_HIDDEN_REVIEWS));
 });
 

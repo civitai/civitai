@@ -1181,8 +1181,8 @@ model Model {
   @@index([updatedAt, id])
 }
 
-/// Every owner a model has had, including its first. Account restore reads it to find the models
-/// a deleted account handed to the placeholder owner. Append-only (a trigger refuses UPDATE and
+/// Every owner a model has had, including its first, so the history names the account
+/// that handed a model to the placeholder owner. Append-only (a trigger refuses UPDATE and
 /// DELETE); no foreign keys, so rows outlive the model and user.
 model ModelOwnership {
   id        Int      @id @default(autoincrement())
@@ -11311,7 +11311,7 @@ enum UserRestrictionStatus {
   Pending
   Upheld
   Overturned
-  // Not a ruling: closed by `deleteUser`, reopened to Pending by `restoreUser`.
+  // Not a ruling: closed by `deleteUser`.
   AccountDeleted
 }
 

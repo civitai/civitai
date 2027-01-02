@@ -15,11 +15,6 @@ import {
 } from '~/server/services/profile-picture.sql';
 import { clearHeldUserImages, getPictureUserIds } from '~/server/services/held-image-keys';
 import { alertRefreshStepFailure } from '~/server/services/profile-picture-refresh-alert';
-import {
-  getModerationAccountId,
-  isReservedModerationUsername,
-  resemblesReservedModerationUsername,
-} from '~/server/auth/moderation-account';
 import { Prisma } from '@prisma/client';
 import {
   afterCommentsV3Deleted,
@@ -68,16 +63,10 @@ import {
   NsfwLevel,
   SearchIndexUpdateQueueAction,
 } from '~/server/common/enums';
-import { clickhouse } from '~/server/clickhouse/client';
 import { clickhouseDownloads } from '~/server/clickhouse/downloads-client';
 import { readsDedicatedDownloadsClickhouse } from '~/server/services/downloads-clickhouse';
 import { listModelEngagements } from '@civitai/db-queries/model';
-import {
-  deletePostRows,
-  splitLifted,
-  type DeleteActor,
-  type LiftedRow,
-} from '@civitai/db-queries/content-deletion';
+import { deletePostRows, type DeleteActor } from '@civitai/db-queries/content-deletion';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -133,7 +122,6 @@ import type {
   GetByUsernameSchema,
   GetUserCosmeticsSchema,
   GetUserListSchema,
-  RestoreUserInput,
   ToggleBanUser,
   ToggleUserBountyEngagementsInput,
   UpdateContentSettingsInput,
@@ -165,20 +153,11 @@ import {
   WITHHELD_COSMETIC_ERROR,
   getWithheldCosmeticIds,
 } from '~/server/services/creator-shop-withheld';
-import { bustModelSaleCacheForModels } from '~/server/services/paid-access.service';
-import {
-  countPendingAccountDeletionImageRestores,
-  disarmAccountDeletionImagePurge,
-  lockAccountDeletionPendingDeletes,
-  releaseAccountDeletionPendingDeletes,
-  recordPendingImageRestore,
-} from '~/server/services/account-deletion-images';
 import { clearAccountDeletionImageMarkers } from '~/server/services/account-deletion-image-markers';
 import {
   afterCsamImageBlock,
   CSAM_IMAGE_BLOCK,
   deleteImages,
-  refreshLiftedKeptHides,
 } from '~/server/services/image.service';
 import {
   refreshHasReceivedReviews,
@@ -219,7 +198,6 @@ import {
   isPrismaUniqueViolation,
   throwBadRequestError,
   throwConflictError,
-  throwInternalServerError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { imageRemovalMode, PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
@@ -264,10 +242,7 @@ import {
 } from '~/server/services/blocks/publisher-ban-revocation.service';
 import { queueScamScan } from '~/server/services/text-scan/scam-scan-queue';
 import { releaseUserMute, type MuteReleaseActivity } from '~/server/services/mute-release.service';
-import {
-  closeGenerationRestrictionsOfDeletedAccount,
-  reopenGenerationRestrictionsOfRestoredAccount,
-} from '~/server/services/user-restriction.service';
+import { closeGenerationRestrictionsOfDeletedAccount } from '~/server/services/user-restriction.service';
 import {
   bustUserCreator,
   bustUserCreatorCache,
@@ -1600,10 +1575,9 @@ export const deleteUser = async ({
       // row, so no FK cascade covers for it: every follow and hide of a deleted account
       // survived and kept being counted by `getUserList`.
       //
-      // Blocks are EXEMPT, in both directions. This delete is reversible — `restoreUser`
-      // brings the account back and restores nothing here — so clearing a Block would
-      // silently switch off a safety control that someone else set, with no event
-      // telling them. A Follow or a Hide is list noise; a Block is not.
+      // Blocks are EXEMPT, in both directions: a Block is a safety control that someone
+      // set, and clearing it would switch that off with no event telling them. A Follow or
+      // a Hide is list noise; a Block is not.
       dbWrite.userEngagement.deleteMany({
         where: {
           OR: [{ userId: user.id }, { targetUserId: user.id }],
@@ -1699,7 +1673,7 @@ export const deleteUser = async ({
       });
     });
   }
-  // A restored account must not get its run authorizations back (restoreUser revokes them again).
+  // A deleted account's run authorizations must not outlive it.
   await runStep('revoke-runner-authorizations', () =>
     revokeRunnerAuthorizations(kyselyWrite, { userId: user.id, clientId: null, reason: 'deleted' })
   );
@@ -1789,253 +1763,12 @@ export async function setEventPointsExclusion({ id, setTo }: { id: number; setTo
   void syncEventRosterMember(id);
 }
 
-/**
- * Restore a soft-deleted user account (the inverse of deleteUser).
- *
- * deleteUser scrubs username, email, name, paddleCustomerId, subscriptionId, image,
- * profilePictureId from the User row and sets deletedAt. subscriptionId is not restored, and
- * do NOT read that as "the subscription is gone": the cancels below run through runStep, which
- * swallows, the Paddle one never deletes the CustomerSubscription row, and the Stripe one only
- * deletes it for an active/past_due/trialing row. 6,816 soft-deleted accounts hold a surviving
- * row today, 96 of them still live (prod, 2026-09-21). Check the billing record independently. It also hard-deletes Account / Session / UserProfile / UserLink
- * rows and every
- * UserEngagement row the account appears in EXCEPT Blocks — those survive precisely so
- * a restore cannot leave someone unblocked without telling them — and reassigns
- * the user's Models to userId = -1.
- * We can only restore what survives the deletion: the User row's scrubbed fields (caller
- * supplies them) and the orphaned Model ownership (via ClickHouse audit).
- *
- * Images depend on the removal the user chose (`meta.imageRemoval`):
- * - `immediate` — remove-deleted-user-images hard-deletes them, S3 objects included, as it
- *   reaches the account. Whatever it already took is gone; the rest survive from here on.
- * - `grace` — that job hides them instead and arms a 7-day purge. This function reverses both,
- *   so restoring inside the window brings the images back.
- * Posts are hard-deleted on the immediate path only and are not recoverable.
- *
- * UserProfile and UserLink rows are unrecoverable too, so a restored account comes back with an
- * empty profile. Nothing restores name.
- *
- * Account (OAuth links) and Session rows are unrecoverable; the user signs in fresh post-restore
- * (email magic-link or OAuth) which creates new rows.
- */
-export const restoreUser = async ({ id, username, email, restoreModels }: RestoreUserInput) => {
-  const user = await dbWrite.user.findFirst({
-    where: { id },
-    select: { id: true, deletedAt: true, bannedAt: true, meta: true },
-  });
-  if (!user) throw throwNotFoundError(`No user with id ${id}`);
-  if (!user.deletedAt) throw throwBadRequestError(`User ${id} is not deleted; nothing to restore`);
-  // Restoring re-shows the account's images; a banned account's must stay hidden.
-  if (user.bannedAt)
-    throw throwBadRequestError(`User ${id} is banned; unban the account before restoring it`);
-  const isShared = id === getModerationAccountId();
-  if (!isShared && resemblesReservedModerationUsername(username))
-    throw throwBadRequestError('This username is reserved.');
-  if (isShared && !isReservedModerationUsername(username))
-    throw throwBadRequestError('The shared moderation account keeps its reserved username.');
-
-  // A ban, a second restore or a new deletion since the read above: the guarded write matches no row.
-  const refuseIfBannedMeanwhile = (error: unknown): never => {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025')
-      throw throwBadRequestError(
-        `User ${id} was banned, restored or deleted again meanwhile; reload it before restoring`
-      );
-    throw error;
-  };
-
-  // Run authorizations stay revoked across a restore. Deletion revokes them, but only best-effort, so
-  // revoke again here and refuse the restore if that fails (it is re-runnable). An environment without
-  // the runner tables has none to revoke.
-  const { isMissingTableError } = await import('~/server/services/blocks/missing-table-error');
-  try {
-    await revokeRunnerAuthorizations(kyselyWrite, {
-      userId: id,
-      clientId: null,
-      reason: 'deleted',
-    });
-  } catch (error) {
-    if (!isMissingTableError(error))
-      throwInternalServerError(
-        new Error(
-          `Could not revoke the recipe runner authorizations of user ${id}; retry the restore`
-        )
-      );
-  }
-
-  // Make sure the username and email aren't claimed by some other user since the closure.
-  const conflict = await dbWrite.user.findFirst({
-    where: { id: { not: id }, OR: [{ username }, { email }] },
-    select: { id: true, username: true, email: true },
-  });
-  if (conflict) {
-    throw throwBadRequestError(
-      `Cannot restore: username or email is already in use by user ${conflict.id}`
-    );
-  }
-
-  // The models the account created, for those with no recorded owner but the placeholder (ClickHouse
-  // lives outside Postgres, so read up front). A Create event's actor is the model's creator; every
-  // other event's actor may be a moderator. A model transferred since was not this account's when it
-  // went to the placeholder, and the event does not say to whom it went, so it is left out.
-  let createdIds: number[] = [];
-  if (restoreModels) {
-    const createdRows =
-      (await clickhouse?.$query<{ modelId: number }>(`
-        SELECT DISTINCT modelId
-        FROM modelEvents
-        WHERE userId = ${id} AND type = 'Create'
-      `)) ?? [];
-    const created = createdRows.map((r) => Number(r.modelId)).filter(Number.isInteger);
-    const transferred = new Set<number>();
-    for (const ids of chunkIds(created, 5000)) {
-      const rows =
-        (await clickhouse?.$query<{ modelId: number }>(`
-          SELECT DISTINCT modelId
-          FROM modelEvents
-          WHERE type = 'Transfer' AND modelId IN (${ids.join(',')})
-        `)) ?? [];
-      for (const r of rows) transferred.add(Number(r.modelId));
-    }
-    createdIds = created.filter((modelId) => !transferred.has(modelId));
-  }
-
-  // The orphaned models to reclaim. The reclaim itself commits with the restore below, in one batch
-  // (each a single statement, so no interactive transaction holds locks across the set): a ban or a
-  // second restore landing in between refuses both, and a failure leaves the account deleted and
-  // the restore re-runnable.
-  //
-  // The deletion path (removeModels:false) sets Model.userId = -1 without touching status/deletedAt,
-  // so only those orphans are reclaimed, and only those whose last recorded owner before the
-  // placeholder is this account. Models deleted via removeModels:true keep their userId and get
-  // status='Deleted' instead — they are intentionally NOT restored here.
-  let restoredModelIds: number[] = [];
-  if (restoreModels) {
-    const orphans = await dbWrite.$queryRaw<{ id: number }[]>`
-      SELECT m.id
-      FROM "Model" m
-      WHERE m."userId" = -1
-        AND m.id IN (
-          SELECT o."modelId" FROM "ModelOwnership" o WHERE o."userId" = ${id}
-          UNION
-          SELECT unnest(${createdIds}::int[])
-        )
-        AND COALESCE(
-          (
-            SELECT o."userId" FROM "ModelOwnership" o
-            WHERE o."modelId" = m.id AND o."userId" <> -1
-            ORDER BY o.id DESC
-            LIMIT 1
-          ),
-          CASE WHEN m.id = ANY(${createdIds}::int[]) THEN ${id}::int END
-        ) = ${id}
-      ORDER BY m.id
-    `;
-    restoredModelIds = orphans.map((m) => m.id);
-  }
-
-  // The scrub's retry state goes with the deletion it belonged to. Left behind, a re-deleted
-  // account would inherit its old attempt count, so its first failure would already be backed off
-  // for hours and it would alert as stuck long before it is.
-  // An app-data removal the job has not reached yet is withdrawn with the deletion it belonged to.
-  const {
-    imageRemoval: _removalChoice,
-    gdprStripeScrub: _scrubState,
-    appDataRemoval: _appDataRemoval,
-    ...meta
-  } = (user.meta ?? {}) as UserMeta;
-
-  // Deliberately NOT domain-guarded, same exempt class as `forceUpdateUserIdentity`: this is a
-  // moderator putting back the address a closed account already had, and re-judging it against a
-  // list that moved since would make some accounts unrestorable.
-  // The write re-checks the account as read above, the same deletion and still unbanned, and locks
-  // it first: a ban or another restore landing since rolls back all of it, models and purge disarm
-  // included.
-  const reclaim = restoredModelIds.length
-    ? [
-        dbWrite.model.updateMany({
-          where: { id: { in: restoredModelIds }, userId: -1 },
-          data: { userId: id },
-        }),
-        dbWrite.$executeRaw(
-          recordModelOwnershipSql({
-            where: Prisma.sql`m.id = ANY(${restoredModelIds}::int[]) AND m."userId" = ${id}`,
-            userId: id,
-            reason: 'restore',
-          })
-        ),
-      ]
-    : [];
-  const [, , , lifted, reclaimed] = await dbWrite
-    .$transaction([
-      dbWrite.user.update({
-        where: { id, deletedAt: user.deletedAt, bannedAt: null },
-        data: { deletedAt: null, username, email, meta },
-      }),
-      disarmAccountDeletionImagePurge(id),
-      lockAccountDeletionPendingDeletes(id),
-      releaseAccountDeletionPendingDeletes(id),
-      ...reclaim,
-    ])
-    .catch(refuseIfBannedMeanwhile);
-  const modelsRestored = (reclaimed as Prisma.BatchPayload | undefined)?.count ?? 0;
-  await refreshLiftedKeptHides(splitLifted(lifted as LiftedRow[]));
-  await forgetGenerationToken(id);
-
-  // The account is restored at this point: a throw would read as a failed restore, and a retry is refused.
-  await reopenGenerationRestrictionsOfRestoredAccount(id).catch((error) =>
-    logToAxiom({
-      name: 'reopen-pending-restrictions',
-      type: 'error',
-      source: 'restoreUser',
-      userId: id,
-      message: (error as Error)?.message,
-    })
-  );
-
-  // Queued after the clear: `restore-user-images` acts only on an account whose `deletedAt`
-  // already reads NULL, and the drain job's gates can no longer re-hide what it unblocks.
-  const imagesPendingRestore = await countPendingAccountDeletionImageRestores(id);
-  if (imagesPendingRestore > 0) await recordPendingImageRestore(id);
-
-  userUpdateCounter?.inc({ location: 'user.service:restoreUser' });
-  void syncOwnerEventHats(id);
-  void syncEventRosterMember(id);
-  await usersSearchIndex.queueUpdate([{ id, action: SearchIndexUpdateQueueAction.Update }]);
-  // deleteUser refreshes userBasicCache (username/deletedAt/image, 1-day TTL) after scrubbing the
-  // row; mirror that here so the restored identity is visible immediately instead of serving the
-  // stale "deleted" values until the cache expires.
-  await deleteBasicDataForUser(id);
-  // The sale badge only counts a sale whose owner owns the model, so while these models sat at
-  // userId -1 the cache recorded "no sale" for them, and that marker outlives a short TTL. Best-effort:
-  // the restore has committed, so a failed bust is logged rather than failing it.
-  try {
-    await bustModelSaleCacheForModels(restoredModelIds);
-  } catch (error) {
-    logToAxiom({
-      name: 'restore-user-model-sale-cache',
-      type: 'error',
-      source: 'restoreUser',
-      userId: id,
-      message: (error as Error)?.message,
-    });
-  }
-
-  return {
-    id,
-    username,
-    email,
-    modelsRestored,
-    modelIds: restoredModelIds,
-    imagesPendingRestore,
-  };
-};
-
 /** `softDeleteUser`'s media block: every image of the user, as CSAM. */
 export async function blockUserImagesAsCsam(userId: number) {
   await dbWrite.image.updateMany({ where: { userId }, data: CSAM_IMAGE_BLOCK });
   // Account-wide: the UPDATE above carries no `ingestion` predicate, so it blocked EVERY image this
   // user owns, and the clear and the after-block steps take the block's scope. The clear is part of
-  // the block and throws: a grace breadcrumb left on would let an account restore un-block it.
+  // the block and throws: a grace breadcrumb left on would mark it as an account-deletion block.
   await clearAccountDeletionImageMarkers({ userId });
   await afterCsamImageBlock({ userId });
 }
@@ -2196,8 +1929,8 @@ async function refundEachRemovedModel(
 const REMOVE_V3_COMMENTS_BATCH = 500;
 
 /**
- * Moderator hard-wipe of a user's content. IRREVERSIBLE — unlike `deleteUser`
- * above, which soft-deletes and has a live inverse in `restoreUser`.
+ * Moderator hard-wipe of a user's content, rows included — unlike `deleteUser`
+ * above, which soft-deletes the account and keeps its User row.
  *
  * `actorUserId` is the acting moderator when one exists. It is OPTIONAL because
  * one of the two callers genuinely has no user identity: `/api/mod/remove-all-
@@ -3188,7 +2921,7 @@ export class AlreadyBannedError extends Error {
 
 /**
  * The ban's media block: every image of the user not already Blocked, as 'moderated' unless it holds
- * a CSAM reason. The block outlives an account restore: the grace-block breadcrumbs come off every
+ * a CSAM reason. It replaces an account-deletion grace block: the breadcrumbs come off every
  * image of the user in the same write, including one already grace-blocked, which keeps its state.
  */
 export async function blockBannedUserImages(userId: number) {

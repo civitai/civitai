@@ -217,8 +217,8 @@ export async function fileCsamReport(input: CreateCsamReportSchema & { reportedB
     }
   }
 
-  // A supplemental report follows one that removed the account for this; one restored or banned for
-  // something else since is removed again.
+  // A supplemental report follows one that removed the account for this; one unbanned, or banned
+  // for something else, since is removed again.
   const removed = !!supplementalOf && (await removedForCsam(userId));
   let removalError: unknown;
   try {

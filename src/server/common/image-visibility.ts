@@ -747,9 +747,9 @@ export const ingestionAfterVerdictSql = (verdict: string) => Prisma.sql`(CASE
 END)`;
 
 /**
- * The row still holds an account-deletion grace block, which `unblockAccountDeletionImages` reverts
- * on restore. A write that would lift it leaves the row alone; a write that lands strips the
- * breadcrumbs (`withoutGraceMarkersSql`), so a restore leaves what it wrote in place.
+ * The row still holds an account-deletion grace block. A write that would lift it leaves the row
+ * alone; a write that lands strips the breadcrumbs (`withoutGraceMarkersSql`), so the row no longer
+ * reads as grace-blocked.
  */
 export const graceBlockedSql = Prisma.sql`("ingestion" = 'Blocked'::"ImageIngestionStatus"
   AND ("metadata" -> ${PRIOR_INGESTION_KEY}::text) IS NOT NULL)`;

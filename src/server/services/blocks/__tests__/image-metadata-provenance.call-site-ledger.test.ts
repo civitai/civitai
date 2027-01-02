@@ -663,10 +663,6 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-server-keys',
     sites: 2,
   },
-  'src/server/services/account-deletion-images.ts#restoreAccountDeletionImageBatch': {
-    decision: 'raw-server-keys',
-    sites: 1,
-  },
   'src/server/services/image.service.ts#writeMissingDimensions': {
     decision: 'raw-server-keys',
     sites: 1,

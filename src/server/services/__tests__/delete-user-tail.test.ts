@@ -181,7 +181,6 @@ describe('deleteUser — the post-commit tail is unskippable', () => {
     expect(ran).toEqual(ALL_STEPS);
   });
 
-  // Delete is reversible (restoreUser); a restored account must not get them back.
   it("revokes the account's run authorizations for every runner", async () => {
     await deleteUser();
 

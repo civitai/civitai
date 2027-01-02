@@ -1,5 +1,4 @@
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync } from 'node:fs';
 import { Prisma } from '@prisma/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Audit from '~/utils/metadata/audit';
@@ -59,17 +58,8 @@ import {
 import { rescanImageById } from '../image-rescan.service';
 import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
 import { PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
-import {
-  liftedBlockedForSql,
-  liftedIngestionSql,
-  liftedNeedsReviewSql,
-  liftedNsfwLevelSql,
-  scanKeepsRowSql,
-  liftedMetadataSql,
-  unblockedMetadataSql,
-} from '~/server/common/image-visibility';
+import { scanKeepsRowSql, liftedMetadataSql } from '~/server/common/image-visibility';
 import { blockImageFromRating } from '../image-scan-result.service';
-import { unblockAccountDeletionImages } from '../account-deletion-images';
 import { blockBannedUserImages } from '~/server/services/user.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { auditPostImageMeta, includesInappropriate } from '~/utils/metadata/audit';
@@ -79,9 +69,7 @@ import {
   feedThumbnailFields,
   feedViewer,
   ingestImageById,
-  refreshImageLevelCaches,
   requeueUnverifiedImages,
-  rerateLiftedImages,
 } from '~/server/services/image.service';
 import { evaluateRules } from '~/server/utils/mod-rules';
 import { createNotification } from '~/server/services/notification.service';
@@ -180,12 +168,6 @@ beforeEach(async () => {
       ];
     if (text.includes('is_new_user')) return [{ isNewUser: false }];
     if (text.includes(' AS kept ')) return (await runOnPglite(strings, values)).rows;
-    // The restore's count of the withheld rows it left.
-    if (
-      text.includes('COUNT(*)') &&
-      Prisma.sql(strings, ...(values as never[])).text.includes('ImageCdn')
-    )
-      return (await runOnPglite(strings, values)).rows;
     if (text.includes('FROM "Image" i WHERE i.id')) {
       const { rows } = await runOnPglite(strings, values);
       if (holder.csamLandsAfterRead != null)
@@ -559,13 +541,12 @@ describe('a scan of an image with a locked rating', () => {
 });
 
 /**
- * An account deleted with the grace option has its images blocked with breadcrumbs, and a restore
- * puts back whatever the breadcrumbs recorded. A block written over a grace block in the meantime
- * must outlive that restore; a write that would lift a grace block leaves the row alone.
+ * An account deleted with the grace option has its images blocked with breadcrumbs. A block written
+ * over a grace block takes them off, so it reads as the new block; a write that would lift a grace block leaves the row alone.
  */
 /** Grace-blocked, then written to by the writer under test. */
 const GRACED = 71;
-/** Grace-blocked and left alone: the restore must put it back, or the restore never ran. */
+/** Grace-blocked too, with another reason and level in the ban test. */
 const CONTROL = 72;
 /** Never grace-blocked. */
 const PLAIN = 73;
@@ -595,163 +576,6 @@ const GRACE_BLOCK = {
   nsfwLevel: 32,
   breadcrumb: true,
 };
-const RESTORED = { ingestion: 'Scanned', blockedFor: null, breadcrumb: false };
-
-const restore = async () => {
-  await unblockAccountDeletionImages(OWNER);
-  // Positive control: the restore ran and reverted the grace block nothing else wrote over.
-  expect(
-    await graceRow(CONTROL),
-    'the restore did not revert the untouched grace block'
-  ).toMatchObject(RESTORED);
-};
-
-describe('a restore and the recorded review flag, on the real statement', () => {
-  const crumbs = (review: string | null) =>
-    `'{"accountDeletionPriorIngestion": "Scanned", "accountDeletionPriorBlockedFor": null, "accountDeletionPriorNeedsReview": ${
-      review === null ? 'null' : `"${review}"`
-    }}'`;
-  const reviewsOf = async (ids: number[]) =>
-    (
-      await holder.db.query<{ id: number; needsReview: string | null; ingestion: string }>(
-        `SELECT id, "needsReview", ingestion FROM "Image" WHERE id = ANY($1) ORDER BY id`,
-        [ids]
-      )
-    ).rows;
-
-  it('keeps the higher of the current and the recorded review, and logs the one it drops', async () => {
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "needsReview", metadata) VALUES
-        (81, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('poi')}),
-        (82, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('minor')}),
-        (83, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('appeal')}),
-        (84, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('modRule')}),
-        (85, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('tag')}),
-        (86, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('remixSource')}),
-        (87, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('newUser')}),
-        (88, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('not-a-review')}),
-        (89, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('csam')}),
-        (90, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs(null)}),
-        (92, ${OWNER}, 'Blocked', 'moderated', 32, 'poi', ${crumbs('minor')}),
-        (93, ${OWNER}, 'Blocked', 'moderated', 32, 'minor', ${crumbs('newUser')}),
-        (94, ${OWNER}, 'Blocked', 'moderated', 32, 'newUser', ${crumbs('poi')}),
-        (95, ${OWNER}, 'Blocked', 'moderated', 32, 'tag', ${crumbs('tag')}),
-        (96, ${OWNER}, 'Blocked', 'moderated', 32, 'appeal', ${crumbs('csam')}),
-        (98, ${OWNER}, 'Blocked', 'moderated', 32, 'minor', '{"accountDeletionPriorIngestion": "Scanned", "accountDeletionPriorBlockedFor": null}'),
-        (99, ${OWNER}, 'Blocked', 'moderated', 32, 'poi', ${crumbs(null)}),
-        (100, ${OWNER}, 'Blocked', 'moderated', 32, 'tag', ${crumbs('not-a-review')}),
-        (101, ${OWNER}, 'Blocked', 'moderated', 32, 'minor', ${crumbs('appeal')}),
-        (102, ${OWNER}, 'Blocked', 'moderated', 32, 'poi', ${crumbs('appeal')}),
-        (103, ${OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('appeal')});
-      -- 83's and 101's appeals are still Pending; 102's and 103's were decided during the window.
-      INSERT INTO "Appeal" ("entityType", "entityId", status) VALUES
-        ('Image', 83, 'Pending'), ('Image', 101, 'Pending'), ('Image', 102, 'Approved'), ('Image', 103, 'Rejected');
-    `);
-    dbMock.dbWrite.appeal.findMany.mockImplementation(
-      (async ({ where }: { where: { entityId: { in: number[] } } }) =>
-        (
-          await holder.db.query<{ entityId: number }>(
-            `SELECT "entityId" FROM "Appeal" WHERE status = 'Pending' AND "entityId" = ANY($1)`,
-            [where.entityId.in]
-          )
-        ).rows) as never
-    );
-
-    await unblockAccountDeletionImages(OWNER);
-
-    const rows = await reviewsOf([
-      81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 92, 93, 94, 95, 96, 98, 99, 100, 101, 102, 103,
-    ]);
-    // Control: every row was restored, so the review flags below are the restore's doing.
-    expect(rows.map((row) => row.ingestion)).toEqual(Array(21).fill('Scanned'));
-    expect(rows.map((row) => [row.id, row.needsReview])).toEqual([
-      // Nothing set since: every listed review but csam comes back.
-      [81, 'poi'],
-      [82, 'minor'],
-      [83, 'appeal'],
-      [84, 'modRule'],
-      [85, 'tag'],
-      [86, 'remixSource'],
-      [87, 'newUser'],
-      // A value outside the list, a recorded csam (dismissed, or the block would have kept it) and
-      // a JSON null write nothing.
-      [88, null],
-      [89, null],
-      [90, null],
-      // Otherwise the higher of the two stays.
-      [92, 'minor'],
-      [93, 'minor'],
-      [94, 'poi'],
-      [95, 'tag'],
-      [96, 'appeal'],
-      // Nothing usable recorded (no key, JSON null, a value outside the list): the current flag stays.
-      [98, 'minor'],
-      [99, 'poi'],
-      [100, 'tag'],
-      // An approval must not publish an image a minor or poi review is still owed on.
-      [101, 'minor'],
-      [102, 'poi'],
-      // A recorded appeal decided during the window has no queue left to clear it.
-      [103, null],
-    ]);
-
-    const logged = loggingMock.logToAxiom.mock.calls
-      .map(([entry]) => entry as { message?: string; payload?: { reviews: { imageId: number }[] } })
-      .filter((entry) => entry.message === 'kept the higher of two competing review flags')
-      .flatMap((entry) => entry.payload?.reviews ?? []);
-    expect(logged.sort((a, b) => a.imageId - b.imageId)).toEqual([
-      { imageId: 92, kept: 'minor', dropped: 'poi' },
-      { imageId: 93, kept: 'minor', dropped: 'newUser' },
-      { imageId: 94, kept: 'poi', dropped: 'newUser' },
-      { imageId: 101, kept: 'minor', dropped: 'appeal', pendingAppeal: true },
-    ]);
-  });
-
-  it('leaves an account deleted again blocked, and restores it once it is not', async () => {
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "needsReview", metadata) VALUES
-        (97, ${OTHER_OWNER}, 'Blocked', 'moderated', 32, NULL, ${crumbs('minor')});
-      UPDATE "User" SET "deletedAt" = now() WHERE id = ${OTHER_OWNER};
-    `);
-
-    const deleted = await unblockAccountDeletionImages(OTHER_OWNER);
-    // The claim finds nothing, so the reversal reads as drained: restore-user-images then drops the
-    // worklist entry, and a later restore queues it again.
-    expect(deleted).toMatchObject({ unblocked: 0, drained: true });
-    expect(await reviewsOf([97])).toEqual([{ id: 97, needsReview: null, ingestion: 'Blocked' }]);
-
-    await holder.db.exec(`UPDATE "User" SET "deletedAt" = NULL WHERE id = ${OTHER_OWNER}`);
-    await unblockAccountDeletionImages(OTHER_OWNER);
-    expect(await reviewsOf([97])).toEqual([{ id: 97, needsReview: 'minor', ingestion: 'Scanned' }]);
-  });
-
-  it('leaves an image withheld from moderators blocked, and restores the rest', async () => {
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", url, ingestion, "blockedFor", "nsfwLevel", metadata) VALUES
-        (110, ${OWNER}, 'plain', 'Blocked', 'moderated', 32, ${crumbs(null)}),
-        (111, ${OWNER}, 'shared', 'Blocked', 'moderated', 32, ${crumbs(null)}),
-        (112, ${OTHER_OWNER}, 'shared', 'Blocked', 'CSAM', 32, NULL);
-      -- In the CSAM queue, so withheld: its recorded review is never weighed against the csam one.
-      INSERT INTO "Image" (id, "userId", url, ingestion, "blockedFor", "nsfwLevel", "needsReview", metadata)
-        VALUES (113, ${OWNER}, 'queued', 'Blocked', 'moderated', 32, 'csam', ${crumbs('minor')});
-    `);
-
-    const result = await unblockAccountDeletionImages(OWNER);
-
-    const rows = await reviewsOf([110, 111, 113]);
-    expect(rows.map((row) => [row.id, row.ingestion, row.needsReview])).toEqual([
-      [110, 'Scanned', null],
-      // A url sibling of a CSAM block: withheld, so the restore leaves it as the block left it.
-      [111, 'Blocked', null],
-      [113, 'Blocked', 'csam'],
-    ]);
-    expect(result).toMatchObject({ unblocked: 1, withheld: 2 });
-    // Support finds an owner's withheld restore by this count.
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: OWNER, payload: expect.objectContaining({ withheld: 2 }) })
-    );
-  });
-});
 
 describe('the account-deletion grace block', () => {
   beforeEach(async () => {
@@ -763,7 +587,7 @@ describe('the account-deletion grace block', () => {
     `);
   });
 
-  describe('a block written during the grace period outlives the restore', () => {
+  describe('a block written during the grace period replaces the grace block', () => {
     it('from a scan verdict', async () => {
       holder.tagNsfwLevel = 16;
       vi.mocked(auditPostImageMeta).mockReturnValue({
@@ -772,7 +596,6 @@ describe('the account-deletion grace block', () => {
       } as never);
 
       await scan(GRACED);
-      await restore();
 
       expect(await graceRow(GRACED)).toEqual({
         ingestion: 'Blocked',
@@ -797,8 +620,6 @@ describe('the account-deletion grace block', () => {
         nsfwLevel: 32,
         breadcrumb: false,
       });
-      await restore();
-      expect((await graceRow(GRACED)).blockedFor).toBe('CSAM');
     });
 
     it('from a moderation rule', async () => {
@@ -810,14 +631,12 @@ describe('the account-deletion grace block', () => {
       } as never);
 
       await scan(GRACED);
-      await restore();
 
       expect(await graceRow(GRACED)).toMatchObject({ ingestion: 'Blocked', breadcrumb: false });
     });
 
     it('from the rating block', async () => {
       await blockImageFromRating({ imageId: GRACED, blockedReason: 'tos' });
-      await restore();
 
       expect(await graceRow(GRACED)).toEqual({
         ingestion: 'Blocked',
@@ -849,13 +668,6 @@ describe('the account-deletion grace block', () => {
         blockedFor: 'moderated',
         nsfwLevel: 32,
         breadcrumb: false,
-      });
-
-      // With no breadcrumb left the restore has nothing to claim; the assertions above are the guard.
-      await unblockAccountDeletionImages(OWNER);
-      expect(await graceRow(GRACED)).toMatchObject({
-        ingestion: 'Blocked',
-        blockedFor: 'moderated',
       });
     });
   });
@@ -934,7 +746,7 @@ describe('the account-deletion grace block', () => {
 
       await scan(GRACED);
 
-      // Keeping the grace block is not a new block: the breadcrumbs stay for the restore.
+      // Keeping the grace block is not a new block: the breadcrumbs stay.
       expect(await graceRow(GRACED)).toEqual(GRACE_BLOCK);
     });
 
@@ -1728,513 +1540,6 @@ describe('feed thumbnail fields', () => {
       expect(fields(viewers.owner, blocked).thumbnailUrl).toBeUndefined();
       expect(fields(viewers.moderator, blocked).thumbnailUrl).toBe('t');
     }
-  });
-});
-
-/**
- * Decision (account-restore parity, #10248): the grace block records the rating and rating lock it
- * replaces with Blocked. A restore puts the recorded rating back only when it was locked or was
- * itself Blocked: a moderator's lock comes back locked, and a row kept by a block marker (a
- * takedown, `minor`, a lock at Blocked) comes back with its marker. Every other row is re-rated
- * from its current tags, so a tag enabled during the window, and the 'minor' review the re-rate
- * assigns, are not lost. A row with nothing recorded is re-rated as before.
- */
-describe('a restore puts back the rating the grace block replaced', () => {
-  const graced = (prior: {
-    ingestion: string;
-    blockedFor?: string | null;
-    level?: number;
-    locked?: boolean;
-  }) =>
-    `'${JSON.stringify({
-      accountDeletionPriorIngestion: prior.ingestion,
-      accountDeletionPriorBlockedFor: prior.blockedFor ?? null,
-      accountDeletionPriorNeedsReview: null,
-      ...(prior.level === undefined
-        ? {}
-        : {
-            accountDeletionPriorNsfwLevel: prior.level,
-            accountDeletionPriorNsfwLevelLocked: !!prior.locked,
-          }),
-    })}'`;
-  const rating = async (id: number) =>
-    (
-      await holder.db.query<{ ingestion: string; nsfwLevel: number; nsfwLevelLocked: boolean }>(
-        `SELECT ingestion, "nsfwLevel", "nsfwLevelLocked" FROM "Image" WHERE id = $1`,
-        [id]
-      )
-    ).rows[0];
-  const keptByScan = async (id: number) => {
-    const flat = scanKeepsRowSql('i');
-    const { rows } = await holder.db.query<{ kept: boolean }>(
-      `SELECT ${flat.text} AS kept FROM "Image" i WHERE i.id = $${flat.values.length + 1}`,
-      [...(flat.values as unknown[]), id]
-    );
-    return rows[0].kept;
-  };
-  const resetIds = () => vi.mocked(rerateLiftedImages).mock.calls.flatMap(([ids]) => ids);
-
-  it.each([
-    [
-      'a moderator takedown',
-      111,
-      false,
-      `INSERT INTO "ModActivity" ("entityType", "entityId", activity) VALUES ('image', 111, 'bulkRemove');`,
-    ],
-    ['the minor flag', 112, false, `UPDATE "Image" SET minor = true WHERE id = 112;`],
-    ['a rating lock at Blocked', 113, true, ''],
-  ])('an Error row kept at Blocked by %s comes back kept', async (_, id, locked, arm) => {
-    await holder.db.exec(`
-        INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
-          (${id}, ${OWNER}, 'Blocked', 'moderated', 32, ${locked}, ${graced({
-      ingestion: 'Error',
-      level: 32,
-      locked,
-    })});
-        ${arm}
-      `);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    expect(await rating(id)).toEqual({
-      ingestion: 'Error',
-      nsfwLevel: 32,
-      nsfwLevelLocked: locked,
-    });
-    expect(await keptByScan(id), 'the restored row lost the marker a scan keeps it by').toBe(true);
-    expect(resetIds()).not.toContain(id);
-  });
-
-  it("brings a moderator's rating lock back locked at its level; an unlocked rating is re-rated with it as a floor", async () => {
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
-        (114, ${OWNER}, 'Blocked', 'moderated', 32, true, ${graced({
-      ingestion: 'Scanned',
-      level: 4,
-      locked: true,
-    })}),
-        (115, ${OWNER}, 'Blocked', 'moderated', 32, false, ${graced({
-      ingestion: 'Scanned',
-      level: 8,
-      locked: false,
-    })});
-    `);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    expect(await rating(114)).toEqual({
-      ingestion: 'Scanned',
-      nsfwLevel: 4,
-      nsfwLevelLocked: true,
-    });
-    // Unlocked and not Blocked: handed to the re-rate (its level after it is pinned with real tags in
-    // 're-rates an unlocked rating from the tags as they are now').
-    expect(resetIds()).not.toContain(114);
-    expect(resetIds()).toContain(115);
-    // Not re-rated, so the caches that read the level are refreshed for it here.
-    expect(vi.mocked(refreshImageLevelCaches).mock.calls.flat(2)).toContain(114);
-    const { rows } = await holder.db.query<{ metadata: Record<string, unknown> }>(
-      `SELECT metadata FROM "Image" WHERE id IN (114, 115)`
-    );
-    expect(rows.map((row) => row.metadata)).toEqual([{}, {}]);
-  });
-
-  it('re-rates an unlocked rating from the tags as they are now, never below it, with the minor review', async () => {
-    const recompute = readFileSync(
-      new URL(
-        '../../../../packages/civitai-db-schema/prisma/programmability/update_nsfw_level.sql',
-        import.meta.url
-      ),
-      'utf8'
-    )
-      .split('---')
-      .find((part) => part.includes('FUNCTION update_nsfw_levels_new('));
-    expect(recompute, 'update_nsfw_levels_new not found in its programmability file').toBeTruthy();
-    // rerateLiftedImages's recompute.
-    vi.mocked(rerateLiftedImages).mockImplementationOnce(async (ids) => {
-      await holder.db.query(`SELECT update_nsfw_levels_new($1::int[])`, [ids]);
-    });
-    await holder.db.exec(`
-      CREATE TABLE IF NOT EXISTS "Tag" (id int PRIMARY KEY, "nsfwLevel" int NOT NULL);
-      CREATE TABLE IF NOT EXISTS "TagsOnImageDetails" ("imageId" int, "tagId" int, disabled boolean NOT NULL DEFAULT false);
-      TRUNCATE "Tag", "TagsOnImageDetails";
-      ${recompute};
-      INSERT INTO "Tag" (id, "nsfwLevel") VALUES (1, 1), (2, 8), (3, 4);
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata, "scanJobs") VALUES
-        -- PG before the deletion; a moderator enabled an X tag during the window.
-        (131, ${OWNER}, 'Blocked', 'moderated', 32, false, ${graced({
-      ingestion: 'Scanned',
-      level: 1,
-      locked: false,
-    })}, NULL),
-        -- PG-13, and its scan saw a minor: the re-rate gives it the 'minor' review.
-        (132, ${OWNER}, 'Blocked', 'moderated', 32, false, ${graced({
-      ingestion: 'Scanned',
-      level: 4,
-      locked: false,
-    })}, '{"hasMinor": true}'),
-        -- Its owner raised it to X over PG tags (unlocked, by design).
-        (134, ${OWNER}, 'Blocked', 'moderated', 32, false, ${graced({
-      ingestion: 'Scanned',
-      level: 8,
-      locked: false,
-    })}, NULL),
-        -- PG before the deletion; an R tag was added during the window.
-        (135, ${OWNER}, 'Blocked', 'moderated', 32, false, ${graced({
-      ingestion: 'Scanned',
-      level: 1,
-      locked: false,
-    })}, NULL),
-        -- Owner-raised to X over PG tags, and its scan saw a minor.
-        (136, ${OWNER}, 'Blocked', 'moderated', 32, false, ${graced({
-      ingestion: 'Scanned',
-      level: 8,
-      locked: false,
-    })}, '{"hasMinor": true}');
-      INSERT INTO "TagsOnImageDetails" ("imageId", "tagId") VALUES
-        (131, 1), (131, 2), (132, 3), (134, 1), (135, 1), (135, 3), (136, 1);
-    `);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    const { rows } = await holder.db.query<{
-      id: number;
-      nsfwLevel: number;
-      nsfwLevelLocked: boolean;
-      needsReview: string | null;
-    }>(
-      `SELECT id, "nsfwLevel", "nsfwLevelLocked", "needsReview" FROM "Image" WHERE id IN (131, 132, 134, 135, 136) ORDER BY id`
-    );
-    expect(rows).toEqual([
-      { id: 131, nsfwLevel: 8, nsfwLevelLocked: false, needsReview: null },
-      { id: 132, nsfwLevel: 4, nsfwLevelLocked: false, needsReview: 'minor' },
-      { id: 134, nsfwLevel: 8, nsfwLevelLocked: false, needsReview: null },
-      { id: 135, nsfwLevel: 4, nsfwLevelLocked: false, needsReview: null },
-      { id: 136, nsfwLevel: 8, nsfwLevelLocked: false, needsReview: 'minor' },
-    ]);
-    // The caches that read the level are refreshed for exactly the rows the floor raised.
-    expect(
-      vi
-        .mocked(refreshImageLevelCaches)
-        .mock.calls.flatMap(([ids]) => ids)
-        .sort()
-    ).toEqual([134, 136]);
-  });
-
-  it('re-rates a row whose rating changed during the window, keeping a moderator lock', async () => {
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
-        -- A moderator rated it X and locked it after the grace block.
-        (121, ${OWNER}, 'Blocked', 'moderated', 8, true, ${graced({
-      ingestion: 'Scanned',
-      level: 1,
-      locked: false,
-    })}),
-        -- Re-rated to R during the window, lock unchanged.
-        (129, ${OWNER}, 'Blocked', 'moderated', 4, false, ${graced({
-      ingestion: 'Scanned',
-      level: 1,
-      locked: false,
-    })}),
-        -- A moderator locked it at Blocked after the grace block.
-        (122, ${OWNER}, 'Blocked', 'moderated', 32, true, ${graced({
-      ingestion: 'Scanned',
-      level: 4,
-      locked: false,
-    })}),
-        -- Locked before the deletion and re-rated to X during the window without a new record.
-        (133, ${OWNER}, 'Blocked', 'moderated', 8, true, ${graced({
-      ingestion: 'Scanned',
-      level: 4,
-      locked: true,
-    })});
-    `);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    expect(await rating(121)).toEqual({
-      ingestion: 'Scanned',
-      nsfwLevel: 8,
-      nsfwLevelLocked: true,
-    });
-    expect(await rating(129)).toEqual({
-      ingestion: 'Scanned',
-      nsfwLevel: 4,
-      nsfwLevelLocked: false,
-    });
-    expect(await rating(133)).toEqual({
-      ingestion: 'Scanned',
-      nsfwLevel: 8,
-      nsfwLevelLocked: true,
-    });
-    expect(resetIds()).toEqual(expect.arrayContaining([121, 122, 129]));
-    expect(vi.mocked(refreshImageLevelCaches).mock.calls.flat(2)).not.toContain(121);
-  });
-
-  it('re-rates a row whose recorded rating is not a whole level, or has no lock beside it', async () => {
-    const crumbs = (level: unknown, locked?: boolean) =>
-      `'${JSON.stringify({
-        accountDeletionPriorIngestion: 'Scanned',
-        accountDeletionPriorBlockedFor: null,
-        accountDeletionPriorNeedsReview: null,
-        accountDeletionPriorNsfwLevel: level,
-        ...(locked === undefined ? {} : { accountDeletionPriorNsfwLevelLocked: locked }),
-      })}'`;
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
-        (123, ${OWNER}, 'Blocked', 'moderated', 32, false, ${crumbs('4', false)}),
-        (124, ${OWNER}, 'Blocked', 'moderated', 32, false, ${crumbs(4.5, false)}),
-        (125, ${OWNER}, 'Blocked', 'moderated', 32, false, ${crumbs(123456789012, false)}),
-        (126, ${OWNER}, 'Blocked', 'moderated', 32, false, ${crumbs(4)}),
-        (127, ${OWNER}, 'Blocked', 'moderated', 32, true, ${crumbs(4, true)}),
-        -- Unrated before the deletion: re-rated, so the rescan of an unrated image still runs.
-        (130, ${OWNER}, 'Blocked', 'moderated', 32, false, ${crumbs(0, false)});
-    `);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    expect(resetIds()).toEqual(expect.arrayContaining([123, 124, 125, 126, 130]));
-    // Control: a whole level with its lock is put back, not re-rated.
-    expect(resetIds()).not.toContain(127);
-    expect(await rating(127)).toEqual({
-      ingestion: 'Scanned',
-      nsfwLevel: 4,
-      nsfwLevelLocked: true,
-    });
-  });
-
-  it('keeps a Blocked rating a moderator lands between the restore and its re-rate', async () => {
-    vi.mocked(rerateLiftedImages).mockImplementationOnce(async (ids) => {
-      // The moderator's rating, committed after the restore statement and before the re-rate.
-      await holder.db.query(
-        `UPDATE "Image" SET "nsfwLevel" = 32, "nsfwLevelLocked" = true WHERE id = ANY($1)`,
-        [ids]
-      );
-    });
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
-        (137, ${OWNER}, 'Blocked', 'moderated', 32, false, ${graced({
-      ingestion: 'Scanned',
-      level: 1,
-      locked: false,
-    })});
-    `);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    expect(await rating(137)).toEqual({
-      ingestion: 'Scanned',
-      nsfwLevel: 32,
-      nsfwLevelLocked: true,
-    });
-  });
-
-  it("puts back a moderator's lock when the image was unblocked during the window", async () => {
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
-        (138, ${OWNER}, 'Blocked', 'moderated', 32, false, ${graced({
-      ingestion: 'Scanned',
-      level: 1,
-      locked: false,
-    })});
-      -- A moderator rates it R and locks it during the window (updateImageNsfwLevel).
-      UPDATE "Image" SET "nsfwLevel" = 4, "nsfwLevelLocked" = true, metadata = metadata ||
-        '{"accountDeletionPriorNsfwLevel": 4, "accountDeletionPriorNsfwLevelLocked": true}'
-        WHERE id = 138;
-      -- Control: one whose recorded rating is Blocked, which the lift drops.
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
-        (139, ${OWNER}, 'Blocked', 'moderated', 32, true, ${graced({
-      ingestion: 'Scanned',
-      level: 32,
-      locked: true,
-    })});
-      UPDATE "User" SET "deletedAt" = now() WHERE id = ${OWNER};
-    `);
-    // Then unblocks it while the owner is still deleted: the lift's own statement.
-    const lift = Prisma.sql`UPDATE "Image" SET ingestion = ${liftedIngestionSql},
-      "blockedFor" = ${liftedBlockedForSql}, "nsfwLevel" = ${liftedNsfwLevelSql},
-      "needsReview" = ${liftedNeedsReviewSql}, metadata = ${unblockedMetadataSql}
-      WHERE id IN (138, 139)`;
-    await holder.db.query(lift.text, lift.values as unknown[]);
-    const { rows: lifted } = await holder.db.query<{ metadata: Record<string, unknown> }>(
-      `SELECT metadata FROM "Image" WHERE id = 139`
-    );
-    expect(lifted[0].metadata).not.toHaveProperty('accountDeletionPriorNsfwLevel');
-    expect(lifted[0].metadata).toMatchObject({ accountDeletionPriorIngestion: 'Scanned' });
-    expect(await rating(138), 'the lift kept the row blocked').toEqual({
-      ingestion: 'Blocked',
-      nsfwLevel: 32,
-      nsfwLevelLocked: true,
-    });
-    await holder.db.exec(`UPDATE "User" SET "deletedAt" = NULL WHERE id = ${OWNER}`);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    expect(await rating(138)).toEqual({
-      ingestion: 'Scanned',
-      nsfwLevel: 4,
-      nsfwLevelLocked: true,
-    });
-  });
-
-  it('keeps a locked recorded rating off a row with a CSAM block, current or recorded', async () => {
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
-        (140, ${OWNER}, 'Blocked', 'CSAM', 32, true, ${graced({
-      ingestion: 'Scanned',
-      level: 4,
-      locked: true,
-    })}),
-        (141, ${OWNER}, 'Blocked', 'moderated', 32, true, ${graced({
-      ingestion: 'Scanned',
-      blockedFor: 'CSAM',
-      level: 4,
-      locked: true,
-    })});
-    `);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    for (const id of [140, 141])
-      expect(await rating(id), `row ${id}`).toEqual({
-        ingestion: 'Blocked',
-        nsfwLevel: 32,
-        nsfwLevelLocked: true,
-      });
-  });
-
-  it('keeps a lift-kept rating off a row CSAM-blocked after the lift', async () => {
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
-        (142, ${OWNER}, 'Blocked', 'moderated', 32, true, ${graced({
-      ingestion: 'Scanned',
-      level: 4,
-      locked: true,
-    })});
-      UPDATE "User" SET "deletedAt" = now() WHERE id = ${OWNER};
-    `);
-    const lift = Prisma.sql`UPDATE "Image" SET ingestion = ${liftedIngestionSql},
-      "blockedFor" = ${liftedBlockedForSql}, "nsfwLevel" = ${liftedNsfwLevelSql},
-      "needsReview" = ${liftedNeedsReviewSql}, metadata = ${unblockedMetadataSql}
-      WHERE id = 142`;
-    await holder.db.query(lift.text, lift.values as unknown[]);
-    // Control: the lift kept the rating.
-    const { rows } = await holder.db.query<{ metadata: Record<string, unknown> }>(
-      `SELECT metadata FROM "Image" WHERE id = 142`
-    );
-    expect(rows[0].metadata).toMatchObject({ accountDeletionPriorNsfwLevel: 4 });
-    await holder.db.exec(`
-      UPDATE "Image" SET "blockedFor" = 'CSAM' WHERE id = 142;
-      UPDATE "User" SET "deletedAt" = NULL WHERE id = ${OWNER};
-    `);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    expect(await rating(142)).toEqual({
-      ingestion: 'Blocked',
-      nsfwLevel: 32,
-      nsfwLevelLocked: true,
-    });
-  });
-
-  it('re-rates a row with no rating recorded, as before', async () => {
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
-        (116, ${OWNER}, 'Blocked', 'moderated', 32, true, ${graced({ ingestion: 'Scanned' })});
-    `);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    expect(resetIds()).toContain(116);
-    expect(await rating(116)).toEqual({
-      ingestion: 'Scanned',
-      nsfwLevel: 0,
-      nsfwLevelLocked: false,
-    });
-  });
-
-  it('leaves a row fully restored when a step after the restore throws', async () => {
-    // A minor review outranks the recorded appeal, so the pending-appeal read runs after the write.
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", "needsReview", metadata) VALUES
-        (139, ${OWNER}, 'Blocked', 'moderated', 32, true, 'minor', '${JSON.stringify({
-      accountDeletionPriorIngestion: 'Scanned',
-      accountDeletionPriorBlockedFor: null,
-      accountDeletionPriorNeedsReview: 'appeal',
-    })}');
-      INSERT INTO "Appeal" ("entityType", "entityId", status) VALUES ('Image', 139, 'Pending');
-    `);
-    dbMock.dbWrite.appeal.findMany.mockRejectedValueOnce(new Error('appeal read down'));
-
-    await expect(unblockAccountDeletionImages(OWNER)).rejects.toThrow('appeal read down');
-
-    expect(await rating(139)).toEqual({
-      ingestion: 'Scanned',
-      nsfwLevel: 0,
-      nsfwLevelLocked: false,
-    });
-    // Control: the read that threw is the one after the write.
-    expect(dbMock.dbWrite.appeal.findMany).toHaveBeenCalled();
-  });
-
-  it('leaves a CSAM row Blocked at Blocked, whatever it recorded', async () => {
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", "nsfwLevelLocked", metadata) VALUES
-        (117, ${OWNER}, 'Blocked', 'CSAM', 32, false, ${graced({
-      ingestion: 'Scanned',
-      level: 4,
-      locked: false,
-    })}),
-        -- A CSAM reason only in the record: the restore puts it back, and the row stays Blocked.
-        (128, ${OWNER}, 'Blocked', 'moderated', 32, false, ${graced({
-      ingestion: 'Scanned',
-      blockedFor: 'CSAM',
-      level: 4,
-      locked: false,
-    })});
-    `);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    expect(await rating(128)).toEqual({
-      ingestion: 'Blocked',
-      nsfwLevel: 32,
-      nsfwLevelLocked: false,
-    });
-    expect(await rating(117)).toEqual({
-      ingestion: 'Blocked',
-      nsfwLevel: 32,
-      nsfwLevelLocked: false,
-    });
-  });
-
-  it('never writes a recorded appeal review onto a row that keeps a CSAM block', async () => {
-    const withAppeal = (ingestion: string, blockedFor: string | null) =>
-      `'${JSON.stringify({
-        accountDeletionPriorIngestion: ingestion,
-        accountDeletionPriorBlockedFor: blockedFor,
-        accountDeletionPriorNeedsReview: 'appeal',
-      })}'`;
-    await holder.db.exec(`
-      INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel", metadata) VALUES
-        (118, ${OWNER}, 'Blocked', 'CSAM', 32, ${withAppeal('Error', 'CSAM')}),
-        (119, ${OWNER}, 'Blocked', 'moderated', 32, ${withAppeal('Error', 'CSAM')}),
-        (120, ${OWNER}, 'Blocked', 'moderated', 32, ${withAppeal('Scanned', null)});
-      INSERT INTO "Appeal" ("entityType", "entityId", status) VALUES
-        ('Image', 118, 'Pending'), ('Image', 119, 'Pending'), ('Image', 120, 'Pending');
-    `);
-
-    await unblockAccountDeletionImages(OWNER);
-
-    const { rows } = await holder.db.query<{ id: number; needsReview: string | null }>(
-      `SELECT id, "needsReview" FROM "Image" WHERE id IN (118, 119, 120) ORDER BY id`
-    );
-    expect(rows).toEqual([
-      { id: 118, needsReview: null },
-      { id: 119, needsReview: null },
-      // Control: a row without a CSAM block gets its pending appeal's review back.
-      { id: 120, needsReview: 'appeal' },
-    ]);
   });
 });
 

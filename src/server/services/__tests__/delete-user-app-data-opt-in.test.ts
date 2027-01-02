@@ -20,7 +20,7 @@ import * as UserService from '~/server/services/user.service';
  * "Also delete my data in apps" on self-deletion. `deleteUser` only RECORDS the request
  * (`meta.appDataRemoval`), in the deletion's own transaction; the
  * `remove-deleted-account-app-data` job does the wipe. Off by default: without the box an
- * account's app data is kept, so a restore brings it back.
+ * account's app data is kept.
  */
 
 const USER_ID = 4_242;

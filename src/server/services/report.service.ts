@@ -2205,7 +2205,7 @@ export async function settleResolvedAppeals(
             await dropBlockedImageDeleteQueue([appeal.entityId]);
           }
           if (approved && !reopened) {
-            // Even while the owner is deleted: an account restore never revisits the blocklist.
+            // Even while the owner is deleted: the blocklist covers everyone's uploads.
             // An approved appeal means the block was wrong — drop the pHash from the
             // blocked-hash set so re-uploads of the same image aren't auto-blocked (parity
             // with handleUnblockImages). A hash with a live CSAM entry stays blocked. A reopened
