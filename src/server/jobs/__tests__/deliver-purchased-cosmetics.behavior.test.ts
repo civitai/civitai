@@ -108,6 +108,10 @@ beforeAll(async () => {
       "endedAt" timestamp(3),
       "canceledAt" timestamp(3)
     );
+    CREATE TABLE "MembershipBadgeRefund" (
+      "userId" int, "subscriptionId" text, "periodStart" timestamp(3), "cosmeticIds" int[],
+      "createdAt" timestamp(3), "invoiceId" text
+    );
     CREATE TABLE "Cosmetic" (
       id int PRIMARY KEY,
       name text NOT NULL,

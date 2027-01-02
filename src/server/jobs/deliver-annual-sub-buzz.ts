@@ -5,6 +5,7 @@ import { createJob } from './job';
 import dayjs from '~/shared/utils/dayjs';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { createBuzzTransactionMany } from '~/server/services/buzz.service';
+import { isRefundedBadgePeriodSql } from '~/server/services/membership-badge-refund.service';
 
 /**
  * The annual members whose monthly Buzz is due on `now`'s day (over `CustomerSubscription cs`,
@@ -40,7 +41,8 @@ export function annualBadgeGrantSql(now = Prisma.sql`NOW()`) {
       SELECT
         "userId",
         COALESCE(pdl.id, pr.id) "productId",
-        ${now} as "createdAt"
+        ${now} as "createdAt",
+        ${isRefundedBadgePeriodSql} "refunded"
       FROM "CustomerSubscription" cs
       JOIN "Product" pr ON pr.id = cs."productId"
       JOIN "Price" p ON p.id =  cs."priceId"
@@ -61,7 +63,10 @@ export function annualBadgeGrantSql(now = Prisma.sql`NOW()`) {
     FROM users_affected p
     JOIN "Cosmetic" c ON
       c."productId" = p."productId"
-      AND (c."availableStart" IS NULL OR p."createdAt"::date >= c."availableStart"::date)
+      AND (
+        c."availableStart" IS NULL
+        OR (p."createdAt"::date >= c."availableStart"::date AND NOT p."refunded")
+      )
       AND (c."availableEnd" IS NULL OR p."createdAt"::date <= c."availableEnd"::date)
     ON CONFLICT ("userId", "cosmeticId", "claimKey") DO NOTHING;
   `;

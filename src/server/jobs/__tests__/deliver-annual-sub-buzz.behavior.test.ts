@@ -20,8 +20,9 @@ beforeAll(async () => {
     CREATE TABLE "Price" (id text PRIMARY KEY, "interval" text);
     CREATE TABLE "CustomerSubscription" (
       "userId" int, "productId" text, "priceId" text, status text,
-      "currentPeriodStart" timestamp, "currentPeriodEnd" timestamp, "createdAt" timestamp
+      "currentPeriodStart" timestamp, "currentPeriodEnd" timestamp, "createdAt" timestamp, id text
     );
+    CREATE TABLE "MembershipBadgeRefund" ("subscriptionId" text, "periodStart" timestamp);
     INSERT INTO "Product" VALUES ('gold', '{"monthlyBuzz": "50000"}');
     INSERT INTO "Product" VALUES ('free', '{}');
     INSERT INTO "Price" VALUES ('gold-year', 'year'), ('gold-month', 'month');

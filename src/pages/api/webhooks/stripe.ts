@@ -673,6 +673,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
                 })
               );
             }
+            // Refunds only, by decision: a lost dispute leaves the badges alone.
+            const refundedInvoiceId = invoiceId;
+            if (reason === 'refund' && refundedInvoiceId)
+              await attempt('membership-badge-removal', async () => {
+                const { refundMembershipBadges } = await import(
+                  '~/server/services/membership-badge-refund.service'
+                );
+                await refundMembershipBadges({ stripe, invoiceId: refundedInvoiceId });
+              });
             if (reason === 'refund' && paymentIntentLoaded)
               await attempt('payer-refund-record', () =>
                 recordPayerRefund({ customerId, paymentIntentId })
