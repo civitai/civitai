@@ -48,6 +48,56 @@ beforeEach(() => {
   userUpdate.mockResolvedValue({ id: USER_ID });
 });
 
+describe('forceUpdateUserIdentity on a deleted account', () => {
+  /** Answers like Prisma for a deleted row: P2025 when the filter asks for an active one. */
+  const deletedAccount = () =>
+    userUpdate.mockImplementation(async ({ where }) => {
+      if (where.deletedAt === null)
+        throw Object.assign(new Error('No record was found for an update.'), { code: 'P2025' });
+      return { id: USER_ID };
+    });
+
+  it.each([
+    ['an email', { email: 'new@example.com' }],
+    ['an email with a name', { email: 'new@example.com', name: 'New Display Name' }],
+  ])('refuses %s as a bad request, and changes nothing', async (_label, input) => {
+    deletedAccount();
+
+    await expect(forceUpdateUserIdentity({ userId: USER_ID, ...input })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('active account'),
+    });
+    // One write, and it is the refused one: the name is not saved on its own.
+    expect(userUpdate).toHaveBeenCalledTimes(1);
+    expect(mockQueueUpdate).not.toHaveBeenCalled();
+    expect(mockInvalidateSession).not.toHaveBeenCalled();
+  });
+
+  // Moderators still have to be able to remove an offensive name.
+  it.each([{ name: 'New Display Name' }, { username: 'renamed-by-a-moderator' }])(
+    'still changes %o',
+    async (input) => {
+      deletedAccount();
+
+      await expect(forceUpdateUserIdentity({ userId: USER_ID, ...input })).resolves.toMatchObject({
+        updated: true,
+      });
+    }
+  );
+
+  it('control: an active account still gets a new email', async () => {
+    await expect(
+      forceUpdateUserIdentity({ userId: USER_ID, email: 'new@example.com' })
+    ).resolves.toMatchObject({ updated: true });
+    expect(userUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: USER_ID }),
+        data: { email: 'new@example.com' },
+      })
+    );
+  });
+});
+
 describe('forceUpdateUserIdentity -> user search index', () => {
   it('enqueues a search-index refresh when a moderator changes the username', async () => {
     await forceUpdateUserIdentity({ userId: USER_ID, username: 'renamed-by-a-moderator' });

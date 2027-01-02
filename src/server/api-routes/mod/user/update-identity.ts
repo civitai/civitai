@@ -14,7 +14,10 @@ export default defineModeratorEndpoint('user.updateIdentity', {
   summary: "Change an account's username, email or display name.",
   returns: '{ updated }',
   privileged: 'retoolUpdateIdentity',
-  notes: ['At least one of username, email or name must be sent.'],
+  notes: [
+    'At least one of username, email or name must be sent.',
+    'An email can only be set on an active account; otherwise the whole request is refused.',
+  ],
   rateLimit: { max: 20, windowSeconds: 60 },
   // The at-least-one rule is enforced in the handler.
   input: z.object({
