@@ -3199,6 +3199,10 @@ export type CsamReportArchiveObject = {
    */
   namedExpected: number | null;
   namedMissing: number | null;
+  /**
+   * Where the archive read each named image, by image id: original | edge-fallback | missing. Null is unknown.
+   */
+  namedSources: unknown | null;
   uploadedAt: Generated<Timestamp>;
 };
 export type CsamReportAudit = {
