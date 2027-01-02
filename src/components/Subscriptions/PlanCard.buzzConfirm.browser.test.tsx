@@ -103,13 +103,16 @@ describe('PlanCard: Buzz membership purchase', () => {
     await expect.element(dialog.getByText('60,000 Yellow Buzz')).toBeVisible();
   });
 
-  test('confirm sends the purchase once, unchanged', async () => {
+  test('confirm sends the purchase once, with its payment key', async () => {
     renderCard();
     await clickBuy();
     await userEvent.click(page.getByRole('button', { name: 'Pay with Buzz' }));
 
     await vi.waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]).toEqual({ priceId: PRICE_ID });
+    expect(sent[0]).toEqual({
+      priceId: PRICE_ID,
+      idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
     await new Promise((r) => setTimeout(r, 100));
     expect(sent).toHaveLength(1);
   });

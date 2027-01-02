@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { createFakeBuzzLedger } from './buzz-ledger.fake';
 
 /**
  * Buzz-purchased memberships earn the monthly badge (and nothing else they withhold).
@@ -19,6 +20,7 @@ const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
 const buzz = vi.hoisted(() => ({
   createBuzzTransaction: vi.fn(),
   refundTransaction: vi.fn(),
+  getTransactionByExternalId: vi.fn(),
 }));
 vi.mock('~/server/services/buzz.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -223,7 +225,9 @@ describe('monthly delivery (deliverMonthlyCosmetics)', () => {
 
 describe('purchase (purchaseMembershipWithBuzz)', () => {
   beforeEach(() => {
-    buzz.createBuzzTransaction.mockResolvedValue({ transactionId: 'tx-1' });
+    const ledger = createFakeBuzzLedger();
+    for (const name of Object.keys(buzz) as (keyof typeof buzz)[])
+      buzz[name].mockImplementation(ledger[name] as never);
     dbMock.dbWrite.price.findFirst.mockResolvedValue({
       id: 'p-buzz-bronze',
       interval: 'month',
@@ -265,6 +269,7 @@ describe('purchase (purchaseMembershipWithBuzz)', () => {
     };
     const tx = {
       customerSubscription: { findUnique: async () => null, findFirst: async () => null, upsert },
+      customerSubscriptionHistory: { findFirst: async () => null },
       $queryRaw: async () => [],
       $executeRaw: bridge('execute'),
     };
@@ -277,6 +282,7 @@ describe('purchase (purchaseMembershipWithBuzz)', () => {
       userId: BUYER,
       priceId: 'p-buzz-bronze',
       buzzType: 'green',
+      idempotencyKey: '00000000-0000-4000-8000-00000000000a',
     });
     expect(await badgesOf(BUYER)).toEqual([CUR_BRONZE]);
   });
@@ -286,6 +292,7 @@ describe('purchase (purchaseMembershipWithBuzz)', () => {
       userId: BUYER,
       priceId: 'p-buzz-bronze',
       buzzType: 'green',
+      idempotencyKey: '00000000-0000-4000-8000-00000000000a',
     });
     expect(buzz.createBuzzTransaction).toHaveBeenCalledTimes(1);
     expect(buzz.createBuzzTransaction).toHaveBeenCalledWith(

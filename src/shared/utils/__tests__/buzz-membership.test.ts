@@ -76,6 +76,23 @@ describe('purchaseMembershipWithBuzzSchema', () => {
     const parsed = purchaseMembershipWithBuzzSchema.parse({ priceId, buzzType: 'yellow' });
     expect(parsed).not.toHaveProperty('buzzType');
   });
+
+  // Decision: the key stays a uuid, like every payment key. Do not loosen it to a plain string.
+  it('refuses a payment key that is not a uuid', () => {
+    const parse = (idempotencyKey: string) =>
+      purchaseMembershipWithBuzzSchema.safeParse({ priceId, idempotencyKey }).success;
+    expect(parse('00000000-0000-4000-8000-00000000000a')).toBe(true);
+    expect(parse('my-key')).toBe(false);
+  });
+
+  it('reads one payment key the same in upper and lower case', () => {
+    const idempotencyKey = '00000000-0000-4000-8000-00000000000a';
+    const parsed = purchaseMembershipWithBuzzSchema.parse({
+      priceId,
+      idempotencyKey: idempotencyKey.toUpperCase(),
+    });
+    expect(parsed.idempotencyKey).toBe(idempotencyKey);
+  });
 });
 
 describe('BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE', () => {
