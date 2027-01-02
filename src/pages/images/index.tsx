@@ -54,6 +54,7 @@ export default Page(
               showAds
               landscapeSpan
               searchable
+              creatorAttribution
               filters={preferredApplies ? { baseModels: preferred.baseModels } : undefined}
             />
           </div>
