@@ -1592,10 +1592,13 @@ describe('late deposits, paid long after their address was created', () => {
   });
 
   it('leaves newer payments, and ones unchanged since the start time, alone', async () => {
+    // One time for both: each its own ago() can put 803 a millisecond after 801, and the page
+    // below then fails the listing's newest-first check, so nothing is credited.
+    const changed = ago(HOUR);
     listed = [
-      latePayment(801, { created_at: ago(2 * HOUR) }),
+      latePayment(801, { created_at: ago(2 * HOUR), updated_at: changed }),
       latePayment(802, { updated_at: ago((SINCE_HOURS + 1) * HOUR) }),
-      latePayment(803),
+      latePayment(803, { updated_at: changed }),
     ];
     // Served whatever the date filter says, as if NowPayments ignored it.
     mockNowpaymentsCaller.getListPayments.mockImplementation(async ({ page }: any) => ({
