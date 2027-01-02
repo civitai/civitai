@@ -29,6 +29,7 @@
   import { modelUrl } from '$lib/model-url';
   import AnalyticsHeader from '$lib/components/AnalyticsHeader.svelte';
   import ReactorsPanel from '$lib/components/ReactorsPanel.svelte';
+  import TrafficSourcesPanel from '$lib/components/TrafficSourcesPanel.svelte';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -314,6 +315,8 @@
     {/if}
   </div>
 {/if}
+
+<TrafficSourcesPanel points={data.viewSources} range={data.range} through={data.through} />
 
 {#if versions.length === 0}
   <div class="placeholder">This model has no versions.</div>
