@@ -7,6 +7,7 @@ import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';
 import dayjs from '~/shared/utils/dayjs';
 
 type VerifiedFile = {
+  type: string;
   virusScanResult: ScanResultCode;
   virusScanMessage: string | null;
   pickleScanResult: ScanResultCode;
@@ -38,12 +39,22 @@ const StatusCodeOrder = ['Pending', 'Danger', 'Error', 'Success'] as const;
 export function VerifiedText({ file, iconOnly }: Props) {
   if (!file) return null;
 
-  const { virusScanResult, virusScanMessage, pickleScanResult, pickleScanMessage, scannedAt } =
-    file;
+  const {
+    type,
+    virusScanResult,
+    virusScanMessage,
+    pickleScanResult,
+    pickleScanMessage,
+    scannedAt,
+  } = file;
 
+  // Training Data is only virus-scanned, so its pickle result stays Pending.
+  const results =
+    type === 'Training Data' && pickleScanResult === ScanResultCode.Pending
+      ? [virusScanResult]
+      : [virusScanResult, pickleScanResult];
   const minimumStatus =
-    StatusCodeOrder.find((code) => code === virusScanResult || code === pickleScanResult) ??
-    ScanResultCode.Pending;
+    StatusCodeOrder.find((code) => results.includes(code)) ?? ScanResultCode.Pending;
   const color = statusColors[minimumStatus];
   const icon = statusIcon[minimumStatus];
   const defaultMessage = statusMessage[minimumStatus];
