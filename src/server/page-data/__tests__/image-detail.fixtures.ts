@@ -45,6 +45,9 @@ type FixtureImage = {
   poi: boolean;
   type?: 'image' | 'video';
   name?: string | null;
+  /** Pixel size; only the fixtures that set it answer with one. */
+  width?: number;
+  height?: number;
   /** A contest collection the image is in forces this rating (`getContestCollectionDetails`). */
   forcedBrowsingLevel?: number;
 };
@@ -73,6 +76,16 @@ export const IMAGES: Record<number, FixtureImage> = {
     forcedBrowsingLevel: NsfwLevel.R,
   },
   109: { id: 109, nsfwLevel: NsfwLevel.PG13, userId: OWNER_ID, poi: false },
+  // A sized PG image, for the `imageDetailOptimizedMain` variant.
+  110: {
+    id: 110,
+    nsfwLevel: NsfwLevel.PG,
+    userId: OWNER_ID,
+    poi: false,
+    name: 'Tall Portrait.png',
+    width: 1024,
+    height: 1536,
+  },
 };
 
 /** Viewers each image's owner has blocked. */
@@ -156,6 +169,7 @@ export async function buildFixtureRouter() {
           url: canSee ? `media-${image.id}` : null,
           name: image.name ?? null,
           type: image.type ?? 'image',
+          ...(image.width ? { width: image.width, height: image.height } : {}),
           viewer: viewerOf(ctx),
         };
       }),

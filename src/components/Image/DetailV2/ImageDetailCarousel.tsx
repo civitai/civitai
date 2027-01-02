@@ -66,6 +66,8 @@ type ImageProps = {
   width: number | null;
   type: MediaType;
   name: string | null;
+  /** `image.get`'s; a GIF keeps its original under `imageDetailOptimizedMain`. */
+  mimeType?: string | null;
   metadata?: MixedObject | ImageMetadata | VideoMetadata | null;
   eventDecoration?: WornDecoration;
   user?: { id: number; username?: string | null };
@@ -500,10 +502,12 @@ function ImageContent({
             <WithheldMedia />
           ) : (
             <EdgeMedia
-              // `src`, `name`, `type`, `anim` and `original`: the props that shape the request,
-              // shared with the shell's preload of this image (see `image-detail-main-media`) so
-              // the two cannot ask for different URLs.
-              {...imageDetailMediaProps({ ...image, url: image.url })}
+              // Shared with the shell's preload (see `image-detail-main-media`) so the two cannot
+              // ask for different URLs.
+              {...imageDetailMediaProps(
+                { ...image, url: image.url },
+                { optimized: !!features.imageDetailOptimizedMain }
+              )}
               alt={image.name ?? undefined}
               imageId={image.id}
               className="max-h-full w-auto max-w-full"
@@ -513,9 +517,10 @@ function ImageContent({
                   aspectRatio: (image?.width ?? 0) / (image?.height ?? 0),
                 },
               }}
-              // No `width`: EdgeImage turns one into an inline `maxWidth` that beats `max-w-full`,
-              // and the aspect-ratio wrapper then clips the image's height. A `width` would also
-              // change the URL, which `imageDetailMediaProps` owns.
+              // No `width` of our own: EdgeImage turns one into an inline `maxWidth` that beats
+              // `max-w-full`, and the aspect-ratio wrapper then clips the image's height. A `width`
+              // would also change the URL, which `imageDetailMediaProps` owns (its variant `width`
+              // comes with the `style` that cancels that `maxWidth`).
               // The slide in view is the page's LCP element. Only that one: the mounted neighbours
               // would compete with it for the same bandwidth.
               priority={active}

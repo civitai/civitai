@@ -40,7 +40,8 @@ export type EdgeMediaProps = EdgeUrlProps &
         seamlessLoop?: { size: number; download?: React.ReactNode };
       };
     audioProps?: React.AudioHTMLAttributes<HTMLAudioElement>;
-    imageProps?: React.HTMLAttributes<HTMLImageElement>;
+    /** Spread last onto the `<img>`: a `srcSet` here replaces the one `useEdgeUrl` builds. */
+    imageProps?: React.ImgHTMLAttributes<HTMLImageElement>;
     /** Database image ID — forwarded to EdgeImage for drag-and-drop metadata lookup */
     imageId?: number;
     /** Also serve a variant sized for a 2x display. Images only. See `useEdgeUrl`. */

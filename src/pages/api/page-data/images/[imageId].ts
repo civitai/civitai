@@ -37,11 +37,11 @@ import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
  * It is what the static (viewer-independent) shell of the page reads instead of being rendered
  * per viewer.
  *
- * Headers (main-image URL, route cookie, `private, no-store`) are flushed once the main image is
- * decided (`flushShellPageDataHeaders`, shared with the model page's endpoint), so the shell can
- * start the image before the body is done. After the flush the status is a fixed 200: a later
- * failure ends the response with no body, which `readShellResponse` treats as unusable; the body
- * goes out with `res.end` because no header can be set.
+ * Headers (main-image URL with its srcset and sizes, route cookie, `private, no-store`) are flushed
+ * once the main image is decided (`flushShellPageDataHeaders`, shared with the model page's
+ * endpoint), so the shell can start the image before the body is done. After the flush the status
+ * is a fixed 200: a later failure ends the response with no body, which `readShellResponse` treats
+ * as unusable; the body goes out with `res.end` because no header can be set.
  *
  * Built from the same pieces as the render: the page's resolver (`~/server/page-data/image-detail`),
  * the SSG helpers and dehydrate of `createServerSideProps`, and the bootstrap's request builder and
@@ -143,6 +143,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       mainImage,
       viewer: session?.user,
       canViewNsfw: !!flags.canViewNsfw,
+      optimized: !!flags.imageDetailOptimizedMain,
     });
     syncShellRouteCookie(req, res, 'images', !!session?.user, { refresh: true });
     flushShellPageDataHeaders(res, mainImageUrl);

@@ -49,12 +49,20 @@ export type ShellPageData = {
 export const SHELL_MAIN_IMAGE_HEADER = 'X-Civ-Main-Image';
 
 /**
- * With `SHELL_MAIN_IMAGE_HEADER`, the `srcset` of that `<img>` when it has one (x-descriptors, for
- * a hi-DPI display), encoded the same way. The preload carries it as `imagesrcset`, so the browser
- * picks the same candidate for the preload as it will for the `<img>`; without it a 2x display
- * would preload the 1x file and then download the 2x one. Ignored without the URL header.
+ * With `SHELL_MAIN_IMAGE_HEADER`, the `srcset` of that `<img>` when it has one (x-descriptors for
+ * a hi-DPI display, or the image page's one `w` candidate), encoded the same way. The preload
+ * carries it as `imagesrcset`, so the browser picks the same candidate for the preload as it will
+ * for the `<img>`; without it a 2x display would preload the 1x file and then download the 2x one.
+ * Ignored without the URL header.
  */
 export const SHELL_MAIN_IMAGE_SRCSET_HEADER = 'X-Civ-Main-Image-Srcset';
+
+/**
+ * With `SHELL_MAIN_IMAGE_SRCSET_HEADER`, the `sizes` of that `<img>` when it has one (a `srcset`
+ * with `w` descriptors), encoded the same way. The preload carries it as `imagesizes`, so the
+ * browser sizes the preload's candidate as it will the `<img>`'s. Ignored without the URL header.
+ */
+export const SHELL_MAIN_IMAGE_SIZES_HEADER = 'X-Civ-Main-Image-Sizes';
 
 /** The `SHELL_MAIN_IMAGE_HEADER` value for `url`: header-safe whatever the URL holds. */
 export function encodeShellMainImageHeader(url: string) {
@@ -127,15 +135,17 @@ const PAGE_DATA_INIT: RequestInit = {
  * image downloads from then on rather than from when the page renders its `<img>`, after the
  * bundles, the hydration and the adoption. It reads the header only, the moment the response's
  * headers are in: never the body, which the app reads, and which is not complete until well after.
- * With a `SHELL_MAIN_IMAGE_SRCSET_HEADER` too, the preload also carries it as `imagesrcset`; a
- * header that fails to decode adds nothing, never a preload without the `<img>`'s srcset. Any other
- * status, a network error, or a missing or empty header also adds nothing. Only the URL the private
- * page data names is used; the shell HTML carries none.
+ * With a `SHELL_MAIN_IMAGE_SRCSET_HEADER` too, the preload also carries it as `imagesrcset`, and
+ * with a `SHELL_MAIN_IMAGE_SIZES_HEADER` as `imagesizes`; either header failing to decode adds
+ * nothing, never a preload without the `<img>`'s srcset or sizes. Any other status, a network
+ * error, or a missing or empty header also adds nothing. Only the URL the private page data names
+ * is used; the shell HTML carries none.
  */
 export function shellPageDataPrefetchScript(): string {
   const prefix = JSON.stringify(shellPageDataUrl('', ''));
   const header = JSON.stringify(SHELL_MAIN_IMAGE_HEADER);
   const srcSetHeader = JSON.stringify(SHELL_MAIN_IMAGE_SRCSET_HEADER);
+  const sizesHeader = JSON.stringify(SHELL_MAIN_IMAGE_SIZES_HEADER);
   return (
     `try{var p=fetch(${prefix}+location.pathname+location.search,${JSON.stringify(
       PAGE_DATA_INIT
@@ -143,10 +153,12 @@ export function shellPageDataPrefetchScript(): string {
     `p.catch(function(){});window.__civShell=p;` +
     `p.then(function(r){if(r.status!==200)return;var h=r.headers.get(${header});if(!h)return;` +
     `var u=decodeURIComponent(h);if(!u)return;var x=r.headers.get(${srcSetHeader});` +
-    `var s=x?decodeURIComponent(x):"";` +
+    `var s=x?decodeURIComponent(x):"";var y=r.headers.get(${sizesHeader});` +
+    `var z=y?decodeURIComponent(y):"";` +
     `var l=document.createElement("link");l.setAttribute("rel","preload");` +
     `l.setAttribute("as","image");l.setAttribute("fetchpriority","high");` +
-    `l.setAttribute("href",u);if(s)l.setAttribute("imagesrcset",s);document.head.appendChild(l)})` +
+    `l.setAttribute("href",u);if(s)l.setAttribute("imagesrcset",s);` +
+    `if(z)l.setAttribute("imagesizes",z);document.head.appendChild(l)})` +
     `.catch(function(){})}catch(e){}`
   );
 }

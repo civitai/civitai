@@ -16,6 +16,8 @@ import {
 import {
   adoptShellPageData,
   SHELL_MAIN_IMAGE_HEADER,
+  SHELL_MAIN_IMAGE_SIZES_HEADER,
+  SHELL_MAIN_IMAGE_SRCSET_HEADER,
   SHELL_PAGE_DATA_REQUIRED_KEYS,
 } from '~/components/Shell/shell-page-data';
 import { imageDetailMainImageUrl } from '~/components/Image/DetailV2/image-detail-main-media';
@@ -40,6 +42,8 @@ const h = vi.hoisted(() => ({
   tokens: new Map<string, Record<string, unknown>>(),
   bootstrapFails: { current: false },
   flagOn: { current: true },
+  /** `imageDetailOptimizedMain`: off unless a test switches it on (reset before each). */
+  optimizedOn: { current: false },
   seeds: vi.fn(),
 }));
 
@@ -62,6 +66,7 @@ vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
   getFeatureFlagsAsync: vi.fn(async ({ req }: { req?: { headers: { host?: string } } }) => ({
     canViewNsfw: req?.headers.host === 'civitai.red' ? true : undefined,
     shellImages: h.flagOn.current ? true : undefined,
+    imageDetailOptimizedMain: h.optimizedOn.current ? true : undefined,
   })),
   getFliptGatedEligibility: vi.fn(() => ({})),
 }));
@@ -105,6 +110,7 @@ afterAll(() => {
 beforeEach(() => {
   procedureCalls.length = 0;
   h.flagOn.current = true;
+  h.optimizedOn.current = false;
   h.bootstrapFails.current = false;
   h.seeds.mockReset();
   h.seeds.mockImplementation(async (_req: unknown, session: { user?: unknown } | null) => {
@@ -399,6 +405,31 @@ describe('page-data main image preload URL', () => {
         type: 'image',
       })
     );
+  });
+
+  it('a sized PG image, imageDetailOptimizedMain off: its original, and no srcset header', async () => {
+    const { res } = await fetchPageData({ user: USERS.viewer, imageId: 110, host: 'civitai.com' });
+    expect(mainImageUrlOf(res)).toBe(edge('media-110', 'original=true', 'Tall Portrait.jpeg'));
+    expect(res.getHeader(SHELL_MAIN_IMAGE_SRCSET_HEADER.toLowerCase())).toBeUndefined();
+    expect(res.getHeader(SHELL_MAIN_IMAGE_SIZES_HEADER.toLowerCase())).toBeUndefined();
+  });
+
+  it('a sized PG image, imageDetailOptimizedMain on: the variant, its srcset and sizes', async () => {
+    h.optimizedOn.current = true;
+    const { res } = await fetchPageData({ user: USERS.viewer, imageId: 110, host: 'civitai.com' });
+    expect(res.statusCode).toBe(200);
+    expect(mainImageUrlOf(res)).toBe(
+      edge('media-110', 'width=800,optimized=true', 'Tall Portrait.jpeg')
+    );
+    const decoded = (name: string) => {
+      const value = res.getHeader(name.toLowerCase());
+      return value === undefined ? undefined : decodeURIComponent(String(value));
+    };
+    expect(decoded(SHELL_MAIN_IMAGE_SRCSET_HEADER)).toBe(
+      `${edge('media-110', 'width=800,optimized=true', 'Tall%20Portrait.jpeg')} 800w`
+    );
+    expect(decoded(SHELL_MAIN_IMAGE_SIZES_HEADER)).toBe('1024px');
+    expect(res.getHeader(SHELL_MAIN_IMAGE_SIZES_HEADER.toLowerCase())).toBe('1024px');
   });
 
   it('a PG image with no name is named by its id', async () => {
