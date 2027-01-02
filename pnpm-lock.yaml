@@ -484,8 +484,8 @@ importers:
         specifier: ^6.0.11
         version: 6.0.12
       js-yaml:
-        specifier: ^4.4.0
-        version: 4.4.0
+        specifier: ^4.4.1
+        version: 4.4.1
       jsonwebtoken:
         specifier: ^9.0.1
         version: 9.0.2
@@ -8994,8 +8994,8 @@ packages:
     resolution: {integrity: sha512-qQKT4zQxXl8lLwBtHMWwaTcGfFOZviOJet3Oy/xmGk2gZH677CJM9EvtfdSkgWcATZhj/55JZ0rmy3myCT5lsA==}
     hasBin: true
 
-  js-yaml@4.4.0:
-    resolution: {integrity: sha512-ueUSLMLi98L0BDVu8LWRVFEfiveX33Y6X6OWk8opyvsJ+6SIYeRjipZfhCAbLEab4MYqn++ZVz/4JVaAE0aWAA==}
+  js-yaml@4.4.1:
+    resolution: {integrity: sha512-svwIS0SE9q6RonYg6FL30Xo+7Lia6Rr4/YcsYiOjxmxjiMQIiaAtB/qD8/8hgmyEJ+UM1eckVlHRbN9Ambu6VQ==}
     hasBin: true
 
   jsdom@27.4.0:
@@ -14193,7 +14193,7 @@ snapshots:
       globals: 13.24.0
       ignore: 5.3.2
       import-fresh: 3.3.1
-      js-yaml: 4.4.0
+      js-yaml: 4.4.1
       minimatch: 3.1.5
       strip-json-comments: 3.1.1
     transitivePeerDependencies:
@@ -21120,7 +21120,7 @@ snapshots:
     dependencies:
       argparse: 2.0.1
 
-  js-yaml@4.4.0:
+  js-yaml@4.4.1:
     dependencies:
       argparse: 2.0.1
 
