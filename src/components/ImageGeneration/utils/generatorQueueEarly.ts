@@ -64,14 +64,17 @@ export function generatorQueueEarlyUrl(input: Record<string, unknown>) {
   )}`;
 }
 
-/** At most this many of the top card's images are preloaded. */
-export const GENERATOR_QUEUE_PRELOAD_MAX = 4;
+/** At most this many of the top card's images are preloaded: its first renders at once, and the
+ * one beside it as soon as the intersection observer reports it. */
+export const GENERATOR_QUEUE_PRELOAD_MAX = 2;
 
 /**
  * The inline script's preload step (`generatorQueueImagePreload`), run on the parsed body of a 2xx
  * answer: a `<link rel=preload as=image>` in `<head>` for each of the top card's images that the
  * Queue is certain to render as an `<img>`, in the Queue's order, at most
- * `GENERATOR_QUEUE_PRELOAD_MAX`; the first at high priority. It hands the body on unchanged.
+ * `GENERATOR_QUEUE_PRELOAD_MAX`. Only the card's very first output, when it is preloaded, gets
+ * `fetchpriority=high`: that is the image the card itself loads at high priority, and a skipped
+ * output before it may be the one the card shows first. It hands the body on unchanged.
  *
  * 🔴 The href must be the `<img>`'s own `src`, byte for byte, or the preload is a second download.
  * `GeneratedImageOutput` hands `EdgeMedia2` `previewUrl ?? url`, and `resolveEdgeImageUrl` returns
@@ -83,27 +86,44 @@ export const GENERATOR_QUEUE_PRELOAD_MAX = 4;
  * which the document cannot load, so only the subset every domain shows is taken: a landed
  * (`available`), unblocked, not-hidden `image` rated `pg`, or `pg13` under any cap but `pg`, from a
  * step whose output is not suppressed, in a workflow that is not a 3D one. Anything else (videos,
- * unrated outputs held for a rating, mature ones) is skipped. A devalue-encoded answer has no
- * `json` member and preloads nothing.
+ * unrated outputs held for a rating, mature ones) is skipped.
+ *
+ * The answer comes in either tRPC encoding (`unionDeserialize`): superjson (`data.json` is the
+ * value) or devalue (`data` is a string: a JSON array whose entry 0 is the root and whose object
+ * and array members are indices into it; a negative index is a special value such as `undefined`,
+ * and an array led by a string is a typed value such as a Date or a Set). `V`, `G` and `L` read a
+ * value, a member and an array's length in either encoding, so the walk visits only the path it
+ * reads, with no recursion: a reference cycle cannot loop it, and its length is bounded by the
+ * arrays it walks (the top card's steps and outputs).
  */
 const PRELOAD_STEP =
-  `function(b){try{var d=b&&b.result&&b.result.data,w=d&&d.json&&d.json.items;w=w&&w[0];` +
-  `if(!w||!w.steps)return b;var c=String(w.nsfwCap).toLowerCase(),n=0,i,j;` +
-  `for(i=0;i<w.steps.length;i++)if(w.steps[i]&&w.steps[i].$type==="polyGen")return b;` +
-  `for(i=0;i<w.steps.length;i++){var t=w.steps[i],m=(t&&t.metadata)||{},o=(t&&t.output)||[];` +
-  `if(m.suppressOutput===true)continue;` +
-  `for(j=0;j<o.length&&n<${GENERATOR_QUEUE_PRELOAD_MAX};j++){var x=o[j];` +
-  `if(!x||x.type!=="image"||x.available!==true)continue;` +
-  `if(x.blockedReason&&x.blockedReason!=="none")continue;` +
-  `if(hidden(m.output,x.id)||hidden(m.images,x.id))continue;` +
-  `var l=String(x.nsfwLevel).toLowerCase();if(l!=="pg"&&(l!=="pg13"||c==="pg"))continue;` +
-  `var u=x.previewUrl!=null?x.previewUrl:x.url;` +
-  `if(typeof u!=="string"||(u.indexOf("https://")&&u.indexOf("http://")))continue;` +
+  `function(b){try{var d=b&&b.result&&b.result.data,a=null,R;` +
+  `if(typeof d==="string"){a=JSON.parse(d);R=0}else R=d&&d.json;` +
+  `var w=G(G(R,"items"),0),S=G(w,"steps"),ns=L(S),c=String(V(G(w,"nsfwCap"))).toLowerCase(),` +
+  `n=0,f=1,i,j;` +
+  `for(i=0;i<ns;i++)if(V(G(G(S,i),"$type"))==="polyGen")return b;` +
+  `for(i=0;i<ns;i++){var t=G(S,i),m=G(t,"metadata"),o=G(t,"output"),no=L(o);` +
+  `if(V(G(m,"suppressOutput"))===true){if(no)f=0;continue}` +
+  `for(j=0;j<no&&n<${GENERATOR_QUEUE_PRELOAD_MAX};j++){var x=G(o,j),h=f,u=U(x,m);f=0;if(!u)continue;` +
   `var k=document.createElement("link");k.setAttribute("rel","preload");` +
   `k.setAttribute("as","image");k.setAttribute("href",u);` +
-  `if(!n)k.setAttribute("fetchpriority","high");document.head.appendChild(k);n++}}` +
+  `if(h)k.setAttribute("fetchpriority","high");document.head.appendChild(k);n++}}` +
   `}catch(e){}return b;` +
-  `function hidden(g,id){return!!(g&&g[id]&&g[id].hidden)}}`;
+  // The member `k` of `v`, or undefined; in devalue, an index.
+  `function G(v,k){var o=V(v);return o?o[k]:void 0}` +
+  // The value `v` stands for: itself in superjson; in devalue, the entry it indexes (a negative
+  // index, a special value, indexes nothing).
+  `function V(v){return a?a[v]:v}` +
+  // The length of the array `v` stands for; 0 for anything else, a devalue typed value included.
+  `function L(v){var o=V(v);return Array.isArray(o)&&!(a&&typeof o[0]==="string")?o.length:0}` +
+  `function H(g,id){return!!V(G(G(g,id),"hidden"))}` +
+  // The URL the card's <img> requests for output `x`, when it surely renders one; else "".
+  `function U(x,m){if(V(G(x,"type"))!=="image"||V(G(x,"available"))!==true)return"";` +
+  `var r=V(G(x,"blockedReason")),id=V(G(x,"id"));if(r&&r!=="none")return"";` +
+  `if(H(G(m,"output"),id)||H(G(m,"images"),id))return"";` +
+  `var l=String(V(G(x,"nsfwLevel"))).toLowerCase();if(l!=="pg"&&(l!=="pg13"||c==="pg"))return"";` +
+  `var p=V(G(x,"previewUrl")),u=p!=null?p:V(G(x,"url"));` +
+  `return typeof u==="string"&&(!u.indexOf("https://")||!u.indexOf("http://"))?u:""}}`;
 
 /**
  * The inline script. It reads the stored generation filters and stops unless they are the

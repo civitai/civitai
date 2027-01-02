@@ -10,6 +10,7 @@ import {
   generatorQueueEarlyUrl,
 } from '~/components/ImageGeneration/utils/generatorQueueEarly';
 import { getInitialLocalStorageValues } from '~/providers/FiltersProvider';
+import { pickServerWriteSerialize } from '~/shared/utils/trpc-union-transformer';
 import { isCanonicalTrpcGetUrl } from '~/server/middleware.trpc';
 
 /**
@@ -98,7 +99,7 @@ describe('/generate early queue request: top card image preload (generatorQueueI
   });
   const pageOf = (...items: unknown[]) => ({ items, nextCursor: undefined });
 
-  /** Answers the script's request the way the server does: `{ result: { data } }`, superjson. */
+  /** Answers the script's request with this status and JSON body. */
   const answerWith = (status: number, body: unknown) =>
     vi.spyOn(globalThis, 'fetch').mockImplementation(
       async () =>
@@ -107,7 +108,16 @@ describe('/generate early queue request: top card image preload (generatorQueueI
           headers: { 'content-type': 'application/json' },
         })
     );
-  const trpcBody = (data: unknown) => ({ result: { data: superjson.serialize(data) } });
+
+  /**
+   * The server's two answer encodings (`unionDeserialize` reads both): superjson, and the devalue
+   * string the server's own devalue writer produces (`pickServerWriteSerialize(true)`) for a web
+   * bundle that can decode it. Every preload case runs under both, with the same expectations.
+   */
+  const ENCODINGS = [
+    { wire: 'superjson', encode: (data: unknown) => superjson.serialize(data) },
+    { wire: 'devalue', encode: (data: unknown) => pickServerWriteSerialize(true)(data) },
+  ] as const;
 
   /** Runs the document's script for these page props and waits for its response chain to settle. */
   const runScript = async (props: Record<string, unknown>) => {
@@ -115,16 +125,17 @@ describe('/generate early queue request: top card image preload (generatorQueueI
     new Function(script ?? '')();
     return window[GENERATOR_QUEUE_EARLY_GLOBAL]?.response;
   };
+  const reset = () => {
+    document.head.querySelectorAll('link[rel="preload"]').forEach((link) => link.remove());
+    delete window[GENERATOR_QUEUE_EARLY_GLOBAL];
+    vi.restoreAllMocks();
+  };
 
   beforeEach(() => {
     localStorage.clear();
-    document.head.querySelectorAll('link[rel="preload"]').forEach((link) => link.remove());
-    delete window[GENERATOR_QUEUE_EARLY_GLOBAL];
+    reset();
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    delete window[GENERATOR_QUEUE_EARLY_GLOBAL];
-  });
+  afterEach(reset);
 
   it('flag off: the document script is byte-identical to the one before the preload', () => {
     expect(generatorQueueEarlyScript()).toBe(SCRIPT_WITHOUT_PRELOAD);
@@ -141,122 +152,199 @@ describe('/generate early queue request: top card image preload (generatorQueueI
     expect(generatorQueueEarlyHeadScript({ generatorQueueImagePreload: true })).toBeNull();
   });
 
-  it('flag off: a page that would preload images preloads none', async () => {
-    answerWith(200, trpcBody(pageOf(workflow('wf-top', [step([image('a')])]))));
-    await runScript({});
-    expect(preloads()).toEqual([]);
+  // The server's devalue writer really is a second encoding (a string), so the cases below cover
+  // two wires, not one twice.
+  it('the two encodings differ on the wire', () => {
+    const page = pageOf(workflow('wf-top', [step([image('a')])]));
+    expect(typeof ENCODINGS[1].encode(page)).toBe('string');
+    expect(typeof ENCODINGS[0].encode(page)).toBe('object');
   });
 
-  it("flag on: preloads the top card's shown images, in order, at most four, the first at high priority", async () => {
-    const body = trpcBody(
-      pageOf(
-        workflow('wf-top', [
-          step(
-            [
-              image('a'),
-              // No preview: the card shows `url`.
-              image('b', { previewUrl: null, nsfwLevel: 'PG13' }),
-              image('script', { previewUrl: 'javascript:alert(1)' }),
-              image('data', { previewUrl: 'data:image/png;base64,AAAA' }),
-              image('key', { previewUrl: 'abc-123/preview.webp' }),
-              image('upper', { previewUrl: 'HTTPS://img.test/upper.webp' }),
-              { ...image('video'), type: 'video', url: 'https://img.test/video.mp4' },
-              image('mature', { nsfwLevel: 'r' }),
-              image('unrated', { nsfwLevel: undefined }),
-              image('na', { nsfwLevel: 'na' }),
-              image('blocked', { blockedReason: 'canUpgrade' }),
-              image('withheld', { blockedReason: 'MatureContent' }),
-              image('processing', { available: false }),
-              image('hidden'),
-              image('legacy-hidden'),
-              // An empty preview is what the card shows (`previewUrl ?? url`): nothing to preload.
-              image('empty', { previewUrl: '' }),
-              image('c', { blockedReason: 'none' }),
-            ],
-            {
-              output: { hidden: { hidden: true } },
-              images: { 'legacy-hidden': { hidden: true } },
-            }
-          ),
-          step([image('d'), image('e')], {}),
-        ]),
-        workflow('wf-next', [step([image('next')])])
-      )
-    );
-    answerWith(200, body);
-    const response = await runScript({ generatorQueueImagePreload: true });
+  describe.each(ENCODINGS)('answer encoded as $wire', ({ encode }) => {
+    const trpcBody = (data: unknown) => ({ result: { data: encode(data) } });
 
-    expect(preloads()).toEqual([
-      { href: 'https://img.test/a/preview.webp', as: 'image', fetchpriority: 'high' },
-      { href: 'https://img.test/b/original.png', as: 'image', fetchpriority: null },
-      { href: 'https://img.test/c/preview.webp', as: 'image', fetchpriority: null },
-      { href: 'https://img.test/d/preview.webp', as: 'image', fetchpriority: null },
-    ]);
-    // The page adopts the body the preload read, unchanged.
-    expect(response).toEqual(body);
-  });
+    it('flag off: a page that would preload images preloads none', async () => {
+      answerWith(200, trpcBody(pageOf(workflow('wf-top', [step([image('a')])]))));
+      await runScript({});
+      expect(preloads()).toEqual([]);
+    });
 
-  it('flag on: accepts an http URL and skips a suppressed step', async () => {
-    answerWith(
-      200,
-      trpcBody(
+    it("flag on: preloads the top card's first two images, the very first at high priority", async () => {
+      const body = trpcBody(
         pageOf(
           workflow('wf-top', [
-            step([image('preprocess')], { suppressOutput: true }),
-            step([image('plain', { previewUrl: 'http://img.test/plain.webp' })]),
-          ])
+            step([]),
+            // No preview: the card shows `url`.
+            step([image('a'), image('b', { previewUrl: null, nsfwLevel: 'PG13' }), image('c')]),
+          ]),
+          workflow('wf-next', [step([image('next')])])
         )
-      )
-    );
-    await runScript({ generatorQueueImagePreload: true });
-    expect(hrefs()).toEqual(['http://img.test/plain.webp']);
+      );
+      answerWith(200, body);
+      const response = await runScript({ generatorQueueImagePreload: true });
+
+      expect(preloads()).toEqual([
+        { href: 'https://img.test/a/preview.webp', as: 'image', fetchpriority: 'high' },
+        { href: 'https://img.test/b/original.png', as: 'image', fetchpriority: null },
+      ]);
+      // The page adopts the body the preload read, unchanged.
+      expect(response).toEqual(body);
+    });
+
+    it('flag on: skips every output the card may not show as that <img>, and then gives no high priority', async () => {
+      answerWith(
+        200,
+        trpcBody(
+          pageOf(
+            workflow('wf-top', [
+              step(
+                [
+                  image('script', { previewUrl: 'javascript:alert(1)' }),
+                  image('data', { previewUrl: 'data:image/png;base64,AAAA' }),
+                  image('key', { previewUrl: 'abc-123/preview.webp' }),
+                  image('upper', { previewUrl: 'HTTPS://img.test/upper.webp' }),
+                  { ...image('video'), type: 'video', url: 'https://img.test/video.mp4' },
+                  image('mature', { nsfwLevel: 'r' }),
+                  image('unrated', { nsfwLevel: undefined }),
+                  image('na', { nsfwLevel: 'na' }),
+                  image('blocked', { blockedReason: 'canUpgrade' }),
+                  image('withheld', { blockedReason: 'MatureContent' }),
+                  image('processing', { available: false }),
+                  image('hidden'),
+                  image('legacy-hidden'),
+                  // An empty preview is what the card shows (`previewUrl ?? url`): nothing to preload.
+                  image('empty', { previewUrl: '' }),
+                  image('c', { blockedReason: 'none' }),
+                ],
+                {
+                  output: { hidden: { hidden: true } },
+                  images: { 'legacy-hidden': { hidden: true } },
+                }
+              ),
+              step([image('d'), image('e')]),
+            ])
+          )
+        )
+      );
+      await runScript({ generatorQueueImagePreload: true });
+      // A skipped output may be the card's first image, so neither is its LCP candidate.
+      expect(preloads()).toEqual([
+        { href: 'https://img.test/c/preview.webp', as: 'image', fetchpriority: null },
+        { href: 'https://img.test/d/preview.webp', as: 'image', fetchpriority: null },
+      ]);
+    });
+
+    it('flag on: accepts an http URL and skips a suppressed step', async () => {
+      answerWith(
+        200,
+        trpcBody(
+          pageOf(
+            workflow('wf-top', [
+              step([image('preprocess')], { suppressOutput: true }),
+              step([image('plain', { previewUrl: 'http://img.test/plain.webp' })]),
+            ])
+          )
+        )
+      );
+      await runScript({ generatorQueueImagePreload: true });
+      expect(preloads()).toEqual([
+        { href: 'http://img.test/plain.webp', as: 'image', fetchpriority: null },
+      ]);
+    });
+
+    it('flag on: a PG-13 image under a PG cap, and a 3D workflow, preload nothing', async () => {
+      answerWith(
+        200,
+        trpcBody(
+          pageOf(workflow('wf-top', [step([image('a', { nsfwLevel: 'pg13' })])], { nsfwCap: 'pg' }))
+        )
+      );
+      await runScript({ generatorQueueImagePreload: true });
+      expect(hrefs()).toEqual([]);
+
+      reset();
+      answerWith(
+        200,
+        trpcBody(
+          pageOf(workflow('wf-top', [step([image('a')]), { ...step([]), $type: 'polyGen' }]))
+        )
+      );
+      await runScript({ generatorQueueImagePreload: true });
+      expect(hrefs()).toEqual([]);
+    });
+
+    it('flag on: a non-2xx answer or a failed request preloads nothing and resolves to null', async () => {
+      answerWith(500, trpcBody(pageOf(workflow('wf-top', [step([image('a')])]))));
+      await expect(runScript({ generatorQueueImagePreload: true })).resolves.toBeNull();
+      expect(preloads()).toEqual([]);
+
+      reset();
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('network'));
+      await expect(runScript({ generatorQueueImagePreload: true })).resolves.toBeNull();
+      expect(preloads()).toEqual([]);
+    });
+
+    it('flag on: a page of another shape preloads nothing and is handed on unchanged', async () => {
+      for (const data of [
+        { items: 'nope' },
+        { items: [{ steps: [null, { output: [null, 7, 'x'] }] }] },
+        { items: [{ steps: 'nope' }] },
+        { items: [] },
+        'a string',
+        null,
+      ]) {
+        reset();
+        const body = trpcBody(data);
+        answerWith(200, body);
+        await expect(runScript({ generatorQueueImagePreload: true })).resolves.toEqual(body);
+        expect(preloads(), JSON.stringify(data)).toEqual([]);
+      }
+    });
   });
 
-  it('flag on: a PG-13 image under a PG cap, and a 3D workflow, preload nothing', async () => {
-    answerWith(
-      200,
-      trpcBody(
-        pageOf(workflow('wf-top', [step([image('a', { nsfwLevel: 'pg13' })])], { nsfwCap: 'pg' }))
-      )
-    );
-    await runScript({ generatorQueueImagePreload: true });
-    expect(hrefs()).toEqual([]);
+  // The output list below as a typed value (a Set): its member indexes an image that a real list
+  // would preload (the control in the test below), so only the typed-value check keeps it out.
+  const SET_OUTPUTS =
+    '[{"items":1},[2],{"steps":3},[4],{"output":5},["Set",6],' +
+    '{"type":7,"available":8,"nsfwLevel":9,"url":10,"id":11},"image",true,"pg","https://img.test/set.png","s"]';
 
-    delete window[GENERATOR_QUEUE_EARLY_GLOBAL];
-    vi.restoreAllMocks();
-    answerWith(
-      200,
-      trpcBody(pageOf(workflow('wf-top', [step([image('a')]), { ...step([]), $type: 'polyGen' }])))
-    );
+  it('control: the same crafted devalue answer with a real output list preloads its image', async () => {
+    answerWith(200, { result: { data: SET_OUTPUTS.replace('["Set",6]', '[6]') } });
     await runScript({ generatorQueueImagePreload: true });
-    expect(hrefs()).toEqual([]);
+    expect(hrefs()).toEqual(['https://img.test/set.png']);
   });
 
-  it('flag on: a non-2xx answer or a failed request preloads nothing and resolves to null', async () => {
-    answerWith(500, trpcBody(pageOf(workflow('wf-top', [step([image('a')])]))));
-    await expect(runScript({ generatorQueueImagePreload: true })).resolves.toBeNull();
-    expect(preloads()).toEqual([]);
-
-    delete window[GENERATOR_QUEUE_EARLY_GLOBAL];
-    vi.restoreAllMocks();
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('network'));
-    await expect(runScript({ generatorQueueImagePreload: true })).resolves.toBeNull();
-    expect(preloads()).toEqual([]);
-  });
-
-  it('flag on: an answer of another shape preloads nothing and is handed on unchanged', async () => {
-    for (const body of [
-      { result: { data: '[{"items":1}]' } }, // devalue: a string, no `json`
-      { result: { data: { json: { items: 'nope' } } } },
-      { result: { data: { json: { items: [{ steps: [null, { output: [null, 7] }] }] } } } },
-      { result: { data: { json: { items: [] } } } },
-      { notTrpc: true },
+  // Crafted devalue strings: a reference cycle, typed values where objects are expected, special
+  // (negative) indices, out-of-range indices and non-arrays. None may throw, hang or preload.
+  it('flag on: a malformed devalue answer preloads nothing and is handed on unchanged', async () => {
+    for (const data of [
+      '[{"items":1},[0]]',
+      '[{"items":1},[2],{"steps":3},[2]]',
+      '[{"items":1},["Date","2026-12-01T00:00:00.000Z"]]',
+      '[{"items":1},[2],{"steps":3},[4],{"output":5,"metadata":-1},[6],["Map",1,2]]',
+      '[{"items":1},[2],{"steps":3},[4],{"output":5,"metadata":-1},[-1,-2,-3,99]]',
+      '[{"items":99}]',
+      // A typed value (a Set) where the output list belongs: not a list, though its member indexes
+      // an image the script would otherwise preload.
+      SET_OUTPUTS,
+      '-1',
+      '"a"',
+      '{"items":[]}',
+      'not json',
+      '',
     ]) {
-      delete window[GENERATOR_QUEUE_EARLY_GLOBAL];
-      vi.restoreAllMocks();
+      reset();
+      const body = { result: { data } };
       answerWith(200, body);
       await expect(runScript({ generatorQueueImagePreload: true })).resolves.toEqual(body);
-      expect(preloads(), JSON.stringify(body)).toEqual([]);
+      expect(preloads(), data).toEqual([]);
     }
+  });
+
+  it('flag on: an answer with no tRPC result preloads nothing and is handed on unchanged', async () => {
+    const body = { notTrpc: true };
+    answerWith(200, body);
+    await expect(runScript({ generatorQueueImagePreload: true })).resolves.toEqual(body);
+    expect(preloads()).toEqual([]);
   });
 });
