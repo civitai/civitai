@@ -4497,6 +4497,7 @@ export interface CsamReportArchiveObject {
   entries: number | null;
   namedExpected: number | null;
   namedMissing: number | null;
+  namedSources: JsonValue | null;
   uploadedAt: Date;
 }
 
