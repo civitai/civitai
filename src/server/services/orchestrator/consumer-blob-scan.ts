@@ -107,9 +107,30 @@ export function clamReadWholeBlob(output: string | null | undefined, size: unkno
 
 /** An archiveExtraction step's output: the entries it unpacked, and the ones it would not. */
 export type ArchiveExtractionOutput = {
-  entries?: { size?: number | null }[] | null;
+  entries?:
+    | {
+        size?: number | null;
+        mediaType?: string | null;
+        blob?: { nsfwLevel?: string | null } | null;
+      }[]
+    | null;
   rejected?: { reason?: string | null }[] | null;
 };
+
+export type ExtractionIssue = 'blocked' | 'tooManyFiles' | 'ratingTimedOut';
+
+/** Why an extraction did not fully rate its zip; read from a failed step too, which keeps its output. */
+export function extractionIssue(
+  step: { status?: string; output?: ArchiveExtractionOutput | null } | undefined
+): ExtractionIssue | undefined {
+  const reasons = new Set(step?.output?.rejected?.map((entry) => entry?.reason));
+  if (reasons.has('blocked')) return 'blocked';
+  if (reasons.has('limitExceeded')) return 'tooManyFiles';
+  const unrated = step?.output?.entries?.some(
+    (entry) => entry.mediaType !== 'text' && !entry.blob?.nsfwLevel
+  );
+  return step?.status === 'failed' && unrated ? 'ratingTimedOut' : undefined;
+}
 
 /** The uncompressed bytes of the entries an extraction unpacked; undefined when one has no size. */
 export function extractedEntryBytes(extraction: ArchiveExtractionOutput) {
