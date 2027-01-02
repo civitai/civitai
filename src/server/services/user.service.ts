@@ -826,15 +826,19 @@ export async function forceUpdateUserIdentity({
   let user;
   try {
     user = await dbWrite.user.update({
-      // An email goes only to an active account. A deleted one can still be renamed.
-      where: { id: userId, ...(email !== undefined && { deletedAt: null }) },
+      // A deleted account gets no new email but can still be renamed. The moderator panel sends every
+      // field on each save, so the email it already has is let through.
+      where: {
+        id: userId,
+        ...(email !== undefined && { OR: [{ deletedAt: null }, { email }] }),
+      },
       data,
       omit: { subscriptionId: true },
     });
   } catch (error) {
     if (email !== undefined && (error as { code?: string } | null)?.code === 'P2025')
       throw throwBadRequestError(
-        'An email can only be set on an active account. Nothing was changed.'
+        'A deleted or missing account cannot be given a new email. Nothing was changed.'
       );
     // Translate Prisma unique-constraint violations into a 4xx for callers.
     if (

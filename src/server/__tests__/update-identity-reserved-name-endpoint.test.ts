@@ -80,6 +80,8 @@ describe('POST /api/mod/user/update-identity', () => {
     h.update.mockRejectedValueOnce(new TRPCError({ code: 'BAD_REQUEST', message: 'refused' }));
 
     expect(await call({ userId: OTHER, email: 'a@example.com' })).toBe(400);
+    // The refusal is the service's, not the input schema's.
+    expect(h.update).toHaveBeenCalledWith(expect.objectContaining({ email: 'a@example.com' }));
   });
 });
 

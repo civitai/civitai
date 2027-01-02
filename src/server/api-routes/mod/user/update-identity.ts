@@ -16,7 +16,7 @@ export default defineModeratorEndpoint('user.updateIdentity', {
   privileged: 'retoolUpdateIdentity',
   notes: [
     'At least one of username, email or name must be sent.',
-    'An email can only be set on an active account; otherwise the whole request is refused.',
+    'A request that gives a deleted account a new email is refused as a whole.',
   ],
   rateLimit: { max: 20, windowSeconds: 60 },
   // The at-least-one rule is enforced in the handler.
