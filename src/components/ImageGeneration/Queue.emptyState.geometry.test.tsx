@@ -11,10 +11,9 @@ import { FixedFeatureFlagsProvider } from '~/providers/FeatureFlagsContext';
 import { FiltersProvider } from '~/providers/FiltersProvider';
 import type { UserContentSettings } from '~/server/schema/user.schema';
 
-// The empty queue on a phone, in the real results scroller, against the real stylesheet. Users'
-// largest layout shifts on /generate landed on this block, some long after load: it was centred in
-// the scroller, so every change to the scroller's height (the browser toolbar collapsing, a panel
-// above resizing) moved it by half that change.
+// The empty queue on a phone, in the real results scroller, against the real stylesheet. Centred
+// in the scroller, it moved by half of every change to the scroller's height (the browser toolbar
+// collapsing, a panel above resizing); these pin that it stays put.
 
 const QUEUE = 'orchestrator.queryGeneratedImages';
 const EMPTY_PAGE = { items: [], nextCursor: undefined };

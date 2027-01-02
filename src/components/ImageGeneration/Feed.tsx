@@ -54,7 +54,7 @@ export function Feed() {
 
   if (!images.length && !hasNextPage)
     return (
-      // Top-aligned, as the Queue's: centred in the scroller, it moved with every change to its height.
+      // Top-aligned, as the Queue's.
       <Center pt="md">
         <Stack gap="xs" align="center" py="16">
           <IconInbox size={64} stroke={1} />

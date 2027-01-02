@@ -19,9 +19,8 @@ import type { UserContentSettings } from '~/server/schema/user.schema';
 import { type ResourceData, useResourceDataStore } from '~/store/resource-data.store';
 
 // The generation form's model card on a phone, against the real stylesheet. While the selected
-// model's data loads it shows a skeleton; when the data lands the real card replaces it. Users'
-// layout shifts on /generate landed on the form's inputs: the skeleton was shorter than the card,
-// so everything under it dropped when the card arrived.
+// model's data loads it shows a skeleton; when the data lands the real card replaces it. These pin
+// that the skeleton is as tall as the card, so nothing under it moves when the card arrives.
 //
 // Everything here is real (provider, store, card); the data lands by writing the resource-data
 // store, which is what the provider's fetch does when it returns.

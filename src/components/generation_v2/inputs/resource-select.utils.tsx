@@ -94,10 +94,9 @@ export function resolveResourceOptions(
 /**
  * Loading skeleton for a resource card: the selected resource's card while its data is fetched.
  *
- * The same box as the loaded card (ResourceSelectInput's ResourceCard around ResourceItemContent):
- * the card's border (none when `flush`) and `p-2`, then a row as tall as the 56px (`size-14`)
- * preview, so swapping in the loaded card moves nothing below it. A resource shown without a preview
- * still loads into a shorter card; most selected models have one.
+ * Same box as the loaded ResourceCard (border unless `flush`, `p-2`, a row as tall as the 56px
+ * `size-14` preview), so the swap moves nothing below it. A resource without a preview still loads
+ * into a shorter card.
  */
 export function ResourceCardSkeleton({
   flush,
