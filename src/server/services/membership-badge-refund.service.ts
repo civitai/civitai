@@ -183,12 +183,20 @@ export async function refundMembershipBadges({
                       AND period.start + interval '3 days'
                   )
                   -- Free days from a moderator move the renewal date, so the period counted back
-                  -- is not one that was paid for. It is the refunded one if the two overlap.
+                  -- is not one that was paid for. It is the refunded one if that began in the badge's
+                  -- month, or for a yearly plan if the two overlap. Not for a row the history was
+                  -- seeded with: its start is the subscription's, not the plan's.
                   OR (
                     r."periodStart" >= other."startedAt" - interval '1 minute'
                     AND r."periodStart" < other."currentPeriodStart"
-                    AND r."periodStart" + plan.length - interval '3 days' > period.start
-                    AND period.start + plan.length - interval '3 days' > r."periodStart"
+                    AND other."createdAt" < other."startedAt" + interval '1 day'
+                    AND r."periodStart"::date <= c."availableEnd"::date
+                    AND CASE
+                      WHEN price."interval" = 'year'
+                        THEN r."periodStart" + plan.length - interval '3 days' > period.start
+                          AND period.start + plan.length - interval '3 days' > r."periodStart"
+                      ELSE r."periodStart"::date >= c."availableStart"::date
+                    END
                   )
                 )
             )
