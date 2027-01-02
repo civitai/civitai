@@ -831,8 +831,8 @@ const featureFlags = createFeatureFlags({
   // /generate's document starts the generator queue's first page from an inline script, before the
   // app's bundles load (generatorQueueEarly.ts). Dark: Flipt is its only switch.
   generatorQueueEarly: { availability: [], fliptKey: 'generator-queue-early' },
-  // When the early queue page arrives, the same inline script also preloads the top card's preview
-  // images, so their download overlaps the bundles (generatorQueueEarly.ts). Dark: Flipt is its only switch.
+  // Preloads the early queue page's top card images from the same inline script
+  // (generatorQueueEarly.ts). Dark: Flipt is its only switch.
   generatorQueueImagePreload: { availability: [], fliptKey: 'generator-queue-image-preload' },
   // /generate queue cards size the tiles they reserve for outputs not listed yet from the request's
   // params instead of as squares (QueueItem), for /generate CLS. Dark: Flipt is its only switch.

@@ -82,19 +82,13 @@ export const GENERATOR_QUEUE_PRELOAD_MAX = 2;
  * `http://` / `https://` URL is preloaded, as it stands. Pinned to the rendered Queue in
  * `Queue.firstPaint.browser.test.tsx`.
  *
- * Whether an output is shown depends on the domain and the request's rating rules (`BlobData`),
- * which the document cannot load, so only the subset every domain shows is taken: a landed
- * (`available`), unblocked, not-hidden `image` rated `pg`, or `pg13` under any cap but `pg`, from a
- * step whose output is not suppressed, in a workflow that is not a 3D one. Anything else (videos,
- * unrated outputs held for a rating, mature ones) is skipped.
+ * Only outputs every domain shows are preloaded: the document cannot load `BlobData`'s rating rules.
  *
  * The answer comes in either tRPC encoding (`unionDeserialize`): superjson (`data.json` is the
  * value) or devalue (`data` is a string: a JSON array whose entry 0 is the root and whose object
  * and array members are indices into it; a negative index is a special value such as `undefined`,
  * and an array led by a string is a typed value such as a Date or a Set). `V`, `G` and `L` read a
- * value, a member and an array's length in either encoding, so the walk visits only the path it
- * reads, with no recursion: a reference cycle cannot loop it, and its length is bounded by the
- * arrays it walks (the top card's steps and outputs).
+ * value, a member and an array's length in either encoding.
  */
 const PRELOAD_STEP =
   `function(b){try{var d=b&&b.result&&b.result.data,a=null,R;` +

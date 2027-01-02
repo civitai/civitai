@@ -88,7 +88,6 @@ describe('/generate document script for the queue (generatorQueueEarly)', () => 
     expect(await load({ flag: true, preload: true })).toStrictEqual({
       props: { generatorQueueEarly: true, generatorQueueImagePreload: true },
     });
-    // Off or missing: exactly the props without it, no `false` member.
     expect(await load({ flag: true, preload: false })).toStrictEqual({
       props: { generatorQueueEarly: true },
     });
