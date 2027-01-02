@@ -112,9 +112,12 @@
           You have <strong class="text-green-5"
             >{formatAmount(data.cash?.settled ?? 0, 'cashSettled')}</strong
           >
-          in settled cash. Payout setup is by invitation: if you banked Buzz last month and have
-          more than ${centsToUsd(MIN_WITHDRAWAL_AMOUNT)} ready to withdraw, you should get an email invitation
-          at the end of this month. If your cash comes from license fees, please contact support.
+          in settled cash. Payout setup is by invitation: if you banked Buzz last month and have more
+          than ${centsToUsd(MIN_WITHDRAWAL_AMOUNT)} ready to withdraw, you should get an email invitation
+          at the end of this month. If your cash comes from license fees, please
+          <a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer" class="underline"
+            >contact support</a
+          >.
         {:else}
           You need at least <strong class="text-white"
             >${centsToUsd(MIN_WITHDRAWAL_AMOUNT)} in settled cash</strong
@@ -122,20 +125,16 @@
           to withdraw, so there's nothing to set up yet.
         {/if}
       </p>
-      {#if data.payout !== 'not_set_up' || hasMinimumCash}
+      {#if data.payout !== 'not_set_up'}
         <div>
           <Button
-            href={data.payout === 'not_set_up' ? SUPPORT_URL : BUZZ_DASHBOARD_URL}
+            href={BUZZ_DASHBOARD_URL}
             target="_blank"
             rel="noopener noreferrer"
             variant="secondary"
             size="sm"
           >
-            {data.payout === 'active'
-              ? 'Manage payouts'
-              : data.payout === 'pending'
-                ? 'Continue payout setup'
-                : 'Contact support'}
+            {data.payout === 'active' ? 'Manage payouts' : 'Continue payout setup'}
           </Button>
         </div>
       {/if}
