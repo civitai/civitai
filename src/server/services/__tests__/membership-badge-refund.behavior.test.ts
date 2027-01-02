@@ -63,7 +63,7 @@ beforeAll(async () => {
       "userId" int NOT NULL, "subscriptionId" text NOT NULL, "productId" text NOT NULL,
       "priceId" text NOT NULL, status text NOT NULL, "startedAt" timestamp(3) NOT NULL,
       "currentPeriodStart" timestamp(3) NOT NULL, "currentPeriodEnd" timestamp(3) NOT NULL,
-      "endedAt" timestamp(3), "closedAt" timestamp(3)
+      "endedAt" timestamp(3), "closedAt" timestamp(3), "closedReason" text
     );
     CREATE TABLE "Cosmetic" (
       id int PRIMARY KEY, name text NOT NULL, "productId" text, type text NOT NULL, source text NOT NULL,
@@ -118,6 +118,7 @@ type Membership = {
   status?: string;
   endedAt?: string;
   closedAt?: string;
+  closedReason?: string;
   product?: string;
 };
 const quote = (value?: string) => (value ? `'${value}'` : 'NULL');
@@ -127,7 +128,7 @@ const history = (m: Membership) =>
     '${m.product ?? `card-${m.tier}`}', '${m.interval ?? 'month'}', '${m.status ?? 'active'}',
     '${m.startedAt ?? m.start}', '${m.start}', '${m.end}', ${quote(m.endedAt)}, ${quote(
     m.closedAt
-  )})`);
+  )}, ${quote(m.closedReason)})`);
 /** The live membership, with its history. */
 const subscribe = async (m: Membership) => {
   await db.exec(`
@@ -332,6 +333,81 @@ describe('a refunded monthly card membership', () => {
     expect(await held()).toEqual([JAN.bronze, JAN.silver, JAN.gold]);
   });
 
+  const closed = (m: Membership, at: string, closedReason = 'plan-changed') =>
+    history({ ...m, status: 'canceled', endedAt: at, closedAt: at, closedReason });
+  const gold = (start: string, over: Partial<Membership> = {}): Membership => ({
+    ...silver,
+    tier: 'gold',
+    start,
+    end: '2027-02-08T14:00:00Z',
+    ...over,
+  });
+
+  it('keeps the badges of the paid plan when an upgrade on the same day is refunded', async () => {
+    await closed(silver, '2027-01-05T14:00:00Z');
+    const upgrade = gold('2027-01-05T14:00:00Z');
+    await subscribe(upgrade);
+    await nightly('2027-01-05T23:00:00Z');
+    await refund(upgrade, '2027-01-10T12:00:00Z');
+    expect(await held()).toEqual([JAN.bronze, JAN.silver, NAMEPLATE]);
+  });
+
+  it.each(['old plan first', 'new plan first'])(
+    'loses every badge when both plans of a month are refunded, %s',
+    async (order) => {
+      await closed(silver, '2027-01-08T14:00:00Z');
+      const upgrade = gold('2027-01-08T14:00:00Z');
+      await subscribe(upgrade);
+      await give('2027-01-05T23:00:00Z', [JAN.bronze, JAN.silver]);
+      await give('2027-01-08T23:00:00Z', [JAN.gold]);
+      const refunds = [
+        () => refund(silver, '2027-01-10T12:00:00Z', { invoiceId: 'in_old' }),
+        () => refund(upgrade, '2027-01-10T12:05:00Z', { invoiceId: 'in_new' }),
+      ];
+      for (const run of order === 'old plan first' ? refunds : refunds.reverse()) await run();
+      expect(await held()).toEqual([]);
+    }
+  );
+
+  it('loses them when an earlier attempt to subscribe was declined', async () => {
+    const declined = { ...silver, id: 'sub_declined', start: '2027-01-05T09:50:00Z' };
+    await closed(declined, '2027-01-05T09:55:00Z', 'removed');
+    await subscribe(silver);
+    await nightly('2027-01-05T23:00:00Z');
+    await refund(silver, '2027-01-10T12:00:00Z');
+    expect(await held()).toEqual([NAMEPLATE]);
+  });
+
+  it('loses them after a downgrade that has renewed since', async () => {
+    const paid = gold('2027-01-05T10:00:00Z');
+    await closed(paid, '2027-01-20T10:00:00Z');
+    await subscribe({
+      ...silver,
+      startedAt: '2027-01-20T10:00:00Z',
+      start: '2027-02-05T10:00:00Z',
+      end: '2027-03-05T10:00:00Z',
+    });
+    await give('2027-01-05T23:00:00Z', [JAN.bronze, JAN.silver, JAN.gold]);
+    await give('2027-02-05T23:00:00Z', [FEB.bronze, FEB.silver]);
+    await refund(paid, '2027-02-10T12:00:00Z');
+    expect(await held()).toEqual([FEB.bronze, FEB.silver]);
+  });
+
+  // The history starts a changed plan when our webhook handled it, here three minutes late.
+  it('loses them for a plan that started on the 31st and has renewed since', async () => {
+    const paid = gold('2027-01-31T10:00:00Z');
+    await closed({ ...silver, start: '2026-12-31T09:00:00Z' }, '2027-01-31T10:03:00Z');
+    await subscribe({
+      ...paid,
+      startedAt: '2027-01-31T10:03:00Z',
+      start: '2027-02-28T10:00:00Z',
+      end: '2027-03-31T10:00:00Z',
+    });
+    await give('2027-01-31T23:00:00Z', [JAN.bronze, JAN.silver, JAN.gold]);
+    await refund(paid, '2027-03-01T12:00:00Z');
+    expect(await held()).toEqual([]);
+  });
+
   it('goes by the plan line of the invoice, not by prorations', async () => {
     await subscribe(silver);
     await give('2027-01-05T23:00:00Z', [JAN.bronze, JAN.silver, JAN.gold]);
@@ -381,5 +457,16 @@ describe('a refunded yearly card membership', () => {
 
     await grant('2027-02-10 10:00');
     expect(await held()).toEqual([NAMEPLATE]);
+  });
+
+  it('keeps the badge of the month the next paid year began in', async () => {
+    const renewed = { ...yearly, start: '2027-12-10T10:00:00Z', end: '2028-12-10T10:00:00Z' };
+    await db.exec(`INSERT INTO "Cosmetic" VALUES (40, 'Dec 27', 'card-silver', 'Badge', 'Membership',
+      false, '2027-12-01', '2027-12-31 23:59:59')`);
+    await subscribe({ ...renewed, startedAt: yearly.start });
+    await give('2027-11-10T10:00:00Z', [JAN.silver]);
+    await give('2027-12-10T23:00:00Z', [40]);
+    await refund(yearly, '2027-12-12T12:00:00Z');
+    expect(await held()).toEqual([40]);
   });
 });

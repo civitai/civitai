@@ -34,8 +34,15 @@ export async function removeRefundedMembershipBadges(invoiceId: string | null = 
     WHERE uc."userId" = refund."userId"
       AND uc."cosmeticId" = ANY(refund."cosmeticIds")
       AND uc."claimKey" = 'claimed'
-      -- The period start is Stripe's clock and obtainedAt ours.
-      AND uc."obtainedAt" >= refund."periodStart" - interval '1 minute'
+      -- From the month's first refunded period: with two refunds, a badge the first one left because
+      -- the other membership earned it too was obtained before the second period. The minute is for
+      -- the clocks: Stripe's for the period, ours for obtainedAt.
+      AND uc."obtainedAt" >= (
+        SELECT MIN(r."periodStart")
+        FROM "MembershipBadgeRefund" r
+        WHERE r."userId" = refund."userId"
+          AND date_trunc('month', r."periodStart") = date_trunc('month', refund."periodStart")
+      ) - interval '1 minute'
       AND uc."obtainedAt" < refund."createdAt"
       AND (${invoiceId}::text IS NULL OR refund."invoiceId" = ${invoiceId}::text)
     RETURNING uc."userId", uc."equippedAt", uc."equippedToId"
@@ -113,19 +120,39 @@ export async function refundMembershipBadges({
             THEN LEAST(refund."createdAt"::date, ${periodEnd}::timestamp::date - 1)
           ELSE refund."periodStart"::date
         END
-        -- Also earned by another membership, or by another plan on this one. From the history: the
-        -- live row forgets earlier plans.
+        -- Also earned by another paid period, of this membership or another one. From the history:
+        -- the live row forgets earlier plans.
         AND NOT EXISTS (
           SELECT 1
           FROM "CustomerSubscriptionHistory" other
           JOIN "Product" op ON op.id = other."productId"
           LEFT JOIN "Price" price ON price.id = other."priceId"
+          -- The last period it started by the end of the badge's month.
+          CROSS JOIN LATERAL (
+            SELECT other."currentPeriodStart"
+              - k * CASE WHEN price."interval" = 'year' THEN interval '1 year' ELSE interval '1 month' END
+              AS start, k
+            FROM generate_series(0, 120) k
+            WHERE (
+              other."currentPeriodStart"
+                - k * CASE WHEN price."interval" = 'year' THEN interval '1 year' ELSE interval '1 month' END
+            )::date <= c."availableEnd"::date
+            ORDER BY k
+            LIMIT 1
+          ) period
           WHERE other."userId" = refund."userId"
-            AND other.status NOT IN ('incomplete', 'incomplete_expired')
             AND op.provider = badge.provider
             AND (
               op.id = badge.id
               OR (op.metadata->>'level')::int >= (badge.metadata->>'level')::int
+            )
+            -- Never paid: a declined first payment. The history closes it as canceled, within the
+            -- day Stripe keeps it open.
+            AND other.status NOT IN ('incomplete', 'incomplete_expired')
+            AND NOT COALESCE(
+              other."closedReason" IN ('removed', 'replaced')
+                AND other."closedAt" < other."startedAt" + interval '1 day',
+              false
             )
             AND other."startedAt"::date <= c."availableEnd"::date
             AND CASE
@@ -139,25 +166,21 @@ export async function refundMembershipBadges({
                     THEN other."endedAt"
                 END
               )::date > c."availableStart"::date
-              -- A monthly one starts a period in every month from its first to its current.
-              ELSE other."currentPeriodStart"::date >= c."availableStart"::date
+              ELSE period.start::date >= c."availableStart"::date
             END
-            -- Unless that one was refunded for the badge's month too. This also rules out the
-            -- refunded membership itself, whose row was just written.
+            -- Unless that period was refunded, which also rules out the one refunded now. Counted
+            -- back from a later period, the date can be up to 3 days off after a short month.
             AND NOT EXISTS (
               SELECT 1
               FROM "MembershipBadgeRefund" r
               WHERE r."subscriptionId" = other."subscriptionId"
                 AND (
-                  r."periodStart" = other."currentPeriodStart"
-                  OR r."periodStart" >= other."startedAt" - interval '1 minute'
-                )
-                AND r."periodStart"::date <= c."availableEnd"::date
-                AND (
-                  r."periodStart"::date >= c."availableStart"::date
+                  r."periodStart" = period.start
                   OR (
-                    price."interval" = 'year'
-                    AND (r."periodStart" + interval '1 year')::date > c."availableStart"::date
+                    period.k > 0
+                    AND r."periodStart"::time = period.start::time
+                    AND r."periodStart" BETWEEN period.start - interval '3 days'
+                      AND period.start + interval '3 days'
                   )
                 )
             )
