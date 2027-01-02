@@ -3,6 +3,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { isProhibitedBlockedReason } from '@civitai/shared/orchestrator-blocked-reason';
 import {
   disputableOutputs,
+  disputeOutcome,
   GENERATION_DISPUTE_NOTE_MAX,
   generationDisputeRevocation,
   withinDisputeWindow,
@@ -183,6 +184,34 @@ export async function fileGenerationDispute(
   if (!row) throw throwConflictError(REFUSALS.alreadyDisputed);
   await preventReplicationLag('userGenerationDisputes', user.id);
   return { id: row.id, workflowId: request.id, outputCount: outputs.length };
+}
+
+/**
+ * A request's owner opening the old external review form, with what a dispute of it would have been.
+ * The flag stays moderators-only until this demand is measured (plan, "How it ships"): count
+ * distinct `workflowId`s per day where `outcome` is `disputable`. Reasons come from the owner's
+ * client, so it is a measure, not a record; null for a request that is not the caller's.
+ */
+export function blockedReviewDemand({
+  userId,
+  workflowId,
+  createdAt,
+  blockedReasons,
+}: {
+  userId: number;
+  workflowId: string;
+  createdAt: Date | string;
+  blockedReasons: string[];
+}) {
+  if (!isWorkflowOwnedBy(workflowId, userId)) return null;
+  return {
+    name: 'generation-dispute-demand',
+    type: 'info',
+    userId,
+    workflowId,
+    outcome: disputeOutcome(createdAt, blockedReasons),
+    blockedReasons: [...new Set(blockedReasons)],
+  };
 }
 
 export type GenerationDisputeState = {

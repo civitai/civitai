@@ -1,5 +1,5 @@
 import { Badge, Button, Text } from '@mantine/core';
-import { disputableOutputs, withinDisputeWindow } from '@civitai/shared/generation-dispute';
+import { disputeOutcome } from '@civitai/shared/generation-dispute';
 import { openGenerationDisputeModal } from '~/components/Dialog/triggers/generation-dispute';
 import type { GenerationDisputes } from '~/components/GenerationDispute/useGenerationDisputes';
 import { formatDate } from '~/utils/date-helpers';
@@ -35,12 +35,10 @@ export function disputeOffer(
   disputes: GenerationDisputes
 ): DisputeOffer {
   if (disputes.byWorkflow.has(request.id)) return { kind: 'none' };
-  if (!withinDisputeWindow(request.createdAt)) return { kind: 'none' };
   // The server's rule, on the reasons the generator shows: a child-safety block offers nothing at all.
-  const covered = disputableOutputs(
-    request.blockedReasons.map((blockedReason, i) => ({ id: String(i), blockedReason }))
-  );
-  if (!covered.ok) return { kind: covered.reason === 'childSafety' ? 'none' : 'notDisputable' };
+  const outcome = disputeOutcome(request.createdAt, request.blockedReasons);
+  if (outcome === 'windowClosed' || outcome === 'childSafety') return { kind: 'none' };
+  if (outcome === 'nothingDisputable') return { kind: 'notDisputable' };
   if (disputes.revokedUntil)
     return {
       kind: 'disabled',

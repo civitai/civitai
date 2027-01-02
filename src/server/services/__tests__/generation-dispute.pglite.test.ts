@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { GENERATION_DISPUTE_NOTE_MAX } from '@civitai/shared/generation-dispute';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import {
+  blockedReviewDemand,
   fileGenerationDispute,
   getGenerationDisputeRevocation,
   getGenerationDisputeStates,
@@ -208,5 +209,42 @@ describe("the orchestrator's own block codes", () => {
         {},
       ])
     ).toEqual(['MatureContent', null, 'canUpgrade', 'Child Sexual - Realistic', 'tos']);
+  });
+});
+
+describe('demand for the old review form', () => {
+  const demand = (blockedReasons: string[], over: { userId?: number; createdAt?: string } = {}) =>
+    blockedReviewDemand({
+      userId: over.userId ?? USER,
+      workflowId: WORKFLOW,
+      createdAt: over.createdAt ?? new Date().toISOString(),
+      blockedReasons,
+    })?.outcome;
+
+  it('says what a dispute of the request would have been, by the filing rules', () => {
+    expect(demand(['siteRestricted', 'siteRestricted'])).toBe('disputable');
+    expect(demand(['tos'])).toBe('nothingDisputable');
+    expect(demand(['siteRestricted', 'Child Sexual - Realistic'])).toBe('childSafety');
+    expect(demand(['siteRestricted'], { createdAt: '2020-01-01T00:00:00Z' })).toBe('windowClosed');
+  });
+
+  it("carries the fields the plan's Axiom query counts by", () => {
+    expect(
+      blockedReviewDemand({
+        userId: USER,
+        workflowId: WORKFLOW,
+        createdAt: new Date(),
+        blockedReasons: ['siteRestricted'],
+      })
+    ).toMatchObject({
+      name: 'generation-dispute-demand',
+      userId: USER,
+      workflowId: WORKFLOW,
+      outcome: 'disputable',
+    });
+  });
+
+  it("logs nothing for someone else's request", () => {
+    expect(demand(['siteRestricted'], { userId: USER + 1 })).toBeUndefined();
   });
 });
