@@ -117,6 +117,8 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'generateEditorTouchHold', attr: 'exp_generate_editor_touch_hold' },
   // /generate's queue first page requested from the document's inline script, for /generate LCP.
   { flag: 'generatorQueueEarly', attr: 'exp_generator_queue_early' },
+  // The top queue card's preview images preloaded from the document's inline script, for /generate LCP.
+  { flag: 'generatorQueueImagePreload', attr: 'exp_generator_queue_image_preload' },
   // /generate queue placeholders sized from the request's params, for /generate CLS.
   { flag: 'generatorPlaceholderAspect', attr: 'exp_generator_placeholder_aspect' },
   // The search pages' deferred avatar hydration, for /search LCP.

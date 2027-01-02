@@ -36,24 +36,34 @@ describe('/generate for a signed-out visitor', () => {
 describe('/generate document script for the queue (generatorQueueEarly)', () => {
   const resolve = page.getServerSideProps.resolver as unknown as (args: {
     session: { user: { id: number; muted?: boolean } } | null;
-    features: { imageGeneration: boolean; generatorQueueEarly?: boolean };
+    features: {
+      imageGeneration: boolean;
+      generatorQueueEarly?: boolean;
+      generatorQueueImagePreload?: boolean;
+    };
     isClient?: boolean;
     ctx: { req: { url: string } };
   }) => Promise<unknown>;
   const load = ({
     flag,
+    preload,
     muted,
     isClient = false,
     signedIn = true,
   }: {
     flag?: boolean;
+    preload?: boolean;
     muted?: boolean;
     isClient?: boolean;
     signedIn?: boolean;
   }) =>
     resolve({
       session: signedIn ? { user: { id: 1, muted } } : null,
-      features: { imageGeneration: true, generatorQueueEarly: flag },
+      features: {
+        imageGeneration: true,
+        generatorQueueEarly: flag,
+        generatorQueueImagePreload: preload,
+      },
       isClient,
       ctx: { req: { url: '/generate' } },
     });
@@ -71,5 +81,21 @@ describe('/generate document script for the queue (generatorQueueEarly)', () => 
     expect(await load({ flag: true, isClient: true })).toBeUndefined();
     expect(await load({ flag: true, signedIn: false })).toBeUndefined();
     expect(await load({ flag: true, muted: true })).toBeUndefined();
+  });
+
+  // `_document` hands both props to `generatorQueueEarlyHeadScript` (generatorQueueEarly.test.ts).
+  it('asks for the image preload too only with generatorQueueImagePreload on', async () => {
+    expect(await load({ flag: true, preload: true })).toStrictEqual({
+      props: { generatorQueueEarly: true, generatorQueueImagePreload: true },
+    });
+    // Off or missing: exactly the props without it, no `false` member.
+    expect(await load({ flag: true, preload: false })).toStrictEqual({
+      props: { generatorQueueEarly: true },
+    });
+    expect(await load({ flag: true })).toStrictEqual({ props: { generatorQueueEarly: true } });
+    // Never on its own: the preload rides the early request.
+    expect(await load({ flag: false, preload: true })).toBeUndefined();
+    expect(await load({ flag: true, preload: true, muted: true })).toBeUndefined();
+    expect(await load({ flag: true, preload: true, isClient: true })).toBeUndefined();
   });
 });

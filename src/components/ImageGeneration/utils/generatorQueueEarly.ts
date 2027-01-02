@@ -64,13 +64,57 @@ export function generatorQueueEarlyUrl(input: Record<string, unknown>) {
   )}`;
 }
 
+/** At most this many of the top card's images are preloaded. */
+export const GENERATOR_QUEUE_PRELOAD_MAX = 4;
+
+/**
+ * The inline script's preload step (`generatorQueueImagePreload`), run on the parsed body of a 2xx
+ * answer: a `<link rel=preload as=image>` in `<head>` for each of the top card's images that the
+ * Queue is certain to render as an `<img>`, in the Queue's order, at most
+ * `GENERATOR_QUEUE_PRELOAD_MAX`; the first at high priority. It hands the body on unchanged.
+ *
+ * 🔴 The href must be the `<img>`'s own `src`, byte for byte, or the preload is a second download.
+ * `GeneratedImageOutput` hands `EdgeMedia2` `previewUrl ?? url`, and `resolveEdgeImageUrl` returns
+ * an http(s) `src` unmodified (`isEdgeUrlPassthrough`) with no `srcSet` (no `hiDpi`), so only an
+ * `http://` / `https://` URL is preloaded, as it stands. Pinned to the rendered Queue in
+ * `Queue.firstPaint.browser.test.tsx`.
+ *
+ * Whether an output is shown depends on the domain and the request's rating rules (`BlobData`),
+ * which the document cannot load, so only the subset every domain shows is taken: a landed
+ * (`available`), unblocked, not-hidden `image` rated `pg`, or `pg13` under any cap but `pg`, from a
+ * step whose output is not suppressed, in a workflow that is not a 3D one. Anything else (videos,
+ * unrated outputs held for a rating, mature ones) is skipped. A devalue-encoded answer has no
+ * `json` member and preloads nothing.
+ */
+const PRELOAD_STEP =
+  `function(b){try{var d=b&&b.result&&b.result.data,w=d&&d.json&&d.json.items;w=w&&w[0];` +
+  `if(!w||!w.steps)return b;var c=String(w.nsfwCap).toLowerCase(),n=0,i,j;` +
+  `for(i=0;i<w.steps.length;i++)if(w.steps[i]&&w.steps[i].$type==="polyGen")return b;` +
+  `for(i=0;i<w.steps.length;i++){var t=w.steps[i],m=(t&&t.metadata)||{},o=(t&&t.output)||[];` +
+  `if(m.suppressOutput===true)continue;` +
+  `for(j=0;j<o.length&&n<${GENERATOR_QUEUE_PRELOAD_MAX};j++){var x=o[j];` +
+  `if(!x||x.type!=="image"||x.available!==true)continue;` +
+  `if(x.blockedReason&&x.blockedReason!=="none")continue;` +
+  `if(hidden(m.output,x.id)||hidden(m.images,x.id))continue;` +
+  `var l=String(x.nsfwLevel).toLowerCase();if(l!=="pg"&&(l!=="pg13"||c==="pg"))continue;` +
+  `var u=x.previewUrl!=null?x.previewUrl:x.url;` +
+  `if(typeof u!=="string"||(u.indexOf("https://")&&u.indexOf("http://")))continue;` +
+  `var k=document.createElement("link");k.setAttribute("rel","preload");` +
+  `k.setAttribute("as","image");k.setAttribute("href",u);` +
+  `if(!n)k.setAttribute("fetchpriority","high");document.head.appendChild(k);n++}}` +
+  `}catch(e){}return b;` +
+  `function hidden(g,id){return!!(g&&g[id]&&g[id].hidden)}}`;
+
 /**
  * The inline script. It reads the stored generation filters and stops unless they are the
  * defaults (absent, or nothing but the default sort); otherwise it starts the request into
  * `window.__civGeneratorQueue` as `{ key, response }`, where `response` resolves to the parsed body
- * of a 2xx answer and to `null` on anything else. It never throws.
+ * of a 2xx answer and to `null` on anything else. With `imagePreload`, it also preloads the top
+ * card's images from that body (`PRELOAD_STEP`). It never throws.
  */
-export function generatorQueueEarlyScript(): string {
+export function generatorQueueEarlyScript({
+  imagePreload = false,
+}: { imagePreload?: boolean } = {}): string {
   const input = defaultGeneratorQueueInput();
   const { 'x-client-date': _date, ...headers } = trpcClientHeaders;
   const init = {
@@ -88,19 +132,25 @@ export function generatorQueueEarlyScript(): string {
       generatorQueueInputKey(input)
     )},` +
     `response:fetch(${scriptJson(generatorQueueEarlyUrl(input))},o)` +
-    `.then(function(r){return r.ok?r.json():null}).catch(function(){return null})}` +
+    `.then(function(r){return r.ok?r.json():null})` +
+    (imagePreload ? `.then(${PRELOAD_STEP})` : '') +
+    `.catch(function(){return null})}` +
     `}catch(e){}})()`
   );
 }
 
 /**
  * The `<head>` script `_document` renders for these page props: the early request when /generate's
- * `getServerSideProps` asked for it (`generatorQueueEarly: true`), otherwise none.
+ * `getServerSideProps` asked for it (`generatorQueueEarly: true`), with the image preload when it
+ * also asked for that (`generatorQueueImagePreload: true`), otherwise none.
  */
 export function generatorQueueEarlyHeadScript(
-  pageProps: { generatorQueueEarly?: unknown } | undefined
+  pageProps: { generatorQueueEarly?: unknown; generatorQueueImagePreload?: unknown } | undefined
 ): string | null {
-  return pageProps?.generatorQueueEarly === true ? generatorQueueEarlyScript() : null;
+  if (pageProps?.generatorQueueEarly !== true) return null;
+  return generatorQueueEarlyScript({
+    imagePreload: pageProps.generatorQueueImagePreload === true,
+  });
 }
 
 /** A first page the Queue can render: its `items` list, and a `nextCursor` if any. */
